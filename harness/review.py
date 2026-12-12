@@ -163,7 +163,7 @@ def handler_for(project, selection, path, origin):
                 items = review_items(project, snapshot_selection)
             except (HarnessError, OSError, ValueError):
                 items = []
-                status, error = 409, "无法读取当前标注。请回到 Pi 检查项目状态。"
+                status, error = 409, "无法读取当前标注。请回到 Agent 检查项目状态。"
             pictures = {}
             for task in items:
                 if task["state"] == "SPEC_CHANGED":
@@ -390,7 +390,7 @@ def serve(request):
         announce({
             **info,
             "review_url": origin + path,
-            "message": "请在浏览器审阅。处理完后回到 Pi 输入「继续」。",
+            "message": "请在浏览器审阅。处理完后回到 Agent 输入「继续」。",
         })
         Thread(target=wait_for_host, args=(server,), daemon=True).start()
         server.serve_forever(poll_interval=0.1)

@@ -262,14 +262,14 @@ def review_actions(task, form_id, values=None, *, next_pending=None):
         comment = escape((values or {}).get("comment", ""))
         return f"""
           <div class="feedback-editor">
-            <label for="{form_id}-comment">审阅批注 / 退回修改意见（确认时可选；如需大幅修改逻辑可直接用人话说明并退回 Pi）</label>
+            <label for="{form_id}-comment">审阅批注 / 退回修改意见（确认时可选；如需大幅修改逻辑可直接用人话说明并退回 Agent）</label>
             <textarea id="{form_id}-comment" name="comment" form="{form_id}" rows="3" maxlength="4000" placeholder="例如：确认无误；或退回意见：请在表级筛选补充 SEVERITY='IPD'，并将 Met Eligibility Criteria 归入 Other...">
 {comment}</textarea>
             <p class="field-help">直接点击「确认此表标注」即按当前口径批准；如需少量微调，可先展开上方「微调常用项」或「高级明细编辑」。</p>
           </div>
           <div class="actions">
             <button class="primary" name="decision" value="approve" form="{form_id}">确认此表标注</button>
-            <button name="decision" value="request_changes" form="{form_id}">退回给 Pi 修改</button>
+            <button name="decision" value="request_changes" form="{form_id}">退回给 Agent 修改</button>
           </div>"""
     if task.get("approved_at"):
         next_btn = (
@@ -277,12 +277,12 @@ def review_actions(task, form_id, values=None, *, next_pending=None):
             f'前往下一张待审表：{escape(next_pending["number"])} →</a>'
             if next_pending else ""
         )
-        return (f'<div class="actions"><p style="margin:0">标注已确认。全部审完后回到 Pi 输入「继续」即可开始编程。</p>{next_btn}</div>'
+        return (f'<div class="actions"><p style="margin:0">标注已确认。全部审完后回到 Agent 输入「继续」即可开始编程。</p>{next_btn}</div>'
                 + approval_note(task))
     feedback = task.get("review_feedback")
     if feedback:
         return f'<p class="comment"><strong>修改意见</strong><br>{escape(feedback)}</p>'
-    return "<p>请回到 Pi 打开当前版本的审阅页。</p>"
+    return "<p>请回到 Agent 打开当前版本的审阅页。</p>"
 
 
 def edit_control(form_id, name, label, value, *, multiline=False, role=False, row_kind=False, boolean=False):
@@ -354,7 +354,7 @@ def edit_collection(form_id, name, rows, fields, values):
     body = "".join(edit_row(index, row) for index, row in indexed)
     help_texts = []
     if "condition" in keys:
-        help_texts.append("条件支持自然语言或 JSON；复杂逻辑推荐直接填退回意见让 Pi 重写。")
+        help_texts.append("条件支持自然语言或 JSON；复杂逻辑推荐直接填退回意见让 Agent 重写。")
     if "variables" in keys:
         help_texts.append("多个变量用逗号或换行分隔。")
     hint = f'<p class="field-help">{"".join(help_texts)}</p>' if help_texts else ""
@@ -413,7 +413,7 @@ def render_edit_drawers(data, form_id, values, *, opened=False):
         controls, size = edit_collection(form_id, name, data.get(name) or [], fields, values)
         adv_sections.append(section(title, controls, size, opened=opened))
     yield section(
-        "高级明细编辑（逐行/逐列/条件 JSON 表格——复杂改动建议直接退回 Pi 修改）",
+        "高级明细编辑（逐行/逐列/条件 JSON 表格——复杂改动建议直接退回 Agent 修改）",
         '<div class="annotation-editor">' + "".join(adv_sections) + "</div>",
         opened=opened,
         extra_class="edit-drawer",
@@ -735,7 +735,7 @@ def render_task(
     initial_class = ' class="initial"' if initial else ""
     status, style = review_state(task)
     if task["state"] == "SPEC_CHANGED":
-        return f'<article id="{task_id}"{initial_class}><section>标注已更新，请回到 Pi 打开新版审阅页。</section></article>'
+        return f'<article id="{task_id}"{initial_class}><section>标注已更新，请回到 Agent 打开新版审阅页。</section></article>'
     annotation = task["spec"]
     payload = task["payload"]
     data = {**review_fields(annotation, payload), **annotation}
@@ -904,7 +904,7 @@ def render_page(study_id, tasks, *, pictures=None, error=None, form_task_id=None
   <header class="topbar">
     <div><div class="mono">{escape(study_id)} · CDISC ARS v1.0 Driven Review</div>
     <h1>TFL 统计口径人工复核（批注式表壳）</h1>
-    <p class="muted" style="margin:0">底层由 CDISC ARS v1.0 元数据驱动，界面以批注式表壳与人话规则呈现。审完回到 Pi 输入「继续」。</p></div>
+    <p class="muted" style="margin:0">底层由 CDISC ARS v1.0 元数据驱动，界面以批注式表壳与人话规则呈现。审完回到 Agent 输入「继续」。</p></div>
     {top_export}
   </header>
   <div class="stats"><span class="pill waiting">待审阅 {pending}</span>
