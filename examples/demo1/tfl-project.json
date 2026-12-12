@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "paths": {
+    "data": "data",
+    "tracker": "tracker",
+    "define": "define",
+    "shell": "shell",
+    "pdf": "output/pdf_output",
+    "r": "output/code/R",
+    "xpt": "output/xpt",
+    "sas": "output/code/SAS",
+    "shell_annotation": "output/shell_annotation"
+  },
+  "output_layout": "by_language",
+  "execution": {
+    "image": "tfl-r-sandbox",
+    "sas_image": "tfl-sas-sandbox:0.9.1",
+    "timeout_seconds": 300,
+    "max_attempts": 5,
+    "memory": "1536m",
+    "cpus": 1,
+    "tmpfs_size": "512m",
+    "pids_limit": 256
+  },
+  "study_id": "CDISCPILOT01-demo1"
+}

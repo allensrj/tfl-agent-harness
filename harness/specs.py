@@ -1,0 +1,444 @@
+"""A deliberately small, explicit spec contract; the agent proposes, user confirms."""
+from __future__ import annotations
+
+import re
+
+from .common import HarnessError
+
+
+PDF_ORIENTATION = "landscape"
+
+_KNOWN_SYNONYMS = {
+    "y": "yes", "yes": "y",
+    "n": "no", "no": "n",
+    "m": "male", "male": "m",
+    "f": "female", "female": "f",
+}
+
+
+def shell_for_display(shell, display):
+    """Apply only explicitly approved substitutions to literal body labels."""
+    replacements = display.get("row_label_overrides")
+    if not replacements:
+        return shell
+    table = shell["table"]
+    label_idx = max(0, int(table["row_label_columns"]) - 1)
+    rows = []
+    for row in table["rows"]:
+        cells = row["cells"]
+        label = cells[label_idx].strip() if len(cells) > label_idx and not row["is_header"] else None
+        if label in replacements:
+            cells = list(cells)
+            orig = str(cells[label_idx])
+            lead = orig[: len(orig) - len(orig.lstrip(" "))]
+            new_val = replacements[label]
+            cells[label_idx] = (lead + new_val) if (lead and not new_val.startswith(" ")) else new_val
+            row = {**row, "cells": cells, "row_labels": cells[:label_idx + 1]}
+        rows.append(row)
+    return {**shell, "table": {**table, "rows": rows, "matrix": [row["cells"] for row in rows]}}
+
+
+def _check_value_against_profile(ds: str, variable: str, values: list, field: dict, errors: list[str]) -> None:
+    profile = field.get("profile")
+    if not isinstance(profile, dict) or profile.get("values_omitted"):
+        return
+    levels = profile.get("levels", [])
+    if not levels:
+        return
+    levels_by_cf = {str(lvl).casefold(): str(lvl) for lvl in levels}
+    for value in values:
+        if not isinstance(value, str) or value in levels:
+            continue
+        cf = value.casefold()
+        # Catch case-only mismatch (e.g. "severe" vs "SEVERE") or known synonym (Y/Yes, N/No, M/Male, F/Female).
+        actual = levels_by_cf.get(cf)
+        if actual is None and cf in _KNOWN_SYNONYMS:
+            actual = levels_by_cf.get(_KNOWN_SYNONYMS[cf])
+        if actual is not None:
+            message = f"{ds}.{variable} 条件使用 {value!r}，冻结数据实际编码含 {actual!r}，请核实后送审。"
+            if message not in errors:
+                errors.append(message)
+
+
+def flag_coding_errors(spec, schemas):
+    """Flag known coding/case mismatches across population, filters, and row definitions for any profiled variable."""
+    errors: list[str] = []
+    if not isinstance(spec, dict) or not isinstance(schemas, dict):
+        return errors
+    analysis = spec.get("analysis") if isinstance(spec.get("analysis"), dict) else {}
+    default_datasets = analysis.get("datasets", [])
+    if not isinstance(default_datasets, list):
+        default_datasets = []
+
+    # 1. Check analysis.population.values against the dataset profile
+    population = analysis.get("population")
+    if isinstance(population, dict) and population.get("dataset") and population.get("variable"):
+        ds = population["dataset"]
+        var = population["variable"]
+        vals = population.get("values")
+        if isinstance(ds, str) and isinstance(var, str) and isinstance(vals, list):
+            for field in schemas.get(ds, {}).get("variables", []):
+                if field.get("name") == var:
+                    _check_value_against_profile(ds, var, vals, field, errors)
+                    break
+
+    # 2. Check all structured eq/in conditions in filter_variables and row_definitions
+    for section in ("filter_variables", "row_definitions"):
+        entries = spec.get(section)
+        for item in entries if isinstance(entries, list) else []:
+            if not isinstance(item, dict):
+                continue
+            pending = [item.get("condition")]
+            while pending:
+                condition = pending.pop()
+                if not isinstance(condition, dict):
+                    continue
+                if isinstance(condition.get("conditions"), list):
+                    pending.extend(condition["conditions"])
+                if "condition" in condition:
+                    pending.append(condition["condition"])
+                op = condition.get("op")
+                var = condition.get("variable")
+                if op not in ("eq", "in") or not isinstance(var, str) or not var:
+                    continue
+                names = [item["dataset"]] if isinstance(item.get("dataset"), str) else default_datasets
+                fields = [
+                    (ds, f)
+                    for ds in names if isinstance(ds, str)
+                    for f in schemas.get(ds, {}).get("variables", [])
+                    if f.get("name") == var
+                ]
+                if len(fields) != 1:
+                    continue
+                ds, field = fields[0]
+                values = condition.get("values", []) if op == "in" else [condition.get("value")]
+                if isinstance(values, list):
+                    _check_value_against_profile(ds, var, values, field, errors)
+    return errors
+
+
+_PROG_NOTE_VISITS_RE = re.compile(
+    r"\bVisits?(?:\s+for\s+[^.;:]{1,90})?\s+include\s+([^.;]+)",
+    re.IGNORECASE,
+)
+_TIMEPOINT_CUE_RE = re.compile(r"\b(?:predose|post[- ]?dose|\d+\s*(?:h|hr|hrs|hour|hours|min))\b", re.IGNORECASE)
+
+
+def normalize_visit_text(text: str) -> str:
+    """Normalize Shell and PDF visit punctuation, retaining readable visit labels."""
+    text = re.sub(r"\s*[–—−-]\s*", " - ", " ".join(text.split()))
+    return re.sub(r"\s*/\s*", "/", text)
+
+
+def extract_programming_note_visits(programming_note: str | None) -> list[str]:
+    """Extract explicit visit names enumerated by ``Visits include ...`` in Shell programming notes."""
+    text = str(programming_note or "").strip()
+    if not text:
+        return []
+    visits: list[str] = []
+    for match in _PROG_NOTE_VISITS_RE.finditer(text):
+        clause = match.group(1)
+        # Strip parenthetical notes like "(both Change from Baseline and Change from Predose)"
+        clause = re.sub(r"\([^)]*\)", "", clause)
+        raw_parts = re.split(r",\s*(?:and\s+)?|\s+and\s+", clause)
+        for part in raw_parts:
+            cleaned = normalize_visit_text(part).strip(" ,.;:")
+            if not cleaned or len(cleaned) > 60:
+                continue
+            if not re.search(r"\b(?:baseline|day|week|month|visit|cycle|screening|early\s*term|follow|end\s+of)\b", cleaned, re.I):
+                continue
+            if cleaned not in visits:
+                visits.append(cleaned)
+    return visits
+
+
+def _shell_has_header_n(shell: dict | None) -> bool:
+    table = (shell or {}).get("table") or {}
+    for row in table.get("rows") or []:
+        if not row.get("is_header"):
+            continue
+        if any(re.search(r"\bN\s*=\s*", str(cell or ""), re.I) for cell in (row.get("cells") or [])):
+            return True
+    return False
+
+
+def annotation_warnings(spec, schemas, task: dict | None = None) -> list[str]:
+    """Collect non-blocking semantic warnings (DSL expr escape hatches, unknown review variables, unresolved uncertainties, statistical guardrails)."""
+    from .reused.annotation_schema import validate_annotation
+
+    if not isinstance(spec, dict):
+        return []
+    warnings: list[str] = []
+    # Include annotation_schema warnings (e.g., expr escape hatch notices)
+    validation = validate_annotation(spec, fields=set(spec))
+    warnings.extend(validation.warnings)
+
+    analysis = spec.get("analysis") if isinstance(spec.get("analysis"), dict) else {}
+    display = spec.get("display") if isinstance(spec.get("display"), dict) else {}
+    default_datasets = analysis.get("datasets", []) if isinstance(analysis.get("datasets"), list) else []
+    schema_cols = {
+        ds: {v["name"] for v in info.get("variables", [])}
+        for ds, info in (schemas or {}).items()
+        if isinstance(info, dict)
+    }
+    all_cols = set().union(*schema_cols.values()) if schema_cols else set()
+
+    # Warn if column_variables or filter_variables reference unknown variables in known datasets
+    filter_vars = set()
+    for section in ("column_variables", "filter_variables"):
+        for idx, item in enumerate(spec.get(section) or []):
+            if not isinstance(item, dict):
+                continue
+            ds, var = item.get("dataset"), item.get("variable")
+            if section == "filter_variables" and isinstance(var, str) and var:
+                filter_vars.add(var.upper())
+            if isinstance(ds, str) and ds in schema_cols and isinstance(var, str) and var and var not in schema_cols[ds]:
+                warnings.append(f"{section}[{idx}]: 数据集 {ds} 中未找到变量 {var}，请核对变量名。")
+
+    for idx, item in enumerate(spec.get("row_definitions") or []):
+        if not isinstance(item, dict):
+            continue
+        for var in item.get("variables") or []:
+            if isinstance(var, str) and var and all_cols and var not in all_cols:
+                warnings.append(f"row_definitions[{idx}]: 所选数据集 {default_datasets} 中未找到变量 {var}，请核对。")
+
+    # Warn when multi-BASETYPE datasets exist but BASETYPE is never constrained in filters/methods.
+    methods_text = f"{analysis.get('methods', '')} {analysis.get('missing_rule', '')}"
+    for ds in default_datasets:
+        for field in (schemas or {}).get(ds, {}).get("variables", []):
+            if str(field.get("name", "")).upper() != "BASETYPE":
+                continue
+            levels = [lvl for lvl in (field.get("profile") or {}).get("levels", []) if lvl != "<MISSING>"]
+            if len(levels) >= 1 and "BASETYPE" not in filter_vars and not re.search(r"\bBASETYPE\b", methods_text, re.I):
+                warnings.append(
+                    f"数据集 {ds} 包含多基线变量 BASETYPE（{levels[:4]}），但 filter_variables 与 methods 均未声明 BASETYPE 过滤条件，易导致基线重复计数。"
+                )
+
+    # Warn when a top total row filters a subset variable (e.g. SEVERITY='IPD') absent from filter_variables.
+    row_defs = spec.get("row_definitions") or []
+    if len(row_defs) >= 2 and isinstance(row_defs[0], dict):
+        cond0 = row_defs[0].get("condition")
+        if (isinstance(cond0, dict) and cond0.get("op") in ("eq", "in")
+                and isinstance(cond0.get("variable"), str)
+                and cond0["variable"].upper() in {"SEVERITY", "TRTEMFL", "ONTRTFL", "PREFL", "CONFL"}
+                and cond0["variable"].upper() not in filter_vars):
+            warnings.append(
+                f"首行汇总条件使用了 {cond0['variable']}，但 filter_variables 未纳入该过滤条件；若整表明细均须受其约束，请补入 filter_variables。"
+            )
+
+    if isinstance(task, dict):
+        from .materials import tracker_footnotes
+        from .row_definitions import check_row_coverage
+
+        if _shell_has_header_n(task.get("shell")) and not display.get("check_subject_counts"):
+            warnings.append("Shell 表头含 (N=...) 但 display.check_subject_counts 为 false；如每列为按受试者汇总，建议开启以防 n > N 重复计数。")
+        tracker_fns = tracker_footnotes(task.get("tracker"))
+        spec_fns_blob = re.sub(r"\s+", " ", " ".join(str(f) for f in (display.get("footnotes") or []))).casefold()
+        study_specific = [
+            fn for fn in tracker_fns
+            if re.search(r"\bsubject\s+\d+|\b100\d{4,}\b", fn, re.I)
+            and re.sub(r"\s+", " ", fn).casefold()[:30] not in spec_fns_blob
+        ]
+        if study_specific:
+            warnings.append(f"Tracker 包含研究特异脚注未写入 display.footnotes：{study_specific[0][:100]}")
+        if isinstance(task.get("shell"), dict) and isinstance(spec.get("row_definitions"), list):
+            coverage = check_row_coverage(spec, task, require_complete=False)
+            warnings.extend(coverage["warnings"])
+            # Cross-check explicit "Visits include ..." in programming_note against ATPT & required_row_labels
+            pn_visits = extract_programming_note_visits(task["shell"].get("programming_note"))
+            if pn_visits:
+                has_tp_visit = any(_TIMEPOINT_CUE_RE.search(v) for v in pn_visits)
+                has_atpt_col = any("ATPT" in cols for cols in schema_cols.values())
+                mentioned_vars = {
+                    str(v).upper()
+                    for item in (spec.get("column_variables") or []) + (spec.get("filter_variables") or [])
+                    if isinstance(item, dict) for v in ([item.get("variable")] if item.get("variable") else [])
+                } | {
+                    str(v).upper()
+                    for item in (spec.get("row_definitions") or [])
+                    if isinstance(item, dict) for v in (item.get("variables") or [])
+                }
+                if has_tp_visit and has_atpt_col and "ATPT" not in mentioned_vars and not re.search(r"\bATPT\b", methods_text, re.I):
+                    warnings.append(
+                        f"Shell programming_note 明确列出了含时间点的访视（如 {pn_visits[0]}），且数据集含 ATPT 变量，但标注未引用 ATPT，易漏拆时间点（如 Predose / 2 h）。"
+                    )
+                shell_body_norm = {
+                    re.sub(r"\s+", " ", str((r.get("cells") or [""])[0])).strip().casefold()
+                    for r in (task["shell"].get("table") or {}).get("rows") or []
+                    if not r.get("is_header")
+                }
+                has_visit_placeholder = any(
+                    re.match(r"^visit\s*(?:1|\d+|…|\.{2,})$", lbl, re.I) for lbl in shell_body_norm
+                )
+                req_norm = {
+                    normalize_visit_text(str(lbl)).casefold()
+                    for lbl in (display.get("required_row_labels") or [])
+                }
+                if has_visit_placeholder:
+                    missing_req = [v for v in pn_visits if v.casefold() not in req_norm]
+                    if missing_req:
+                        sample = "、".join(missing_req[:5]) + (" 等" if len(missing_req) > 5 else "")
+                        warnings.append(
+                            f"Shell 使用 Visit 占位行且 programming_note 明确列出 {len(pn_visits)} 个访视，但 display.required_row_labels 未包含：{sample}；建议补入以防编程漏访视。"
+                        )
+
+    uncertainties = spec.get("uncertainties")
+    if isinstance(uncertainties, list) and any(isinstance(u, str) and u.strip() for u in uncertainties):
+        warnings.append("标注仍包含未清空的 uncertainties，请确认所有疑义均已明确。")
+    return list(dict.fromkeys(warnings))
+
+
+def validate_spec(spec: dict, task: dict, *, prior_spec: dict | None = None, strict_row_coverage: bool = False) -> dict:
+    from .reused.sas_reports import (
+    _is_shell_placeholder_label,
+    _normalize_row_label,
+    required_row_label_order_errors,
+)
+    from .row_definitions import check_row_coverage
+    from .treatment import validate_treatment_selection
+
+    errors = []
+    if not isinstance(spec, dict):
+        raise HarnessError("SPEC_INVALID", "spec 必须是 JSON 对象。")
+    if spec.get("schema_version") not in ("1.0", "1.1") or spec.get("tfl_id") != task["id"]:
+        errors.append("schema_version 必须为 1.0，tfl_id 必须匹配当前任务。")
+    analysis, display = spec.get("analysis"), spec.get("display")
+    if not isinstance(analysis, dict) or not isinstance(display, dict):
+        raise HarnessError("SPEC_INVALID", "需要 analysis 与 display 对象。")
+    names = analysis.get("datasets")
+    if not isinstance(names, list) or not names or any(not isinstance(n, str) for n in names):
+        errors.append("analysis.datasets 必须为非空数据集数组。")
+        names = []
+    if set(names) - set(task["schemas"]):
+        errors.append("Spec 使用了当前任务包以外的数据集；先确认 Tracker 的 Source。")
+    if len(set(names)) != len(names):
+        errors.append("analysis.datasets 不能重复。")
+    for field in ("subject_key", "count_unit", "denominator", "methods", "missing_rule", "total_rule"):
+        if not isinstance(analysis.get(field), str) or not analysis[field].strip():
+            errors.append(f"analysis.{field} 必须明确填写，不能靠 Agent 猜测。")
+    for field in ("population", "treatment"):
+        value = analysis.get(field)
+        if not isinstance(value, dict):
+            errors.append(f"analysis.{field} 必须是包含 dataset、variable 的对象。")
+            continue
+        dataset, variable = value.get("dataset"), value.get("variable")
+        if dataset not in names:
+            errors.append(f"analysis.{field}.dataset 必须属于 analysis.datasets。")
+            continue
+        columns = {v["name"] for v in task["schemas"][dataset]["variables"]}
+        if variable is None and field == "population":
+            if not value.get("description"):
+                errors.append("无筛选人群必须填写 population.description（例如所有随机受试者）。")
+        elif variable not in columns:
+            errors.append(f"{dataset} 不存在变量 {variable}。")
+        if field == "population" and variable is not None and (not isinstance(value.get("values"), list) or not value.get("values")):
+            errors.append("population.values 需要列出纳入的人群标志值。")
+        subject = analysis.get("subject_key")
+        if isinstance(subject, str) and subject not in columns:
+            errors.append(f"{dataset} 不存在受试者键 {subject}。")
+    errors.extend(flag_coding_errors(spec, task["schemas"]))
+    if not isinstance(display.get("title"), str) or not display["title"].strip():
+        errors.append("display.title 必填。")
+    if display.get("orientation") != PDF_ORIENTATION:
+        errors.append("display.orientation 必须为 landscape，所有发布 PDF 统一横版。")
+    labels = display.get("required_row_labels", [])
+    if (not isinstance(labels, list) or len(labels) > 500
+            or any(not isinstance(label, str) or not label.strip() or len(label) > 200 for label in labels)):
+        errors.append("display.required_row_labels 必须是最多 500 项的非空行标签数组，每项最多 200 字符。")
+    else:
+        placeholders = [label for label in labels if _is_shell_placeholder_label(_normalize_row_label(label))]
+        if placeholders:
+            errors.append("Shell 占位或示例行不得写入 display.required_row_labels："
+                          + "、".join(placeholders[:5]) + "。请填写实际数据分类或 programming_note 指定的访视。")
+        elif isinstance(task.get("shell"), dict) and labels:
+            errors.extend(required_row_label_order_errors(
+                shell_for_display(task["shell"], display), labels, annotation=spec,
+            ))
+    if isinstance(labels, list) and any(isinstance(label, str) and label.casefold() == "no data" for label in labels):
+        context = [analysis.get("methods"), analysis.get("missing_rule")]
+        if isinstance(spec.get("sources"), list):
+            context.extend(source.get("quote") for source in spec["sources"] if isinstance(source, dict))
+        conditional_en = r"(?:if|when)\s+(?:there (?:are|is) )?no data\b[^.;]{0,75}\b(?:display|show|print)\s+['‘“\"]?no data\b"
+        conditional_zh = r"(?:无数据|没有数据|若无|如无|当无)[^。；;]{0,40}(?:显示|展示|输出|打印)\s*['‘“\"「『]?no\s*data\b"
+        if any(
+            re.search(conditional_en, item, re.I) or re.search(conditional_zh, item, re.I)
+            for item in context if isinstance(item, str)
+        ):
+            errors.append("No Data 仅在无数据时出现，请从 required_row_labels 移除并保留触发规则。")
+    replacements = display.get("row_label_overrides", {})
+    if (not isinstance(replacements, dict) or len(replacements) > 100 or
+            any(any(not isinstance(value, str) or not value or value != value.strip() or
+                    len(value) > 300 or "\n" in value for value in (old, new)) or old == new
+                for old, new in replacements.items())):
+        errors.append("display.row_label_overrides 必须是原始行标签到新标签的映射，两者均须是不同的非空单行文本。")
+    elif replacements:
+        source_table = task["shell"]["table"]
+        label_idx = max(0, int(source_table["row_label_columns"]) - 1)
+        literals = [row["cells"][label_idx].strip() for row in source_table["rows"]
+                    if not row["is_header"] and len(row["cells"]) > label_idx]
+        if any(literals.count(old) != 1 for old in replacements):
+            errors.append("display.row_label_overrides 的每个原标签必须唯一匹配 Shell 正文行。")
+    for field in ("check_subject_counts", "check_group_totals"):
+        if not isinstance(display.get(field, False), bool):
+            errors.append(f"display.{field} 必须为布尔值。")
+    if not isinstance(display.get("allow_all_zero", False), bool):
+        errors.append("display.allow_all_zero 必须为布尔值。")
+    footnotes = display.get("footnotes")
+    if not isinstance(footnotes, list) or any(not isinstance(s, str) for s in footnotes):
+        errors.append("display.footnotes 必须是字符串数组。")
+    sources = spec.get("sources")
+    required_sources = {"population", "treatment", "denominator", "methods", "missing_rule", "total_rule"}
+    sourced = set()
+    if isinstance(sources, list):
+        for source in sources:
+            if isinstance(source, dict) and all(isinstance(source.get(k), str) and source[k].strip() for k in ("field", "source", "location")):
+                sourced.add(source["field"].removeprefix("analysis."))
+    if required_sources - sourced:
+        errors.append(f"缺少关键统计口径的来源定位：{sorted(required_sources - sourced)}。用户答复可记为 source=USER。")
+    if isinstance(replacements, dict) and replacements and not (
+            isinstance(sources, list) and any(
+                isinstance(source, dict) and source.get("field") == "display.row_label_overrides"
+                and source.get("source") == "USER" and isinstance(source.get("location"), str)
+                and source["location"].strip() for source in sources)):
+        errors.append("修改 Shell 正文标签时，须为 display.row_label_overrides 记录 USER 的决定和位置。")
+    questions_val = spec.get("questions")
+    if questions_val != []:
+        preview = repr(questions_val)
+        if len(preview) > 80:
+            preview = preview[:77] + "..."
+        errors.append(
+            f"questions 必须为空数组（实际收到 {type(questions_val).__name__}: {preview}）。请先就歧义询问用户，再保存完整规格。"
+        )
+    if errors:
+        raise HarnessError("SPEC_INVALID", "规格尚不能执行。", errors=errors)
+    from .rule_checks import rules_for
+    rules_for(spec, task)
+    validate_treatment_selection(spec, task, prior_spec=prior_spec)
+    coverage = check_row_coverage(spec, task, require_complete=strict_row_coverage)
+    if coverage["errors"]:
+        raise HarnessError(
+            "SHELL_ROW_COVERAGE",
+            "逐行覆盖校验未通过。",
+            errors=coverage["errors"],
+            missing_rows=coverage["missing_rows"],
+        )
+    return spec
+
+
+def template(task: dict) -> dict:
+    dataset = "ADSL" if "ADSL" in task["datasets"] else task["datasets"][0]
+    has_header_n = _shell_has_header_n(task.get("shell"))
+    result = {"schema_version": "1.0", "tfl_id": task["id"], "family": task["category"],
+            "analysis": {"datasets": task["datasets"], "subject_key": "USUBJID", "count_unit": "",
+                         "population": {"dataset": dataset, "variable": None, "description": ""},
+                         "treatment": {"dataset": dataset, "variable": ""}, "denominator": "", "methods": "",
+                         "missing_rule": "", "total_rule": ""},
+            "display": {"title": task["shell"]["title"]["text"], "orientation": PDF_ORIENTATION,
+                        "required_row_labels": [], "row_label_overrides": {}, "check_subject_counts": has_header_n,
+                        "check_group_totals": False,
+                        "footnotes": task["shell"]["footnotes"], "allow_all_zero": False},
+            "sources": [], "questions": ["确认人群、治疗变量、分母、统计方法、缺失值与 Total 规则及依据。"]}
+
+    from .shell_annotation import review_fields
+    result.update(review_fields(result, task))
+    return result

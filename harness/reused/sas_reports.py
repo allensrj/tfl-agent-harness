@@ -1,0 +1,1202 @@
+"""OpenSAS report contract and validators adapted from TFL CodeGen 2026-10-29."""
+
+from __future__ import annotations
+
+import json
+import re
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Annotated, Literal
+
+import pyreadstat
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+
+from ..specs import PDF_ORIENTATION
+from .statistical_checks import check_statistical_relationships
+from .statistical_acceptance import ExpectedReport, StatisticalAcceptance, verify_expected_values
+
+
+class HeaderNRef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    column: str = Field(min_length=1, max_length=8, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+    where_column: str | None = Field(default=None, min_length=1, max_length=8, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+    where_value: str | None = Field(default=None, min_length=1, max_length=500)
+
+    @model_validator(mode="after")
+    def complete_filter(self):
+        if (self.where_column is None) != (self.where_value is None):
+            raise ValueError("header_n 的 where_column 与 where_value 必须一起提供")
+        return self
+
+
+class ReportColumn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=8, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+    label: str = Field(max_length=200)
+    header_n: HeaderNRef | None = None
+
+
+METHOD_PATTERN = r"^[A-Za-z][A-Za-z0-9_-]{0,31}$"
+_PROGRAMMING_FOOTNOTE_RE = re.compile(
+    r"\s*(?:Notes?\s+to\s+(?:programming|programmers?)|Programming\s+notes?\b|编程说明|编程注)",
+    re.I,
+)
+_FOOTNOTE_PUNCT_TRANS = str.maketrans("–—−‘’“”", "---''\"\"")
+
+
+class ReportSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(default_factory=str, min_length=1, max_length=500)
+    columns: list[ReportColumn] = Field(min_length=1, max_length=20)
+    orientation: Literal["landscape"] = PDF_ORIENTATION
+    footnotes: list[str] = Field(default_factory=list, max_length=20)
+    analysis_method: str | None = Field(default=None, pattern=METHOD_PATTERN)
+    parameter: str | None = Field(default=None, min_length=1, max_length=8, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+    allow_all_zero: bool = False
+
+    @model_validator(mode="after")
+    def unique_columns(self):
+        if self.analysis_method in {"OC", "LOCF"}:
+            mentions = re.findall(r"\b(?:OC|Observed\s+Case|LOCF|Last\s+Observation\s+Carried\s+Forward)\b", self.title, re.I)
+            for mention in mentions:
+                method = "OC" if mention.lower().startswith(("oc", "observed")) else "LOCF"
+                if method != self.analysis_method:
+                    raise ValueError(f"报告标题中的 {mention} 与 analysis_method={self.analysis_method} 冲突")
+        names = [column.name.casefold() for column in self.columns]
+        if len(names) != len(set(names)):
+            raise ValueError("报告列名必须唯一（SAS 列名不区分大小写）")
+        return self
+
+
+class AdditionalReport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,47}$")
+    xpt: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,47}\.xpt$")
+    report_spec: ReportSpec | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=500)
+    analysis_method: str | None = Field(default=None, pattern=METHOD_PATTERN)
+    parameter: str | None = Field(default=None, min_length=1, max_length=8, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+    allow_all_zero: bool = False
+
+    @model_validator(mode="after")
+    def complete_spec(self):
+        if self.report_spec is None and self.title is None:
+            raise ValueError("附加报告必须提供完整 report_spec，或提供 title 以继承主报告列/脚注")
+        if self.report_spec is not None and any(value is not None for value in (self.title, self.analysis_method, self.parameter)):
+            raise ValueError("完整 report_spec 和顶层继承覆盖字段不能混用")
+        return self
+
+
+ADDITIONAL_REPORTS = TypeAdapter(Annotated[list[AdditionalReport], Field(max_length=63)])
+
+
+_QUOTED_SECTION = r"""(?:'[^'\n]+'|"[^"\n]+"|‘[^’\n]+’|“[^”\n]+”)"""
+_CONTINUATION = re.compile(
+    rf"\bstart\s+(?:a\s+)?new\s+page\s+and\s+continue\s+with\s*:?\s*"
+    rf"({_QUOTED_SECTION}(?:\s*(?:,\s*(?:and\s+)?|and\s+){_QUOTED_SECTION})*)",
+    re.I,
+)
+
+
+def extract_required_continuation_sections(programming_note: str | None) -> list[str]:
+    sections = {}
+    for directive in _CONTINUATION.finditer(" ".join((programming_note or "").split())):
+        for quoted in re.finditer(_QUOTED_SECTION, directive[1]):
+            title = quoted[0][1:-1].strip()
+            if title:
+                sections.setdefault(title.casefold(), title)
+    return list(sections.values())
+
+
+def report_set(
+    primary: dict, additional: list[dict] | None, tracker: dict | None = None,
+    expectations: StatisticalAcceptance | None = None, *, shell: dict | None = None,
+    display: dict | None = None,
+) -> list[tuple[str, str, ReportSpec]]:
+    display = display or {}
+    shell = shell or {}
+    main = _approved_report_display(ReportSpec.model_validate(primary), display, shell)
+    reports = [("primary", "final.xpt", main)]
+    for extra in ADDITIONAL_REPORTS.validate_python([] if additional is None else additional, strict=True):
+        if extra.report_spec is None:
+            overrides = extra.model_dump(include={"title", "analysis_method", "parameter"}, exclude_none=True)
+            spec = ReportSpec.model_validate({**main.model_dump(), **overrides, "allow_all_zero": extra.allow_all_zero})
+        else:
+            spec = extra.report_spec
+            if "allow_all_zero" in extra.model_fields_set:
+                spec = spec.model_copy(update={"allow_all_zero": extra.allow_all_zero})
+        spec = _approved_report_display(spec, display, shell)
+        reports.append((extra.id, extra.xpt, spec))
+    for index in [0, 1]:
+        keys = [r[index].casefold() for r in reports]
+        if len(keys) != len(set(keys)) or (index == 1 and "output.xpt" in keys):
+            raise ValueError("报告 id 和 XPT 文件名必须分别唯一，primary、final.xpt 和 output.xpt 保留给主报告")
+    required_sections = extract_required_continuation_sections((shell or {}).get("programming_note"))
+    covered_sections = set()
+    longest_first = sorted(required_sections, key=len, reverse=True)
+    for _, _, spec in reports:
+        title = " ".join(spec.title.split()).casefold()
+        section = next((name for name in longest_first if name.casefold() in title), None)
+        if section:
+            covered_sections.add(section)
+    missing_sections = [name for name in required_sections if name not in covered_sections]
+    if missing_sections:
+        raise ValueError("Shell 要求另起页展示分节：" + "、".join(missing_sections)
+                         + "。请在 additional_reports 中声明各分节标题，并导出对应的 XPT 文件。")
+    if expectations is not None:
+        actual = {name: spec for name, _, spec in reports}
+        if actual.keys() != expectations.reports.keys():
+            raise ValueError(f"报告变体与验收清单不符：缺少 {sorted(expectations.reports.keys() - actual.keys())}，多余 {sorted(actual.keys() - expectations.reports.keys())}")
+        for name, expected in expectations.reports.items():
+            spec = actual[name]
+            if any(getattr(spec, field) != getattr(expected, field)
+                   for field in expected.model_fields_set & {"analysis_method", "parameter"}):
+                raise ValueError(f"报告 {name} 的分析方法或参数与验收清单不符")
+    note = str((tracker or {}).get("Programming Note") or "")
+    if re.search(r"separate\s+Observed Case", note, re.I) and "LOCF" in note.upper():
+        methods = {spec.analysis_method for _, _, spec in reports}
+        if not {"OC", "LOCF"} <= methods:
+            raise ValueError("Tracker 要求 OC 和 LOCF 两节：用 additional_reports 声明分节并填写 analysis_method，Harness 将验收后发布一份 PDF/XPT")
+        parameters = set()
+        for item_range in re.finditer(r"\bPARAMCD\s*=\s*([A-Z]\w*?)(\d+)\s*[-–]\s*\1(\d+)\b", note, re.I):
+            prefix, start, end = item_range.groups()
+            first, last = int(start), int(end)
+            if len(start) == len(end) and 0 <= last - first < 64:
+                parameters.update(f"{prefix.upper()}{i:0{len(start)}d}" for i in range(first, last + 1))
+        if parameters:
+            main = re.search(r"\bPARAMCD\s*=\s*(\w+)\s*;", note, re.I)
+            if main:
+                parameters.add(main[1].upper())
+            actual = {(spec.parameter.upper() if spec.parameter else None, spec.analysis_method) for _, _, spec in reports}
+            missing = {(p, m) for p in parameters for m in ("OC", "LOCF")} - actual
+            if missing:
+                raise ValueError("Tracker 所列参数缺少 OC 或 LOCF 表内分节，核对 report_spec.parameter/analysis_method：" + str(sorted(missing)))
+    return reports
+
+
+def _approved_report_display(spec: ReportSpec, display: dict, shell: dict) -> ReportSpec:
+    from .report_pdf import report_title_text
+
+    approved_title = display.get("title") or ""
+    approved_notes = [
+        note for note in (display.get("footnotes") or [])
+        if note.strip() and not _PROGRAMMING_FOOTNOTE_RE.match(note)
+    ]
+    title = spec.title or approved_title
+    if not title:
+        raise ValueError("报告须提供 title，或在获批 display.title 中定义标题。")
+
+    def base_title(text):
+        text = re.split(r"\bCategory\s*:", report_title_text(text, shell), maxsplit=1, flags=re.I)[0]
+        text = re.sub(r"\s+[-–—|:]\s*(?:OC|Observed\s+Case|LOCF|Last\s+Observation\s+Carried\s+Forward)\s*$",
+                      "", text, flags=re.I)
+        return re.findall(r"[^\W_]+", text.casefold())
+
+    if approved_title:
+        base = base_title(approved_title)
+        if base_title(title)[:len(base)] != base:
+            raise ValueError(f"报告 title 必须保留获批标题：{approved_title}")
+    notes = spec.footnotes if "footnotes" in spec.model_fields_set else approved_notes
+
+    def norm_note(text: str) -> str:
+        return " ".join(str(text).translate(_FOOTNOTE_PUNCT_TRANS).split())
+
+    remaining = iter(norm_note(note) for note in notes)
+    for note in approved_notes:
+        pieces = re.split(r"(?i)(?<!\w)(x{1,2}\.x{1,2})(?!\w)", norm_note(note))
+        pattern = "".join(
+            (rf"(?:(?i:{re.escape(piece)})|\d+\.\d+(?:\.\d+)*)" if index % 2 else re.escape(piece))
+            for index, piece in enumerate(pieces)
+        )
+        if not any(re.fullmatch(pattern, candidate) for candidate in remaining):
+            raise ValueError(f"报告 footnotes 缺少获批脚注或顺序有误：{note}")
+    if title != spec.title or notes != spec.footnotes:
+        spec = ReportSpec.model_validate({**spec.model_dump(), "title": title, "footnotes": notes})
+    return spec
+
+
+def _strip_sas_comments(code: str) -> str:
+    """Strip both /* ... */ block comments and statement-level * ... ; comments while preserving strings."""
+    out: list[str] = []
+    i = 0
+    n = len(code)
+    at_stmt_start = True
+    while i < n:
+        ch = code[i]
+        # Block comment /* ... */
+        if ch == "/" and i + 1 < n and code[i + 1] == "*":
+            end = code.find("*/", i + 2)
+            if end == -1:
+                out.append(" " * (n - i))
+                break
+            out.append("\n" * code[i : end + 2].count("\n"))
+            i = end + 2
+            continue
+        # Statement comment: * ... ; (also handles %* ... ;)
+        if at_stmt_start and (ch == "*" or (ch == "%" and i + 1 < n and code[i + 1] == "*")):
+            end = code.find(";", i + 1)
+            if end == -1:
+                out.append(" " * (n - i))
+                break
+            out.append("\n" * code[i : end + 1].count("\n"))
+            i = end + 1
+            at_stmt_start = True
+            continue
+        # Quoted strings: preserve intact so comments inside quotes aren't stripped
+        if ch in {"'", '"'}:
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = code[i]
+                out.append(c)
+                i += 1
+                if c == quote:
+                    if i < n and code[i] == quote:
+                        out.append(code[i])
+                        i += 1
+                        continue
+                    break
+            at_stmt_start = False
+            continue
+        out.append(ch)
+        if ch == ";":
+            at_stmt_start = True
+        elif not ch.isspace():
+            at_stmt_start = False
+        i += 1
+    return "".join(out)
+
+
+def static_sas(code: str) -> list[str]:
+    errors = []
+    if not code.strip():
+        return ["SAS 程序为空"]
+    if len(code) > 1_000_000:
+        return ["SAS 程序超过大小上限"]
+    text = _strip_sas_comments(code)
+    macros = {name.casefold() for name in re.findall(r"%let\s+(\w+)", text, re.I)}
+    for parameters in re.findall(r"%macro\s+\w+\s*\(([^)]*)\)", text, re.I):
+        macros.update(name.casefold() for name in re.findall(r"(?:^|,)\s*(\w+)", parameters))
+    quoted_refs = {name.casefold() for literal in re.findall(r"'(?:''|[^'])*'", text) for name in re.findall(r"&([A-Za-z_]\w*)", literal)}
+    unresolved = sorted(macros & quoted_refs)
+    if unresolved:
+        errors.append("SAS 单引号不会展开宏变量：" + ", ".join(unresolved) + "；LIBNAME XPORT 路径和筛选条件中需要展开宏变量的字符串必须使用双引号，否则会写出字面 &xpt 文件或错误地筛空数据")
+    for macro, body in re.findall(r"%macro\s+(\w+)\b[^;]*;(.*?)%mend\b", text, re.I | re.S):
+        if len(re.findall(r"%" + re.escape(macro) + r"\s*\(", text, re.I)) > 1 and re.search(r"\blibname\s+\w+\s+xport\s+['\"][^'\"]*&", body, re.I):
+            errors.append("OpenSAS XPORT 库引用重绑定会指向最后一个文件：多次调用的宏请为每个输出使用唯一 LIBREF，如 LIBNAME &mem XPORT \"/work/output/data/&xpt\"; DATA &mem..final;，不要重复绑定同一个 dout/outx")
+    # Mask string literals when scanning for statement-level dangerous commands so strings/PUT args don't false-positive.
+    masked_strings = re.sub(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"", "' '", text)
+    if re.search(r"(?:^|;)\s*(?:x|systask)\s+['\"]|%sysexec\b|(?:^|;)\s*filename\b[^;]*\b(?:pipe|url|socket)\b|%include\b", masked_strings, re.I):
+        errors.append("程序包含不允许的系统命令、网络或 include")
+    if re.search(r"\bif\s+missing\s*\(\s*(\w+)\s*\)\s+then\s+\1\s*=\s*(['\"])\s*\2", text, re.I):
+        errors.append("OpenSAS 字符长度风险：IF MISSING(x) THEN x='' 在 TRANSPOSE 输出再 MERGE 时可能把继承字符列截成单字符；字符缺失本来就是空白，请直接复制并显式声明展示列 LENGTH")
+    if re.search(r"\bselect\b[^;]*\binto\s*:", masked_strings, re.I):
+        errors.append("当前执行环境不使用 PROC SQL SELECT INTO；人数可用 PROC FREQ OUT= 的 COUNT，或 DATA 步累计，并通过数据集传递分母")
+    if re.search(r"\barray\s+\w+\s*\[", masked_strings, re.I):
+        errors.append("OpenSAS 的 ARRAY 声明必须使用花括号，例如 ARRAY values{4}，不要用方括号声明")
+    if re.search(r"\barray\b[^;]*\b\w+\s*--\s*\w+", masked_strings, re.I):
+        errors.append("OpenSAS ARRAY 不使用双横线变量范围（如 S01--S20）；请根据真实变量顺序显式列出全部数组成员")
+    for block in re.findall(r"\bproc\s+(?:means|summary)\b(.*?)\brun\s*;", masked_strings, re.I | re.S):
+        classes = re.search(r"\bclass\s+([^;]+);", block, re.I)
+        analysis = re.search(r"\bvar\s+([^;]+);", block, re.I)
+        if classes and analysis and set(classes.group(1).upper().split()) & set(analysis.group(1).upper().split()):
+            errors.append("OpenSAS MEANS 的 CLASS 变量不能同时作为分析 VAR，否则 OUTPUT 列重名；组人数用 FREQ，连续 VAR 使用实际分析数值")
+    return errors
+
+
+def _report_headers(data: dict, spec: ReportSpec) -> list[str]:
+    headers = []
+    for column in spec.columns:
+        label = column.label
+        if column.header_n:
+            reference = column.header_n
+            if "{N}" not in label:
+                raise ValueError(f"{column.name} 提供 header_n 时，label 必须含 {{N}}")
+            if reference.column not in data:
+                raise ValueError(f"header_n 引用的 XPT 列不存在：{reference.column}")
+            values = data[reference.column]
+            if reference.where_column:
+                if reference.where_column not in data:
+                    raise ValueError(f"header_n 筛选列不存在：{reference.where_column}")
+                matches = [i for i, value in enumerate(data[reference.where_column]) if str(value).strip() == reference.where_value.strip()]
+                if len(matches) != 1:
+                    raise ValueError(f"{column.name} 的 header_n 条件须唯一匹配一行，实际 {len(matches)} 行")
+                values = [values[matches[0]]]
+            numbers = set()
+            for value in values:
+                if value is None or str(value).strip() == "":
+                    continue
+                try:
+                    number = Decimal(str(value).strip())
+                except InvalidOperation as exc:
+                    raise ValueError(f"{column.name} 的 header_n 必须引用 XPT 中已计算的非负整数计数") from exc
+                if not number.is_finite() or number < 0 or number != number.to_integral_value():
+                    raise ValueError(f"{column.name} 的 header_n 必须是非负整数")
+                numbers.add(int(number))
+            if len(numbers) != 1:
+                raise ValueError(f"{column.name} 的 header_n 取值不唯一或为空；请提供准确筛选条件或恒定分母列")
+            label = label.replace("{N}", str(next(iter(numbers))))
+        if re.search(r"\bN\s*=\s*(?:x{2,}|\.{2,}|\{N\})|\{N\}", label, re.I):
+            raise ValueError(f"报告表头存在未替换的 N 占位符：{column.name}；请用 header_n 引用最终 XPT 中已计算的分母")
+        if column.header_n is None and re.search(r"\bN\s*=\s*\d", label, re.I):
+            raise ValueError(f"{column.name} 的 N 表头必须使用 header_n 引用 XPT 实算分母，不能在 label 中硬编码人数")
+        headers.append(label)
+    return headers
+
+
+def validate_header_n_consistency(headers: list[str], shell: dict) -> None:
+    """Require columns sharing a Shell spanning (N = xx) header to resolve to the same N."""
+    table = (shell or {}).get("table") or {}
+    stub_count = max(1, int(table.get("row_label_columns") or 1))
+    col_count = len(headers)
+    if col_count <= stub_count:
+        return
+
+    n_spans: list[tuple[int, int, str]] = []
+    explicit_spans = table.get("header_spans")
+    if isinstance(explicit_spans, list) and explicit_spans:
+        # Map (row, col) -> text for parent label context
+        by_rc = {(int(s.get("row", 0)), int(s.get("col", 0))): str(s.get("text") or "").strip() for s in explicit_spans}
+        for s in explicit_spans:
+            col = int(s.get("col", 0))
+            colspan = int(s.get("colspan", 1))
+            row = int(s.get("row", 0))
+            text = str(s.get("text") or "")
+            if col >= stub_count and colspan > 1 and re.search(r"\bN\s*=", text, re.I):
+                parent = next(
+                    (by_rc[(r, col)] for r in range(row - 1, -1, -1) if by_rc.get((r, col)) and by_rc[(r, col)].casefold() != "baseline"),
+                    "",
+                )
+                label = " ".join((parent + " " + text).split()) if parent else " ".join(text.split())
+                n_spans.append((col, min(col + colspan, col_count), label))
+    else:
+        hdr_rows = [list(r.get("cells") or []) for r in (table.get("rows") or []) if r.get("is_header")]
+        for r_idx, row in enumerate(hdr_rows):
+            if len(row) < col_count:
+                continue
+            c = stub_count
+            while c < col_count:
+                raw = " ".join(str(row[c]).split())
+                end = c + 1
+                if raw and re.search(r"\bN\s*=", raw, re.I):
+                    while (
+                        end < col_count
+                        and " ".join(str(row[end]).split()) == raw
+                        and all(" ".join(str(hdr_rows[p][c]).split()) == " ".join(str(hdr_rows[p][end]).split()) for p in range(r_idx))
+                    ):
+                        end += 1
+                    if end - c > 1:
+                        parent = next(
+                            (" ".join(str(hdr_rows[p][c]).split()) for p in range(r_idx - 1, -1, -1)
+                             if " ".join(str(hdr_rows[p][c]).split()) and " ".join(str(hdr_rows[p][c]).split()).casefold() != "baseline"),
+                            "",
+                        )
+                        label = f"{parent} {raw}".strip()
+                        n_spans.append((c, end, label))
+                c = end
+
+    for start_col, end_col, span_label in n_spans:
+        resolved_ns: list[int] = []
+        for idx in range(start_col, end_col):
+            m = re.search(r"\bN\s*=\s*(\d+)\b", str(headers[idx]), re.I)
+            if m:
+                resolved_ns.append(int(m[1]))
+        if len(resolved_ns) >= 2 and len(set(resolved_ns)) > 1:
+            shown = "、".join(str(n) for n in resolved_ns)
+            raise ValueError(
+                f"表头跨列分母 (N=...) 在同一治疗组跨列范围内不一致（{span_label}：{shown}）；"
+                "Shell 跨列 (N=xx) 必须使用该治疗组统一的受试者人数 N，不能按基线子分类或单个参数分别取值。"
+            )
+
+
+def _schema_observed_levels(schemas: dict | None, dataset: str, variable: str) -> set[str]:
+    if not isinstance(schemas, dict) or not variable:
+        return set()
+    ds_upper = dataset.upper()
+    targets = [
+        schema for name, schema in schemas.items()
+        if not ds_upper or str(name).upper() == ds_upper
+    ]
+    if not targets:
+        targets = list(schemas.values())
+    observed: set[str] = set()
+    for schema in targets:
+        if not isinstance(schema, dict):
+            continue
+        for field in schema.get("variables") or ():
+            if str(field.get("name") or "").upper() != variable.upper():
+                continue
+            profile = field.get("profile") or field
+            levels = profile.get("levels", profile.get("observed_values"))
+            if isinstance(levels, list):
+                observed.update(
+                    str(v).strip() for v in levels
+                    if v is not None and str(v).strip() not in {"", "<MISSING>"}
+                )
+    return observed
+
+
+def validate_header_n_nonzero_arms(
+    headers_or_limits: dict[str, int] | list[str],
+    col_names: list[str],
+    shell: dict,
+    *,
+    annotation: dict | None = None,
+    schemas: dict | None = None,
+    allow_all_zero: bool = False,
+) -> None:
+    """Reject N=0 on a treatment arm column when that arm provably exists in the frozen dataset."""
+    if allow_all_zero or not isinstance(annotation, dict) or not isinstance(schemas, dict):
+        return
+    table = (shell or {}).get("table") or {}
+    stub_count = max(1, int(table.get("row_label_columns") or 1))
+    shell_cols = table.get("columns") or []
+    if len(col_names) <= stub_count:
+        return
+
+    col_ns: dict[int, int] = {}
+    if isinstance(headers_or_limits, dict):
+        for idx, name in enumerate(col_names):
+            if idx >= stub_count and name in headers_or_limits and headers_or_limits[name] is not None:
+                col_ns[idx] = int(headers_or_limits[name])
+    else:
+        for idx in range(stub_count, min(len(col_names), len(headers_or_limits))):
+            m = re.search(r"\bN\s*=\s*(\d+)\b", str(headers_or_limits[idx]), re.I)
+            if m:
+                col_ns[idx] = int(m[1])
+
+    if not col_ns or not any(n > 0 for n in col_ns.values()) or not any(n == 0 for n in col_ns.values()):
+        return
+
+    treatment = (annotation.get("analysis") or {}).get("treatment") or {}
+    trt_ds = str(treatment.get("dataset") or "")
+    trt_var = str(treatment.get("variable") or "")
+    observed = _schema_observed_levels(schemas, trt_ds, trt_var)
+    if not observed:
+        return
+    obs_by_fold = {val.casefold(): val for val in observed}
+
+    raw_display_map = (
+        (treatment.get("selection") or {}).get("display_labels")
+        or treatment.get("display_labels")
+        or {}
+    )
+    disp_to_raw: dict[str, list[str]] = {}
+    if isinstance(raw_display_map, dict):
+        for raw_val, disp_val in raw_display_map.items():
+            raw_s = str(raw_val).strip()
+            disp_s = str(disp_val).strip()
+            if raw_s and disp_s and raw_s.casefold() in obs_by_fold:
+                disp_to_raw.setdefault(disp_s.casefold(), []).append(obs_by_fold[raw_s.casefold()])
+
+    for idx, n_val in sorted(col_ns.items()):
+        if n_val != 0:
+            continue
+        col_meta = shell_cols[idx] if idx < len(shell_cols) else {}
+        val_label = str(col_meta.get("validation_label") or "").strip()
+        raw_hdr = str(col_meta.get("header") or "").strip()
+        clean_hdr = re.sub(r"\(?\s*\bN\s*=\s*(?:x+|\{N\}|\d+)\s*\)?", " ", raw_hdr, flags=re.I)
+        clean_hdr = re.sub(r"\bn\s*\(\s*%\s*\)(?:\s*\[[^\]]+\])?", " ", clean_hdr, flags=re.I)
+        clean_hdr = " ".join(clean_hdr.split()).strip(" -|:/")
+
+        matched_raw = None
+        for candidate in (val_label, clean_hdr):
+            if not candidate:
+                continue
+            cf = candidate.casefold()
+            if cf in obs_by_fold:
+                matched_raw = obs_by_fold[cf]
+                break
+            if cf in disp_to_raw:
+                matched_raw = disp_to_raw[cf][0]
+                break
+        if matched_raw:
+            shown_col = val_label or clean_hdr or col_names[idx]
+            raise ValueError(
+                f"治疗组列 {col_names[idx]}（{shown_col}）的表头分母 N=0，但冻结数据 {trt_ds or 'ADaM'}.{trt_var} "
+                f"中实际存在 {matched_raw!r} 记录；疑似按 USUBJID 误去重（如多阶段滴定表丢弃后续剂量组）或治疗分组筛选错误。"
+            )
+
+
+def required_header_ns(table):
+    """Zero-based display positions, including merged Shell headers."""
+    rows = [r.get("cells", []) for r in table.get("rows", []) if r.get("is_header")]
+    rows += (table.get("matrix") or [])[:int(table.get("header_rows") or 0)]
+    rows.append([c.get("header") for c in table.get("columns") or []])
+    result = {i for row in rows for i, text in enumerate(row) if re.search(r"\bN\s*=", str(text), re.I)}
+    for span in table.get("header_spans") or []:
+        if re.search(r"\bN\s*=", str(span.get("text")), re.I):
+            start = int(span["col"])
+            result.update(range(start, start+int(span.get("colspan", 1))))
+    return {i for i in result if i >= int(table.get("row_label_columns") or 1)}
+
+
+def validate_report_shell(spec: ReportSpec, shell: dict) -> None:
+    table = shell.get("table") or {}
+    expected = table.get("column_count")
+    if expected and len(spec.columns) != expected:
+        raise ValueError(f"报告展示列数 {len(spec.columns)} 与 Shell 要求 {expected} 不符；辅助分母列不要加入展示 columns")
+    invalid = [c.name for c in spec.columns if (c.header_n is not None) != ("{N}" in c.label)]
+    if invalid:
+        raise ValueError("header_n 和 label 中的 {N} 必须成对提供：" + ", ".join(invalid))
+    for index in sorted(required_header_ns(table)):
+        if index < len(spec.columns):
+            actual = spec.columns[index]
+            if actual.header_n is None or not re.search(r"\bN\s*=\s*\{N\}", actual.label, re.I):
+                raise ValueError(f"Shell 第 {index+1} 列要求动态 N，必须保留 N 表头并提供 header_n。")
+    for index, column in enumerate(table.get("columns") or []):
+        label = str(column.get("header") or "")
+        if index < len(spec.columns) and re.search(r"\bN\s*=", label, re.I):
+            actual = spec.columns[index]
+            expected_group = column.get("validation_label", re.split(r"\(?\s*N\s*=", label, flags=re.I)[0])
+            def tokens(value):
+                without_n = re.sub(r"\(?\s*\bN\s*=\s*\{N\}\s*\)?", " ", value, flags=re.I)
+                return re.findall(r"\w+|[^\w\s]", without_n.casefold())
+            required, given = tokens(expected_group), tokens(actual.label)
+            if required and not any(given[i:i + len(required)] == required for i in range(len(given))):
+                raise ValueError(f"报告第 {index+1} 列的治疗组名称/顺序必须与 Shell 一致：{expected_group.strip()}")
+    for footnote in spec.footnotes:
+        if _PROGRAMMING_FOOTNOTE_RE.match(footnote):
+            raise ValueError("Programming Note 是实现说明，不能作为正式 PDF 脚注；请只保留正式脚注及来源")
+
+
+def validate_display_data(data: dict, spec: ReportSpec, shell: dict) -> int:
+    return validate_cell_patterns(data, [column.name for column in spec.columns], shell)
+
+
+class DisplayMismatch(ValueError):
+    def __init__(self, failures, cells):
+        self.cells = cells
+        super().__init__("XPT 展示单元格与 Shell 格式不符：" + "；".join(failures[:8]))
+
+
+def validate_cell_patterns(data, names, shell, *, direct_reporter=False):
+    from .pdf_checks import _EVENT_COUNT_PATTERN, _pattern_to_regex, _shell_value_patterns, _VALUE_LIKE
+    table = shell.get("table") or {}
+    rows = [dict(row, row_id=f"row_{row.get('index', index)}")
+            for index, row in enumerate(table.get("rows", []))
+            if not row.get("is_header") and any(str(c).strip() for c in row.get("cells", []))]
+    if not rows:
+        return 0
+    stub_count = int(table.get("row_label_columns") or 1)
+    size = len(data[names[0]])
+    normalize = _normalize_row_label
+    source_labels = [tuple(normalize(c) for c in row.get("cells", [])[:stub_count]) for row in rows]
+    output_labels = [tuple(normalize(data[name][i]) for name in names[:stub_count]) for i in range(size)]
+    from collections import defaultdict, Counter
+    groups = defaultdict(list)
+    for label, row in zip(source_labels, rows):
+        groups[label].append(row)
+    occurrences = Counter()
+    totals = Counter(output_labels)
+    cells = []
+    global_patterns = _shell_value_patterns(shell)
+    has_event_counts = any(_EVENT_COUNT_PATTERN.fullmatch(pattern) for pattern in global_patterns)
+    failures = []
+    checked = 0
+    for i in range(size):
+        label = output_labels[i]
+        matches = groups[label]
+        # Ignore purely visual spacers. Occurrences, not a global set of formats,
+        # distinguish labels such as Other appearing in multiple sections.
+        fixed = matches[occurrences[label]] if len(matches) == totals[label] else None
+        occurrences[label] += 1
+        for column in range(stub_count, len(names)):
+            value = str(data[names[column]][i] if data[names[column]][i] is not None else "").strip()
+            def fail(message):
+                failures.append(message)
+                if len(cells) < 20:
+                    cells.append({"row_id": fixed["row_id"] if fixed else None, "output_row": i+1,
+                                  "column": names[column], "expected": sorted(patterns), "actual": value[:150]})
+            if fixed and column < len(fixed["cells"]):
+                patterns = [" ".join(str(fixed["cells"][column]).split())]
+                if patterns == [""]:
+                    if value:
+                        fail(f"第 {i+1} 行 {names[column]} 应为空白，实际 {value!r}")
+                    continue
+            else:
+                matching = matches
+                if not matching and stub_count > 1 and output_labels[i][-1]:
+                    matching = [r for r, label in zip(rows, source_labels) if label[-1] == output_labels[i][-1]]
+                patterns = list({re.sub(r"\s+", " ", str(r["cells"][column])).strip() for r in matching if column < len(r.get("cells", []))})
+                if not patterns:
+                    looks_like_event_count = has_event_counts and re.match(r"[-+]?\d+\s*\(", value)
+                    if not _VALUE_LIKE.fullmatch(value) and not looks_like_event_count:
+                        continue
+                    patterns = global_patterns
+                if set(patterns) == {""} and value and matching:
+                    fail(f"第 {i+1} 行 {names[column]} 应为空白，实际 {value!r}")
+                    continue
+            raw_value = data[names[column]][i]
+            if isinstance(raw_value, float):
+                if raw_value.is_integer() and any(re.fullmatch(r"x+", p, re.I) for p in patterns):
+                    value = str(int(raw_value))
+                elif direct_reporter and any(re.fullmatch(r"x+\.x+", p, re.I) for p in patterns):
+                    # Numeric XPT cells lose the decimal places used by reporter.
+                    continue
+            count_row = output_labels[i][-1] in {"n", "number of subjects"} or any(
+                re.fullmatch(r"x+\s*\(\s*x+(?:\.x+)?\s*%?\s*\)", pattern)
+                or _EVENT_COUNT_PATTERN.fullmatch(pattern) for pattern in patterns
+            )
+            allow_ne = any(re.search(r"\bCI\b|\bpercentile", label, re.I) for label in output_labels[i])
+            if value == "--" and "--" in patterns:
+                checked += 1
+                continue
+            if count_row and re.match(r"-\d", value):
+                fail(f"第 {i+1} 行 {names[column]} 计数不能为负数：{value}")
+                continue
+            percent = re.fullmatch(r"\d+\s*\(\s*(-?\d+(?:\.\d+)?)\s*%?\s*\)(?:\s*\[\s*\d+\s*\])?", value) if count_row else None
+            if percent and not 0 <= float(percent[1]) <= 100:
+                fail(f"第 {i+1} 行 {names[column]} 百分比超出0–100：{value}")
+                continue
+            if value in {"", ".", "--", "-", "NE", "NA", "N/A"}:
+                if count_row and any("x" in pattern for pattern in patterns) and value not in patterns:
+                    fail(f"第 {i+1} 行 {output_labels[i]} / {names[column]} 的计数缺失；无分析记录时 n 必须显示0，不能用空白/NE代替")
+                elif allow_ne and value == "NE" and value not in patterns and any("," in p and "x" in p for p in patterns):
+                    fail(f"第 {i+1} 行 {output_labels[i]} / {names[column]} 缺少区间或分位数组成，分别显示各项 NE")
+                continue
+            patterns = [pattern for pattern in patterns if "x" in pattern]
+            if not patterns:
+                continue
+            checked += 1
+            allow_missing = any(re.search(r"\bmean\s*\(\s*sd\s*\)", label, re.I) for label in output_labels[i])
+            valid = any(_pattern_to_regex(pattern, allow_ne=allow_ne, allow_missing=allow_missing).fullmatch(value) for pattern in patterns)
+            if value == "0" and any(re.match(r"^x+\s*\(", pattern) and not _EVENT_COUNT_PATTERN.fullmatch(pattern) for pattern in patterns):
+                valid = True
+            if not valid:
+                fail(f"第 {i+1} 行 {output_labels[i]} / {names[column]}={value!r}，Shell 格式要求 {patterns}")
+    if failures:
+        raise DisplayMismatch(failures, cells)
+    return checked
+
+
+_SHELL_PLACEHOLDER_PATTERNS = (
+    re.compile(
+        r"^(?:soc|pt|hlt|hlgt|llt|atc(?:\s+level)?|lab\s*test|test|parameter|param|"
+        r"visit|timepoint|period|cycle|category|subcategory|group|subgroup|treatment|"
+        r"arm|cohort|dose|term|event|medication|drug|reason|finding|region|country|site)"
+        r"\s*\d+(?:\s*\([^)]*\)|\s*[-]\s*.+)?$",
+        re.I,
+    ),
+    re.compile(r"^(?:sub)?category\s+for\s+.+$", re.I),
+    re.compile(r"^(?:lab\s*test|parameter|test)\s*\(\s*units?\s*\)$", re.I),
+    re.compile(r"^(?:system\s+organ\s+class\s*\(soc\)|preferred\s+term\s*\(pt\)|atc\s+level\s*\d+)$", re.I),
+)
+_DYNAMIC_GROUPING_VARS = frozenset({
+    "PARAM", "PARAMCD", "AVISIT", "ATPT", "DVCAT", "DVSCAT", "ACAT1",
+    "AEBODSYS", "AEDECOD", "AESOC", "AEPT", "AEHLT", "AEHLGT", "AELLT",
+    "MHBODSYS", "MHDECOD", "CMDECOD", "ATC1", "ATC2", "ATC3", "ATC4",
+    "LBCAT", "LBSCAT", "EGCAT", "VSCAT",
+})
+
+
+def _normalize_row_label(value) -> str:
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    text = re.sub(r"[–—−]", "-", text)
+    text = re.sub(r"[‘’]", "'", text)
+    text = re.sub(r"[“”]", '"', text)
+    return text.casefold()
+
+
+def _is_shell_placeholder_label(label: str) -> bool:
+    if ("…" in label or re.search(r"\.{3,}", label)
+            or re.search(r"\bx{2,}\b", label, re.I)
+            or re.fullmatch(r"<[^>]+>|\[[^\]]+\]", label)):
+        return True
+    return any(pattern.fullmatch(label) for pattern in _SHELL_PLACEHOLDER_PATTERNS)
+
+
+def _dynamic_annotation_labels(annotation: dict | None, required_set: set[str]) -> set[str]:
+    """Shell example rows annotated as dynamic category expansion (e.g. PARAM, DVCAT, AVISIT)."""
+    if not isinstance(annotation, dict):
+        return set()
+    dynamic = set()
+    for row in annotation.get("row_definitions") or []:
+        if not isinstance(row, dict):
+            continue
+        label = _normalize_row_label(row.get("row_label"))
+        if not label or label in required_set:
+            continue
+        variables = {str(v).upper() for v in (row.get("variables") or [])}
+        if row.get("row_kind") == "category" and (variables & _DYNAMIC_GROUPING_VARS):
+            dynamic.add(label)
+    return dynamic
+
+
+def _conditional_shell_labels(shell: dict, annotation: dict | None, shell_labels: list[str], required_set: set[str]) -> set[str]:
+    """Rows explicitly declared conditional in Shell programming_note or approved annotation."""
+    texts = [str(shell.get("programming_note") or "")]
+    if isinstance(annotation, dict):
+        analysis = annotation.get("analysis") or {}
+        texts.append(str(analysis.get("missing_rule") or ""))
+        texts.append(str(analysis.get("methods") or ""))
+    combined = _normalize_row_label(" \n ".join(t for t in texts if t.strip()))
+    if not combined:
+        return set()
+    conditional = set()
+    for label in set(shell_labels):
+        if not label or label in required_set or len(label) < 3:
+            continue
+        escaped = re.escape(label)
+        patterns = (
+            rf"(?:if|when)\b[^.\n]{{0,140}}\b(?:add|show|display|include|present|remove|omit|suppress)\b[^.\n]{{0,60}}['\"‘’“”]?{escaped}['\"‘’“”]?",
+            rf"['\"‘’“”]?{escaped}['\"‘’“”]?\s*(?:row|line)?[^.\n]{{0,80}}\b(?:only\s+(?:when|if|shown)|if\s+applicable|when\s+applicable|conditional)\b",
+            rf"(?:remove|omit|suppress|hide|exclude)\b[^.\n]{{0,60}}['\"‘’“”]?{escaped}['\"‘’“”]?\b[^.\n]{{0,80}}\b(?:if|when)\b",
+            rf"(?:仅在|若|当)[^。\n]{{0,60}}{escaped}[^。\n]{{0,40}}(?:显示|输出|展示|添加)",
+            rf"{escaped}[^。\n]{{0,40}}(?:仅在|仅当)[^。\n]{{0,60}}(?:显示|输出|展示)",
+        )
+        if any(re.search(pat, combined, re.I) for pat in patterns):
+            conditional.add(label)
+    return conditional
+
+
+def validate_shell_rows(data: dict, spec: ReportSpec, shell: dict, *, required_labels=(), annotation: dict | None = None) -> int:
+    """Preserve literal row structure; dynamic SOC/PT/parameter/visit examples and conditional rows may expand or omit."""
+    return validate_display_row_labels(
+        data, [column.name for column in spec.columns], shell,
+        required_labels=required_labels, annotation=annotation,
+    )
+
+
+def shell_expected_row_labels(
+    shell: dict, *, required_labels=(), annotation: dict | None = None,
+) -> tuple[list[str], bool, int, set[str], set[str]]:
+    """Compute Shell fixed expected row labels and whether the first non-empty row is dynamic."""
+    table = shell.get("table") or {}
+    stub = int(table.get("row_label_columns") or 1) - 1
+    required_norm = [_normalize_row_label(label) for label in required_labels]
+    required_set = set(required_norm)
+    raw_shell_labels = [
+        _normalize_row_label(row.get("cells", [])[stub])
+        for row in table.get("rows", [])
+        if not row.get("is_header") and len(row.get("cells", [])) > stub
+    ]
+    dynamic_labels = _dynamic_annotation_labels(annotation, required_set)
+    conditional_labels = _conditional_shell_labels(shell, annotation, raw_shell_labels, required_set)
+    expected = []
+    first_nonempty_dynamic = False
+    seen_nonempty = False
+    for label in raw_shell_labels:
+        if not label:
+            continue
+        is_dynamic = _is_shell_placeholder_label(label) or label in dynamic_labels
+        is_conditional = label in conditional_labels
+        if not seen_nonempty:
+            seen_nonempty = True
+            first_nonempty_dynamic = is_dynamic or is_conditional
+        if is_dynamic or is_conditional:
+            continue
+        expected.append(label)
+    if not first_nonempty_dynamic and isinstance(annotation, dict):
+        row_defs = annotation.get("row_definitions") or []
+        if row_defs and isinstance(row_defs[0], dict):
+            first_def_label = _normalize_row_label(row_defs[0].get("row_label"))
+            if first_def_label and (_is_shell_placeholder_label(first_def_label) or first_def_label in dynamic_labels):
+                first_nonempty_dynamic = True
+    return expected, first_nonempty_dynamic, stub, dynamic_labels, conditional_labels
+
+
+def required_row_label_order_errors(
+    shell: dict, required_labels: list[str], *, annotation: dict | None = None,
+) -> list[str]:
+    """Detect ordering deadlocks between display.required_row_labels and Shell fixed row order."""
+    if not required_labels or not isinstance(shell, dict):
+        return []
+    expected, first_nonempty_dynamic, stub, _, _ = shell_expected_row_labels(
+        shell, required_labels=required_labels, annotation=annotation,
+    )
+    if not expected:
+        return []
+    req_norm = [_normalize_row_label(label) for label in required_labels]
+    errors: list[str] = []
+    if stub == 0 and not first_nonempty_dynamic:
+        first_fixed = expected[0]
+        if expected.count(first_fixed) == 1 and first_fixed in req_norm:
+            first_pos = req_norm.index(first_fixed)
+            if first_pos > 0:
+                before = "、".join(repr(lbl) for lbl in required_labels[:min(first_pos, 3)])
+                errors.append(
+                    f"display.required_row_labels 顺序与 Shell 首行规则冲突：Shell 要求首个非空行为 {required_labels[first_pos]!r}，"
+                    f"但 required_row_labels 将 {before} 排在它之前，会导致编程验收死锁；请按 Shell 实际展示顺序调整 required_row_labels。"
+                )
+                return errors
+    unique_positions = {lbl: idx for idx, lbl in enumerate(expected) if expected.count(lbl) == 1}
+    prev_pos = -1
+    prev_orig = ""
+    for orig, norm in zip(required_labels, req_norm):
+        pos = unique_positions.get(norm)
+        if pos is None:
+            continue
+        if pos < prev_pos:
+            errors.append(
+                f"display.required_row_labels 顺序与 Shell 固定行序冲突：{prev_orig!r} 在 Shell 中位于 {orig!r} 之后，"
+                "但在 required_row_labels 中排在了它前面，会导致编程验收死锁；请按 Shell 实际行序排列。"
+            )
+            break
+        prev_pos = pos
+        prev_orig = orig
+    return errors
+
+
+def _validate_required_row_labels(
+    raw_actual: list[str],
+    actual: list[str],
+    required_labels,
+    required_norm: list[str],
+) -> None:
+    """Validate approved required_row_labels in sequence, with hierarchical level-grouped support.
+
+    Flat/sequential lists are checked as an ordered subsequence first. When an annotator
+    declares a deduplicated hierarchical list grouped by strictly increasing indentation depth
+    (e.g. [Param1..ParamN, Visit1..VisitM, n, Mean (SD), ..., Change from Baseline, Change from Predose]),
+    verify every label exists, top-level order holds globally, and every deeper level repeats
+    across parent blocks without any within-block order inversion.
+    """
+    from collections import Counter
+
+    if not required_labels:
+        return
+    actual_counts = Counter(actual)
+    req_counts = Counter(required_norm)
+    for orig_label, norm_label in zip(required_labels, required_norm):
+        if actual_counts[norm_label] < req_counts[norm_label]:
+            raise ValueError(f"展示 XPT 缺少获批行标签，或行序有误：{orig_label}")
+
+    position = 0
+    seq_failed_label = None
+    for orig_label, norm_label in zip(required_labels, required_norm):
+        try:
+            position = actual.index(norm_label, position) + 1
+        except ValueError:
+            seq_failed_label = orig_label
+            break
+    if seq_failed_label is None:
+        return
+
+    row_depths = [
+        len(text.expandtabs(4)) - len(text.expandtabs(4).lstrip(" "))
+        for text in raw_actual
+    ]
+    label_depth: dict[str, int] = {}
+    for norm, depth in zip(actual, row_depths):
+        if norm and (norm not in label_depth or depth < label_depth[norm]):
+            label_depth[norm] = depth
+
+    groups: list[tuple[int, list[tuple[str, str]]]] = []
+    for orig_label, norm_label in zip(required_labels, required_norm):
+        depth = label_depth.get(norm_label)
+        if depth is None:
+            raise ValueError(f"展示 XPT 缺少获批行标签，或行序有误：{orig_label}")
+        if groups and groups[-1][0] == depth:
+            groups[-1][1].append((orig_label, norm_label))
+        else:
+            groups.append((depth, [(orig_label, norm_label)]))
+
+    if len(groups) < 2 or not all(a < b for (a, _), (b, _) in zip(groups, groups[1:])):
+        raise ValueError(f"展示 XPT 缺少获批行标签，或行序有误：{seq_failed_label}")
+
+    # Group 0 (top-most listed level): strict ordered subsequence at its depth.
+    top_depth, top_items = groups[0]
+    top_seq = [a for a, rd in zip(actual, row_depths) if a and rd == top_depth]
+    pos = 0
+    for orig_label, norm_label in top_items:
+        try:
+            pos = top_seq.index(norm_label, pos) + 1
+        except ValueError as exc:
+            raise ValueError(f"展示 XPT 缺少获批行标签，或行序有误：{orig_label}") from exc
+
+    # Deeper groups: must repeat across >= 2 parent blocks and preserve order inside every block.
+    for depth, items in groups[1:]:
+        blocks: list[list[str]] = []
+        current: list[str] = []
+        for a, rd in zip(actual, row_depths):
+            if not a:
+                continue
+            if rd < depth:
+                if current:
+                    blocks.append(current)
+                    current = []
+            elif rd == depth:
+                current.append(a)
+        if current:
+            blocks.append(current)
+
+        group_norms = [norm for _, norm in items]
+        group_set = set(group_norms)
+        matching_blocks = [blk for blk in blocks if any(lbl in group_set for lbl in blk)]
+        if len(matching_blocks) < 2:
+            raise ValueError(f"展示 XPT 缺少获批行标签，或行序有误：{seq_failed_label}")
+        seen_at_depth = {lbl for blk in matching_blocks for lbl in blk}
+        for orig_label, norm_label in items:
+            if norm_label not in seen_at_depth:
+                raise ValueError(f"展示 XPT 缺少获批行标签，或行序有误：{orig_label}")
+        if len(group_set) == len(group_norms):
+            for blk in matching_blocks:
+                first_pos: dict[str, int] = {}
+                for idx, lbl in enumerate(blk):
+                    if lbl in group_set:
+                        first_pos.setdefault(lbl, idx)
+                present_in_group = [norm for norm in group_norms if norm in first_pos]
+                for left, right in zip(present_in_group, present_in_group[1:]):
+                    if first_pos[left] > first_pos[right]:
+                        bad_orig = next(o for o, n in items if n == right)
+                        raise ValueError(f"展示 XPT 缺少获批行标签，或行序有误：{bad_orig}")
+        else:
+            # Duplicate labels in required group: require ordered subsequence in at least one block.
+            def _is_subseq(blk: list[str]) -> bool:
+                p = 0
+                for norm in group_norms:
+                    try:
+                        p = blk.index(norm, p) + 1
+                    except ValueError:
+                        return False
+                return True
+            if not any(_is_subseq(blk) for blk in matching_blocks):
+                raise ValueError(f"展示 XPT 缺少获批行标签，或行序有误：{seq_failed_label}")
+
+
+def validate_display_row_labels(data, names, shell, *, required_labels=(), annotation: dict | None = None):
+    from .pdf_checks import is_no_data_display
+
+    if is_no_data_display(data, names):
+        if ((annotation or {}).get("display") or {}).get("allow_all_zero"):
+            return 0
+        raise ValueError("No Data 展示须经获批 display.allow_all_zero 允许。")
+    table = shell.get("table") or {}
+    stub = int(table.get("row_label_columns") or 1) - 1
+    if stub >= len(names):
+        raise ValueError("Shell 行标题列数超过报告列数")
+    leaked = {}
+    for name in names[:stub + 1]:
+        for value in data[name]:
+            label = _normalize_row_label(value)
+            if _is_shell_placeholder_label(label):
+                leaked.setdefault(label, str(value).strip())
+    if leaked:
+        raise ValueError("展示 XPT 含 Shell 占位或示例行标签：" + "、".join(list(leaked.values())[:5])
+                         + "。请使用实际数据分类或 programming_note 指定的访视。")
+    required_norm = [_normalize_row_label(label) for label in required_labels]
+    expected, first_nonempty_dynamic, _, dynamic_labels, conditional_labels = shell_expected_row_labels(
+        shell, required_labels=required_labels, annotation=annotation,
+    )
+    raw_actual = [str(value if value is not None else "") for value in data[names[stub]]]
+    actual = [_normalize_row_label(value) for value in raw_actual]
+    for i in range(1, len(actual)):
+        if actual[i] in {"n", "mean (sd)", "median", "min, max"} and actual[i] == actual[i-1] and all(not str(data[c][i] or "").strip() for c in names[stub+1:]):
+            raise ValueError(f"报告存在重复的空统计行：{actual[i]}；空白分隔行必须清空统计标签")
+    position = 0
+    for label in expected:
+        while position < len(actual) and actual[position] != label:
+            position += 1
+        if position == len(actual):
+            raise ValueError(f"XPT 缺少 Shell 要求的行或行序错误：{label}；不能以仅有部分明细行替代汇总/分组行；实际前20个非空行标签：{[v for v in actual if v][:20]}")
+        position += 1
+    if stub == 0 and expected and not first_nonempty_dynamic and next((label for label in actual if label), None) != expected[0]:
+        raise ValueError(f"报告首个非空行必须为 Shell 要求的 {expected[0]}，不能把明细排在汇总行前")
+    _validate_required_row_labels(raw_actual, actual, required_labels, required_norm)
+
+    # Verify stub indentation hierarchy when Shell clearly encodes indented child rows
+    top_level_labels: set[str] = set()
+    indented_labels: list[str] = []
+    for row in table.get("rows", []):
+        if row.get("is_header"):
+            continue
+        cells = row.get("cells") or []
+        raw_stub = str(cells[stub]) if stub < len(cells) else ""
+        norm_stub = _normalize_row_label(raw_stub)
+        if not norm_stub or _is_shell_placeholder_label(norm_stub) or norm_stub in dynamic_labels or norm_stub in conditional_labels:
+            continue
+        explicit_ind = row.get("indent_level")
+        is_indented = (
+            (isinstance(explicit_ind, int) and explicit_ind > 0)
+            or (explicit_ind is None and raw_stub.startswith((" ", "\t")))
+        )
+        if is_indented:
+            if norm_stub not in indented_labels:
+                indented_labels.append(norm_stub)
+        else:
+            top_level_labels.add(norm_stub)
+    purely_indented = [lbl for lbl in indented_labels if lbl not in top_level_labels]
+    if top_level_labels and len(purely_indented) >= 2:
+        purely_set = set(purely_indented)
+        raw_actual = data[names[stub]]
+        matched_raw = [
+            str(raw_val)
+            for raw_val, norm_val in zip(raw_actual, actual)
+            if norm_val in purely_set
+        ]
+        if len(matched_raw) >= 2 and not any(v.startswith((" ", "\t")) for v in matched_raw):
+            samples = [v.strip() for v in matched_raw[:5]]
+            raise ValueError(
+                f"展示 XPT 左侧行标签丢失了 Shell 要求的缩进层级（如 {samples} 等子行均未缩进）；"
+                "请在展示数据框的行标签列保留对应前导空格（如一级缩进 '  ' 或 '    '）。"
+            )
+    return len(expected) + len(required_labels)
+
+
+def validate_summary_blocks(data: dict, spec: ReportSpec, shell: dict, *, group_limits=None, allow_all_zero=False) -> int:
+    return validate_summary_blocks_by_columns(
+        data, [column.name for column in spec.columns], shell, group_limits=group_limits,
+        allow_all_zero=allow_all_zero,
+    )
+
+
+_STAT_BLOCK_FOLLOWERS = {
+    "mean (sd)", "mean(sd)", "mean", "sd", "median", "median (q1, q3)",
+    "q1, q3", "p25, p75", "p25", "p75", "min, max", "min - max", "min", "max",
+}
+_VISIT_OR_VARIANT_HEADING = re.compile(
+    r"^(?:baseline|screening|predose|post[- ]?dose|(?:day|week|month|visit|cycle|timepoint|hour)\s*\d|"
+    r"early\s+term|follow[- ]?up|end\s+of\s+(?:study|treatment)|"
+    r"worst[- ]case|change\s+from|observed(?:\s+case)?\b|locf\b)",
+    re.I,
+)
+
+
+def validate_summary_blocks_by_columns(
+    data: dict, col_names: list[str], shell: dict, *, group_limits=None, allow_all_zero=False,
+) -> int:
+    """Validate n vs continuous summary statistics across flexible clinical stat blocks (R & SAS)."""
+    stub_count = int((shell.get("table") or {}).get("row_label_columns") or 1)
+    if stub_count <= 0 or stub_count >= len(col_names):
+        return 0
+    stub_names, value_names = col_names[:stub_count], col_names[stub_count:]
+    labels = [_normalize_row_label(value) for value in data[stub_names[-1]]]
+    missing = {"", ".", "NE", "NA", "N/A", "--", "-"}
+    parameter = None
+    sub_heading = ""
+    parameter_counts: dict[str, list[int]] = {}
+    baseline_counts: list[int] = []
+    all_counts: list[int] = []
+    checked = 0
+    for i, label in enumerate(labels):
+        if not allow_all_zero:
+            heading = next((str(data[name][i]) for name in stub_names if _normalize_row_label(data[name][i])), "")
+            is_heading_row = (
+                heading and label != "n" and label not in _STAT_BLOCK_FOLLOWERS
+                and all(data[name][i] is None or not str(data[name][i]).strip() for name in value_names)
+            )
+            if is_heading_row:
+                sub_heading = label
+                if not heading[0].isspace() and not _VISIT_OR_VARIANT_HEADING.match(heading):
+                    parameter = heading
+        if label != "n":
+            continue
+        followers: list[tuple[int, str]] = []
+        j = i + 1
+        while j < len(labels) and labels[j] in _STAT_BLOCK_FOLLOWERS:
+            followers.append((j, labels[j]))
+            j += 1
+        if not followers:
+            continue
+        is_baseline_block = bool(re.match(r"^baseline(?:\s*[\[(]|\s*$)", sub_heading))
+        for col_name in value_names:
+            raw_count = data[col_name][i]
+            if isinstance(raw_count, float) and raw_count.is_integer():
+                count_str = str(int(raw_count))
+            else:
+                count_str = str(raw_count if raw_count is not None else "").strip()
+            if not re.fullmatch(r"\d+", count_str):
+                continue
+            count = int(count_str)
+            all_counts.append(count)
+            if is_baseline_block:
+                baseline_counts.append(count)
+            if parameter is not None:
+                parameter_counts.setdefault(parameter, []).append(count)
+            limit = (group_limits or {}).get(col_name)
+            if limit is not None and count > limit:
+                raise ValueError(f"{col_name} 第{i+1}行受试者 n={count} 超过该列组人数 N={limit}；核对统计块的筛选和去重。")
+            checked += 1
+            for row_idx, stat_label in followers:
+                raw_value = data[col_name][row_idx]
+                val = str(raw_value if raw_value is not None else "").strip()
+                if count == 0 and val.upper() not in missing:
+                    raise ValueError(f"{col_name} 第{i+1}行 n=0，却报告了可计算统计值（{stat_label}={val}）；无记录的统计应为NE或空白")
+                if count > 0 and val.upper() in missing:
+                    raise ValueError(f"{col_name} 第{i+1}行 n={count}，但 {stat_label} 缺失；不能省略已可计算的统计")
+                if stat_label in {"mean (sd)", "mean(sd)"} and "(" in val:
+                    sd_missing = bool(re.search(r"\((?:NE|NA|\.|--|-)\)$", val, re.I))
+                    if count == 1 and not sd_missing:
+                        raise ValueError(f"{col_name} 第{i+1}行 n=1 与样本SD的可估计状态不符；n=1必须用mean (NE)或mean (.)")
+                    if count > 1 and sd_missing:
+                        raise ValueError(f"{col_name} 第{i+1}行 n={count} 与样本SD的可估计状态不符；n>1应计算SD")
+    from .statistical_checks import check_paired_counts
+    check_paired_counts(data, col_names, stub_count)
+    if not allow_all_zero and baseline_counts and any(all_counts) and not any(baseline_counts):
+        raise ValueError(
+            "表内所有 Baseline 连续统计块的受试者数 n 均为 0，但其他分块存在非零数据；"
+            "疑似 BASETYPE/ABLFL 字符缺失值筛选误用了 is.na() 而未兼容 SAS 空字符串 \"\"。"
+        )
+    if len(parameter_counts) >= 2 and any(any(counts) for counts in parameter_counts.values()):
+        empty = [heading for heading, counts in parameter_counts.items() if not any(counts)]
+        if empty:
+            raise ValueError("以下连续统计参数的所有可用列和访视 n 均为 0：" + "、".join(empty[:5])
+                             + "。其他参数有数据，请核对 PARAMCD 和分析筛选条件。")
+    return checked
+
+
+def render_report(
+    xpt: Path, spec: ReportSpec, pdf: Path, *, shell: dict | None = None,
+    layout: dict | None = None, expected: ExpectedReport | None = None,
+    display: dict | None = None, study_id: str = "", annotation: dict | None = None,
+    schemas: dict | None = None,
+) -> dict:
+    from .pdf_checks import has_nonzero_display_value, is_no_data_display
+    from .report_pdf import render_tfl_pdf
+
+    if not xpt.is_file() or xpt.is_symlink() or xpt.stat().st_size > 256 * 1024 * 1024:
+        raise ValueError("缺少合法的本次输出 XPT，或文件超限")
+    data, meta = pyreadstat.read_xport(str(xpt), output_format="dict")
+    names = [col.name for col in spec.columns]
+    if len(names) != len(set(names)):
+        raise ValueError("报告存在重复列")
+    missing = set(names) - set(data)
+    if missing:
+        raise ValueError("报告引用 XPT 中不存在的列：" + ", ".join(sorted(missing)) + "；实际列：" + ", ".join(data))
+    hidden_ids = {name for name in data if name.upper() in {"USUBJID", "SUBJID", "STUDYID"} and name.casefold() not in {column.casefold() for column in names}}
+    if hidden_ids:
+        raise ValueError("最终展示 XPT 夹带未声明展示的原始标识列：" + ", ".join(sorted(hidden_ids)) + "；请只保留展示列、实算分母及必要排序字段")
+    if shell:
+        validate_report_shell(spec, shell)
+    headers = _report_headers(data, spec)
+    display = display or {}
+    annotation = {**(annotation or {}), "display": display}
+    no_data = is_no_data_display(data, names)
+    if shell:
+        validate_header_n_consistency(headers, shell)
+        validate_header_n_nonzero_arms(
+            headers, names, shell, annotation=annotation, schemas=schemas,
+            allow_all_zero=bool(display.get("allow_all_zero")),
+        )
+    checked_rows = validate_shell_rows(
+        data, spec, shell, required_labels=display.get("required_row_labels", ()), annotation=annotation,
+    ) if shell else 0
+    group_limits = {}
+    if display.get("check_subject_counts"):
+        stub_count = int((shell or {}).get("table", {}).get("row_label_columns") or 1)
+        for column, header in zip(spec.columns[stub_count:], headers[stub_count:]):
+            match = re.search(r"\bN\s*=\s*(\d+)\b", header, re.I)
+            if column.header_n is None and not match and shell and shell.get("table"):
+                # A count-only Shell has no visible N. Use approved per-row denominators.
+                continue
+            if column.header_n is None or match is None or not re.search(r"\bN\s*=\s*\{N\}", column.label, re.I):
+                raise ValueError(f"{column.name} 启用了受试者人数检查，须提供动态表头 N。")
+            group_limits[column.name] = int(match[1])
+    checked_cells = validate_display_data(data, spec, shell) if shell and not no_data else 0
+    checked_relationships = check_statistical_relationships(data, names, shell or {}, display,
+                                                               group_limits=group_limits or None)
+    checked_summaries = validate_summary_blocks(
+        data, spec, shell, group_limits=group_limits, allow_all_zero=bool(display.get("allow_all_zero")),
+    ) if shell else 0
+    row_count = len(next(iter(data.values()))) if data else 0
+    if row_count > 50_000:
+        raise ValueError("报告数据超过 50000 行")
+    checked_statistics = verify_expected_values(data, dict(zip(names, headers)), expected) if expected else None
+    resolved = render_tfl_pdf(data, spec, headers, pdf, shell=shell, layout=layout, study_id=study_id)
+    pdf.with_suffix(".layout.json").write_text(json.dumps(resolved, ensure_ascii=False, indent=2), encoding="utf-8")
+    displayed_headers = ["\n".join(row[col] for row in resolved["headers"] if row[col]) for col in range(len(names))]
+    stub_count = int((shell or {}).get("table", {}).get("row_label_columns") or 1)
+    nonzero = has_nonzero_display_value(value for name in names[stub_count:] for value in data[name])
+    return {"rows": row_count, "columns": meta.column_names, "rendered_headers": displayed_headers, "subject_limit_columns": list(group_limits), "format_checked_cells": checked_cells, "required_rows_checked": checked_rows, "summary_blocks_checked": checked_summaries, "layout": resolved, "statistical_relationships_checked": checked_relationships, "statistical_checks": checked_statistics, "no_data_display": no_data, "has_nonzero_values": nonzero}

@@ -1,0 +1,559 @@
+"""One sandbox execution, never an agent/model/retry loop."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+import uuid
+from bisect import bisect_right
+from statistics import median
+from pathlib import Path
+
+from .common import HarnessError, atomic_json, file_hash, read_json
+from .project import HARNESS_ROOT, Project
+
+_ISO_DATE = r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?"
+_ISO_DATE_RE = re.compile(_ISO_DATE)
+_SAFE_HYPHEN_TERMS = frozenset({
+    "tfl-r-sandbox", "tfl-sas-sandbox", "pi-tfl-agent-harness", "tfl-project-json",
+    "r-reporter-v1", "utf-8", "x-www-form-urlencoded", "no-new-privileges",
+    "read-only", "table-layout", "auto-validated", "auto-check-failed",
+})
+_SUBJECT_ID_RE = re.compile(
+    rf"\b(?:{_ISO_DATE}(?![\w-])|[A-Za-z0-9]+(?:-[A-Za-z0-9]+){{2,}}|"
+    r"(?:SUBJ|PAT|SITE|USUBJ|SYN|CDISC)[A-Za-z0-9]*-\d{2,})\b"
+)
+_KEYED_ID_RE = re.compile(
+    r"""\b((?:USUBJID|SUBJID|PATID|PATIENTID|SITEID)\b['"]?\s*[:=]\s*)(?:'[^'\r\n]+'|"[^"\r\n]+"|[\w-]+)""",
+    re.I,
+)
+_CRITICAL_SAS_WARNING_RE = re.compile(
+    r"(?:truncated|not\s+initialized|uninitialized|repeats\s+of\s+by\s+values|missing\s+values\s+were\s+generated)",
+    re.I,
+)
+
+
+def _redact_diagnostic(value: str) -> str:
+    def _replace(match: re.Match) -> str:
+        token = match.group(0)
+        if _ISO_DATE_RE.fullmatch(token) or token.lower() in _SAFE_HYPHEN_TERMS:
+            return token
+        # Preserve hyphenated English/package tokens that contain no digits (e.g. "read-only-root").
+        if not any(ch.isdigit() for ch in token):
+            return token
+        return "<ID_REDACTED>"
+
+    value = _KEYED_ID_RE.sub(r"\1<ID_REDACTED>", value.strip())
+    return _SUBJECT_ID_RE.sub(_replace, value)[:800]
+
+
+def image_info(project: Project, *, language="r") -> dict:
+    if shutil.which("docker") is None:
+        raise HarnessError("SANDBOX_UNAVAILABLE", "没有 docker CLI。请启动 Docker 并构建 sandbox 镜像。")
+    image = project.config["execution"]["sas_image" if language == "sas" else "image"]
+    context = "sandbox/sas" if language == "sas" else "sandbox"
+    try:
+        p = subprocess.run(["docker", "image", "inspect", image], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise HarnessError("SANDBOX_UNAVAILABLE", f"Docker 镜像预检失败：{e}") from e
+    if p.returncode:
+        raise HarnessError("SANDBOX_UNAVAILABLE", f"Docker 或镜像 {image} 不可用。请在 harness 目录执行 docker build -t {image} {context}/。",
+                           detail=p.stderr[-500:])
+    info = json.loads(p.stdout)[0]
+    result = {"id": info["Id"], "repo_digests": info.get("RepoDigests", [])}
+    if language == "r":
+        result.update(r_helper_sha256=file_hash(HARNESS_ROOT / "R/tfl_io.R"),
+                      bootstrap_sha256=file_hash(HARNESS_ROOT / "R/bootstrap.R"))
+    return result
+
+
+def sandbox_command(project: Project, directory: Path, environment: dict, data_dir: Path, spec_path: Path, *, language="r"):
+    name = f"pi-tfl-{uuid.uuid4().hex[:12]}"
+    outputs = directory / "outputs"
+    outputs.mkdir()
+    cfg = project.config["execution"]
+    uid = os.getuid() if hasattr(os, "getuid") else 1000
+    gid = os.getgid() if hasattr(os, "getgid") else 1000
+    if uid == 0:
+        raise HarnessError("ROOT_EXECUTION", "请以非 root 用户运行 harness。")
+    tmpfs_size = str(cfg.get("tmpfs_size", "512m"))
+    pids_limit = str(cfg.get("pids_limit", 256))
+    workdir = "/work" if language == "sas" else "/work/output"
+    cmd = ["docker", "run", "--rm", "--name", name, "--network", "none", "--read-only",
+           "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", f"{uid}:{gid}",
+           "--memory", str(cfg["memory"]), "--cpus", str(cfg["cpus"]), "--pids-limit", pids_limit,
+           "--tmpfs", f"/tmp:rw,noexec,nosuid,nodev,size={tmpfs_size}", "--workdir", workdir]
+    for value in ["HOME=/tmp", "LANGUAGE=en", "TZ=UTC"]:
+        cmd += ["--env", value]
+    if language == "sas":
+        output_data = outputs / "data"
+        output_data.mkdir()
+        mounts = [(data_dir, "/work/input_file/Dataset", "ro"),
+                  (directory / "program.sas", "/work/job/program.sas", "ro"),
+                  (output_data, "/work/output/data", "rw")]
+        command = ["opensas", "/work/job/program.sas"]
+    else:
+        for value in ["TFL_DATA_DIR=/work/data", "TFL_PDF_PATH=/work/output/output.pdf",
+                      "TFL_XPT_PATH=/work/output/output.xpt", "TFL_SPEC_PATH=/work/job/spec.json"]:
+            cmd += ["--env", value]
+        mounts = [(data_dir, "/work/data", "ro"), (HARNESS_ROOT / "R", "/work/harness", "ro"),
+                  (directory / "program.R", "/work/job/program.R", "ro"),
+                  (spec_path, "/work/job/spec.json", "ro"), (outputs, "/work/output", "rw")]
+        command = ["Rscript", "--vanilla", "/work/harness/bootstrap.R"]
+    for source, target, mode in mounts:
+        cmd += ["--volume", f"{source.resolve()}:{target}:{mode}"]
+    return [*cmd, environment["id"], *command], name
+
+
+def execute_r(project: Project, directory: Path, environment: dict, data_dir: Path, spec_path: Path) -> dict:
+    return execute(project, directory, environment, data_dir, spec_path, language="r")
+
+
+def _extract_r_errors(log: str, returncode: int) -> list[str]:
+    """Extract multi-line R / rlang / cli errors cleanly, with fallback on non-zero exit."""
+    blocks = re.findall(r"\[TFL_ERROR_BEGIN\]\s*(.*?)\s*\[TFL_ERROR_END\]", log, flags=re.S)
+    if blocks:
+        return [b.strip() for b in blocks if b.strip()]
+    lines = log.splitlines()
+    errors: list[str] = []
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        if re.match(r"^(?:Error(?: in\b|:)|Execution halted|错误[:：])", line):
+            chunk = [line.strip()]
+            idx += 1
+            while idx < len(lines) and (
+                re.match(r"^(?:\s+|Caused by|[!ℹ✖×•]|Backtrace:)", lines[idx])
+                and not re.match(r"^\[TFL_WARNING\]", lines[idx])
+                and len(chunk) < 8
+            ):
+                if lines[idx].strip():
+                    chunk.append(lines[idx].strip())
+                idx += 1
+            errors.append(" | ".join(chunk))
+            continue
+        idx += 1
+    if not errors and returncode != 0:
+        tail = [line.strip() for line in lines if line.strip()][-6:]
+        if returncode == 137:
+            errors.append("Docker 沙箱进程被 SIGKILL 终止（returncode=137，可能内存超限 OOM）。")
+        elif tail:
+            errors.append("R 非零退出（returncode=" + str(returncode) + "）：" + " | ".join(tail))
+        else:
+            errors.append(f"R 进程异常退出（returncode={returncode}），无错误输出。")
+    return errors
+
+
+def execute(project: Project, directory: Path, environment: dict, data_dir: Path, spec_path: Path, *, language: str) -> dict:
+    cmd, name = sandbox_command(project, directory, environment, data_dir, spec_path, language=language)
+    atomic_json(directory / "execution.json", {"container_name": name, "image_id": environment["id"]})
+    deadline = time.monotonic() + int(project.config["execution"]["timeout_seconds"])
+    process = None
+    timed_out = log_limit = False
+    stdout_path, stderr_path = directory / "stdout.log", directory / "stderr.log"
+    try:
+        with stdout_path.open("w") as out, stderr_path.open("w") as err:
+            process = subprocess.Popen(cmd, stdout=out, stderr=err, start_new_session=(os.name != "nt"))
+            while process.poll() is None:
+                timed_out = time.monotonic() >= deadline
+                log_limit = sum(os.fstat(f.fileno()).st_size for f in (out, err)) > 16 * 1024 * 1024
+                if timed_out or log_limit:
+                    process.kill()
+                    break
+                try:
+                    process.wait(timeout=0.2)
+                except subprocess.TimeoutExpired:
+                    pass
+            returncode = process.wait(timeout=10)
+    finally:
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+        try:
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    log_limit = log_limit or sum(p.stat().st_size for p in (stdout_path, stderr_path)) > 16 * 1024 * 1024
+    # Keep raw logs local and only send bounded diagnostic lines back to the host.
+    log_parts = []
+    for path in (stdout_path, stderr_path):
+        with path.open("rb") as handle:
+            log_parts.append(handle.read(16 * 1024 * 1024).decode(errors="replace"))
+    log = "\n".join(log_parts)
+    critical_warnings: list[str] = []
+    if language == "sas":
+        # Strip ANSI prefixes before matching the engine's severity.
+        log = re.sub(r"\x1b\[[0-9;]*m", "", log)
+        warnings = re.findall(r"(?im)^\s*WARNING\b[^\n]*", log)
+        critical_warnings = [w for w in warnings if _CRITICAL_SAS_WARNING_RE.search(w)]
+        errors = re.findall(r"(?im)^\s*(?:ERROR|UNSUPPORTED)\b[^\n]*", log)
+        if not errors and returncode != 0:
+            tail = [line.strip() for line in log.splitlines() if line.strip()][-6:]
+            if returncode == 137:
+                errors.append("Docker 沙箱进程被 SIGKILL 终止（returncode=137，可能内存超限 OOM）。")
+            elif tail:
+                errors.append(f"OpenSAS 非零退出（returncode={returncode}）：" + " | ".join(tail))
+    else:
+        warnings = re.findall(r"(?m)^\[TFL_WARNING\].*$", log)
+        errors = _extract_r_errors(log, returncode)
+    if timed_out:
+        errors.append("Docker 沙箱执行超时。")
+    if log_limit:
+        errors.append("Docker 沙箱日志超过 16 MiB。")
+    result = {
+        "status": "passed" if returncode == 0 and not errors else "failed",
+        "returncode": returncode, "timeout": timed_out, "warning_count": len(warnings),
+        "errors": [_redact_diagnostic(s) for s in errors[:8]],
+        "warnings": [_redact_diagnostic(s) for s in warnings[:8]],
+        "stdout_path": str(stdout_path), "stderr_path": str(stderr_path),
+    }
+    if critical_warnings:
+        result["critical_warnings"] = [_redact_diagnostic(s) for s in critical_warnings[:8]]
+    return result
+
+
+def reap_interrupted(directory: Path):
+    path = directory / "execution.json"
+    if not path.is_file():
+        return
+    name = read_json(path).get("container_name", "")
+    if not re.fullmatch(r"pi-tfl-[0-9a-f]{12}", name):
+        raise HarnessError("RECOVERY_INVALID", "中断执行的容器名称不符合 harness 契约。")
+    try:
+        check = subprocess.run(["docker", "container", "inspect", name], capture_output=True, text=True, timeout=15)
+        if check.returncode == 0:
+            result = subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=15)
+            if result.returncode:
+                raise HarnessError("RECOVERY_CLEANUP_FAILED", "旧执行容器未能回收，请先检查 Docker。")
+        elif not re.search(r"No such (?:object|container)", check.stderr, re.I):
+            raise HarnessError("RECOVERY_CLEANUP_FAILED", "无法确认旧容器是否存活，请先恢复 Docker，再继续。")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise HarnessError("RECOVERY_CLEANUP_FAILED", f"无法检查/回收中断容器：{e}") from e
+
+
+_LAYOUT_PUNCTUATION = str.maketrans("–—−‘’“”", "---''\"\"")
+
+
+def _display_cell(value):
+    if value is None:
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    text = " ".join(str(value).translate(_LAYOUT_PUNCTUATION).casefold().split())
+    return re.sub(r"(?<=[(\[])\s+|\s+(?=[)\]])", "", text)
+
+
+def _cell_pattern(value):
+    pattern = r"\s+".join(re.escape(word) for word in value.split())
+    for opening, closing in ((r"\(", r"\)"), (r"\[", r"\]")):
+        pattern = pattern.replace(opening, opening + r"\s*").replace(closing, r"\s*" + closing)
+    return pattern
+
+
+def _layout_spans(line, values, *, prefix=""):
+    pattern = r"\s+".join(f"({_cell_pattern(value)})" for value in values)
+    match = re.fullmatch(r"\s*" + prefix + pattern + r"\s*", line)
+    if match:
+        return [match.span(index) for index in range(1, len(values) + 1)]
+    return None
+
+
+def _layout_column_boundaries(lines, complete_rows, headers):
+    """Infer the data-column boundaries in the layout character grid of one page."""
+    samples = []
+    for line in lines:
+        if row := complete_rows.get(_display_cell(line)):
+            stub, values = row
+            if spans := _layout_spans(line, values, prefix=_cell_pattern(stub) + r"\s+"):
+                samples.append(spans)
+    if not samples:
+        for line in lines[:25]:
+            ns = [match.span() for match in re.finditer(r"\bn\s*=\s*\d+\b", line)]
+            if len(ns) == len(headers):
+                samples.append(ns)
+                break
+            ends = []
+            position = 0
+            for alternatives in headers:
+                match = next((m for label in alternatives if label
+                              if (m := re.search(r"(?<!\w)" + _cell_pattern(label) + r"(?!\w)", line[position:]))), None)
+                if match is None:
+                    break
+                ends.append((position + match.start(), position + match.end()))
+                position += match.end()
+            if len(ends) == len(headers):
+                samples.append(ends)
+                break
+    if not samples:
+        return None
+    boundaries = []
+    spans_by_column = list(zip(*samples))
+    for left, right in zip(spans_by_column, spans_by_column[1:]):
+        left_edge = max(end for _, end in left)
+        right_edge = min(start for start, _ in right)
+        if left_edge <= right_edge:
+            boundaries.append((left_edge + right_edge) / 2)
+        else:
+            left_center = median((start + end) / 2 for start, end in left)
+            right_center = median((start + end) / 2 for start, end in right)
+            boundaries.append((left_center + right_center) / 2)
+    return boundaries
+
+
+def _layout_row_end(lines, offset, cells, stub_count, boundaries):
+    stub = " ".join(cell for cell in cells[:stub_count] if cell)
+    data = cells[stub_count:]
+    occupied = [(index, value) for index, value in enumerate(data) if value]
+    values = [value for _, value in occupied]
+    line = lines[offset]
+    row = " ".join(filter(None, (stub, *values)))
+    if _display_cell(line) == row:
+        end = offset
+        stub_text = stub
+    elif stub and " " in stub:
+        # A renderer may wrap its stub below the line carrying the data.
+        spans = _layout_spans(line, values, prefix=r"(?:.*?\s{2,})") if values else None
+        if values and not spans:
+            return None
+        stub_text = _display_cell(line[:spans[0][0]] if spans else line)
+        if not stub_text or not stub.startswith(stub_text + " "):
+            return None
+        maximum = spans[0][0] if spans else len(line) + 100
+        indent = len(line) - len(line.lstrip())
+        end = offset
+        partial = stub_text
+        for following in range(offset + 1, len(lines)):
+            continuation = lines[following].rstrip()
+            if (not continuation or len(continuation) > maximum
+                    or len(continuation) - len(continuation.lstrip()) > indent + 2):
+                return None
+            partial += " " + _display_cell(continuation)
+            if partial == stub:
+                end = following
+                break
+            if not stub.startswith(partial + " "):
+                return None
+        if end == offset:
+            return None
+    else:
+        return None
+
+    if 0 < len(values) < len(data):
+        if boundaries is None:
+            return None
+        prefix = _cell_pattern(stub_text) + r"\s+" if stub_text else ""
+        spans = _layout_spans(line, values, prefix=prefix)
+        if spans is None or any(
+            bisect_right(boundaries, (start + stop) / 2) != index
+            for (index, _), (start, stop) in zip(occupied, spans)
+        ):
+            return None
+    return end
+
+
+def _extract_pdf_header_ns(reader, columns: list[str], stub_count: int, table=None) -> tuple[dict[str, str], dict[str, int]]:
+    """Extract (N = ...) counts from R PDF page headers aligned to data columns."""
+    data_cols = columns[stub_count:]
+    if not data_cols:
+        return {}, {}
+    from .reused.sas_reports import required_header_ns
+    table = table or {}
+    required = sorted(i for i in required_header_ns(table) if i < len(columns))
+    groups = {i: (i,) for i in required}
+    for span in table.get("header_spans") or []:
+        if not re.search(r"\bN\s*=", str(span.get("text")), re.I):
+            continue
+        start = int(span["col"])
+        if start not in groups:
+            continue
+        groups[start] = tuple(range(start, min(len(columns), start + int(span.get("colspan", 1)))))
+        for index in groups[start][1:]:
+            groups.pop(index, None)
+    for page in reader.pages:
+        text = page.extract_text(extraction_mode="layout") or ""
+        for line in text.splitlines()[:25]:
+            matches = re.findall(r"\bN\s*=\s*(\d+)\b", line, re.I)
+            if not matches:
+                continue
+            if len(matches) == len(data_cols):
+                limits = dict(zip(data_cols, map(int, matches)))
+            elif len(matches) == len(required):
+                limits = {columns[i]: int(n) for i, n in zip(required, matches)}
+            elif len(matches) == len(groups):
+                limits = {columns[i]: int(n) for group, n in zip(groups.values(), matches) for i in group}
+            else:
+                continue
+            return {col: f"(N={n})" for col, n in limits.items()}, limits
+    return {}, {}
+
+
+def check_display_rows(reader, data, shell, *, required_labels=(), annotation=None):
+    """Match ordered display rows, allowing leading section metadata in legacy XPTs."""
+    table = shell.get("table", {})
+    width = table.get("column_count") or len(data)
+    if width <= 0 or len(data) < width:
+        raise ValueError("展示 XPT 列数少于 Shell 的展示列数。")
+    from .reused.sas_reports import validate_display_row_labels
+
+    names = list(data)[-width:]
+    validate_display_row_labels(data, names, shell, required_labels=required_labels, annotation=annotation)
+    stub_count = max(1, int(table.get("row_label_columns") or 1))
+    rows = [tuple(_display_cell(value) for value in row) for row in zip(*(data[name] for name in names))]
+    needs_alignment = any(any(row[stub_count:]) and not all(row[stub_count:]) for row in rows)
+    complete_rows = {}
+    headers = []
+    if needs_alignment:
+        for row in rows:
+            stub = " ".join(value for value in row[:stub_count] if value)
+            values = row[stub_count:]
+            if stub and all(values):
+                complete_rows[" ".join([stub, *values])] = (stub, values)
+        shell_columns = table.get("columns", [])
+        for index, name in enumerate(names[stub_count:], stub_count):
+            heading = shell_columns[index].get("header", "") if index < len(shell_columns) else ""
+            heading = re.split(r"\s*\(\s*n\s*=", heading, maxsplit=1, flags=re.I)[0]
+            headers.append((_display_cell(heading), _display_cell(name)))
+
+    def page_layouts():
+        for page in reader.pages:
+            layout = (page.extract_text(extraction_mode="layout") or "").translate(_LAYOUT_PUNCTUATION).casefold()
+            lines = layout.splitlines()
+            boundaries = _layout_column_boundaries(lines, complete_rows, headers) if needs_alignment else None
+            yield lines, boundaries
+
+    layouts = iter(page_layouts())
+    lines, boundaries = [], None
+    cursor = 0
+    checked = 0
+    for index, cells in enumerate(rows, 1):
+        if not any(cells):
+            continue
+        while True:
+            for offset in range(cursor, len(lines)):
+                end = _layout_row_end(lines, offset, cells, stub_count, boundaries)
+                if end is not None:
+                    cursor = end + 1
+                    checked += 1
+                    break
+            else:
+                next_page = next(layouts, None)
+                if next_page is None:
+                    raise ValueError(f"PDF 中未按顺序在对应列找到展示 XPT 第 {index} 行，请核对展示列、行序和格式。")
+                lines, boundaries = next_page
+                cursor = 0
+                continue
+            break
+    if not checked:
+        raise ValueError("展示 XPT 中没有可核对的单元格。")
+
+
+def _check_r_xpt_value_sanity(data: dict, display_cols: list[str], stub_count: int) -> None:
+    """Reject leaked subject ID columns, negative counts, and out-of-range percentages (SAS parity)."""
+    from .reused.statistical_checks import subject_percent_cell
+
+    hidden_ids = {
+        name for name in data
+        if name.upper() in {"USUBJID", "SUBJID", "STUDYID"}
+        and name.casefold() not in {c.casefold() for c in display_cols}
+    }
+    if hidden_ids:
+        raise ValueError("最终展示 XPT 夹带未声明展示的原始标识列：" + ", ".join(sorted(hidden_ids)) + "；请只保留展示列及必要排序字段。")
+    if not display_cols or stub_count >= len(display_cols):
+        return
+    row_count = len(data[display_cols[0]])
+    for i in range(row_count):
+        labels = [data[c][i] for c in display_cols[:stub_count]]
+        label = " ".join(str(value or "").strip().casefold() for value in labels)
+        is_n_row = label in {"n", "number of subjects"}
+        for col in display_cols[stub_count:]:
+            val = str(data[col][i] if data[col][i] is not None else "").strip()
+            if is_n_row and re.match(r"^-\d", val):
+                raise ValueError(f"第 {i + 1} 行 {col} 计数不能为负数：{val}")
+            pct = subject_percent_cell(val, labels)
+            if pct:
+                if int(pct[1]) < 0 or (pct[3] is not None and int(pct[3]) < 0):
+                    raise ValueError(f"第 {i + 1} 行 {col} 计数/事件数不能为负数：{val}")
+                if not 0.0 <= float(pct[2]) <= 100.0:
+                    raise ValueError(f"第 {i + 1} 行 {col} 百分比超出 0–100：{val}")
+
+
+def check_outputs(directory: Path, task: dict, spec: dict, *, acceptance=None) -> dict:
+    from pypdf import PdfReader
+    import pyreadstat
+    from .reused.pdf_checks import is_no_data_display, verify_pdf
+    from .reused.sas_reports import validate_header_n_nonzero_arms, validate_summary_blocks_by_columns, required_header_ns
+    from .reused.statistical_checks import check_statistical_relationships
+    from .reused.statistical_acceptance import verify_expected_values
+    from .specs import PDF_ORIENTATION, shell_for_display
+    issues = []
+    output = directory / "outputs"
+    expected = {"pdf": output / "output.pdf", "xpt": output / "output.xpt"}
+    for kind, p in expected.items():
+        if p.is_symlink() or not p.is_file() or p.stat().st_size == 0:
+            issues.append({"check": "OUTPUT_MISSING", "severity": "error", "message": f"缺少非空 {kind} 产物。"})
+    if issues:
+        return {"status": "fail", "issues": issues}
+    relationships = 0
+    summary_blocks = 0
+    column_headers = []
+    statistics = {"status": "not_configured" if acceptance is None else "failed", "section_ids": []}
+    if acceptance is not None:
+        statistics["reference"] = acceptance.reference
+    try:
+        shell = {**shell_for_display(task["shell"], spec["display"]), "page_orientation": PDF_ORIENTATION}
+        check = verify_pdf(expected["pdf"], shell, direct_reporter=True)
+        issues.extend(check["issues"])
+        if spec["display"].get("allow_all_zero"):
+            for issue in issues:
+                if issue["check"] == "all_zero_table":
+                    issue["severity"] = "warning"
+                    issue["message"] += "；当前获批规格允许全零展示。"
+        reader = PdfReader(expected["pdf"])
+        if not reader.pages:
+            issues.append({"check": "PDF_EMPTY", "severity": "error", "message": "PDF 没有页面。"})
+        if not any((p.extract_text() or "").strip() for p in reader.pages):
+            issues.append({"check": "PDF_UNREADABLE", "severity": "error", "message": "无法提取 PDF 内容，首版不能验收。"})
+        data, _meta = pyreadstat.read_xport(str(expected["xpt"]), output_format="dict")
+        statistics["section_ids"].append("primary")
+        rows = len(next(iter(data.values()))) if data else 0
+        width = shell.get("table", {}).get("column_count") or len(data)
+        display_cols = list(data)[-width:] if data else []
+        stub_count = int(shell.get("table", {}).get("row_label_columns") or 1)
+        _check_r_xpt_value_sanity(data, display_cols, stub_count)
+        from .reused.sas_reports import validate_cell_patterns
+        validate_cell_patterns(data, display_cols, shell, direct_reporter=True)
+        check_display_rows(reader, data, shell, required_labels=spec["display"].get("required_row_labels", ()), annotation=spec)
+        if spec["display"].get("allow_all_zero") and is_no_data_display(data, display_cols):
+            issues = [issue for issue in issues if issue["check"] != "missing_programming_note_visits"]
+        pdf_headers, pdf_limits = _extract_pdf_header_ns(reader, display_cols, stub_count, shell.get("table"))
+        for idx in sorted(required_header_ns(shell.get("table", {}))):
+            if idx >= len(display_cols) or display_cols[idx] not in pdf_limits:
+                raise ValueError(f"PDF 第 {idx+1} 列缺少 Shell 要求的表头 N。")
+        column_headers = [pdf_headers.get(name, "") for name in display_cols]
+        if pdf_limits:
+            validate_header_n_nonzero_arms(
+                pdf_limits, display_cols, shell, annotation=spec,
+                schemas=task.get("schemas"), allow_all_zero=bool(spec["display"].get("allow_all_zero")),
+            )
+        group_limits = pdf_limits if (spec["display"].get("check_subject_counts") and pdf_limits) else None
+        relationships = check_statistical_relationships(data, display_cols, shell, spec["display"], group_limits=group_limits)
+        summary_blocks = validate_summary_blocks_by_columns(
+            data, display_cols, shell, group_limits=group_limits,
+            allow_all_zero=bool(spec["display"].get("allow_all_zero")),
+        )
+        if acceptance:
+            totals = verify_expected_values(data, pdf_headers, acceptance.reports["primary"])
+            statistics.update(status="passed" if any(totals.values()) else "variants_only", **totals)
+        if rows == 0:
+            issues.append({"check": "XPT_EMPTY", "severity": "error", "message": "展示数据集 XPT 没有记录。"})
+    except Exception as e:
+        issues.append({"check": "display_cell_format" if hasattr(e, "cells") else "OUTPUT_CHECK_ERROR",
+                       "severity": "error", "message": f"产物解析/验收异常：{type(e).__name__}: {e}",
+                       **({"cells": e.cells} if hasattr(e, "cells") else {})})
+    return {"status": "fail" if any(i["severity"] == "error" for i in issues) else "pass", "issues": issues,
+            "column_headers": column_headers, "statistical_relationships_checked": relationships, "summary_blocks_checked": summary_blocks,
+            "statistical_acceptance": statistics,
+            "note": "自动版式/产物检查与一致性校验，不等于独立统计 QC。"}

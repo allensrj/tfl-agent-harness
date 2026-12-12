@@ -1,0 +1,33 @@
+# R 编程参考库清单（与 SAS catalog.yaml 结构对齐）。
+version: 1
+common:
+  - common/programming.md
+templates:
+  demography_baseline:
+    file: demography/baseline.R
+    family: demography
+    title: Demographics and Baseline Characteristics
+  safety_ae_summary:
+    file: safety/ae_summary.R
+    family: safety
+    title: Overall Summary of Treatment-Emergent Adverse Events
+  safety_ae_soc_pt:
+    file: safety/ae_soc_pt.R
+    family: safety
+    title: Treatment-Emergent Adverse Events by SOC and PT
+  safety_aesi_multisection:
+    file: safety/aesi_multisection.R
+    family: safety
+    title: Adverse Events of Special Interest by Category, SOC and PT
+  efficacy_continuous:
+    file: efficacy/continuous_change.R
+    family: efficacy
+    title: Continuous Efficacy Endpoint and Change from Baseline
+routing:
+  demography: demography_baseline
+  safety:
+    ae_summary: safety_ae_summary
+    ae_terms: safety_ae_soc_pt
+    aesi_multisection: safety_aesi_multisection
+    continuous: efficacy_continuous
+  efficacy: efficacy_continuous

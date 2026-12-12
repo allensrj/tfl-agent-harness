@@ -1,0 +1,240 @@
+"""Small, non-executable statistical contract. No input rows or keys are returned."""
+from collections import Counter
+from graphlib import CycleError, TopologicalSorter
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from .common import HarnessError
+from .materials import dataset_reader
+from .row_definitions import shell_rows_with_ids
+from .reused.statistical_checks import SUBJECT_PERCENT, as_count, check_percentage
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Cohort(StrictModel):
+    dataset: str
+    within: str | None = None
+    # Filters are conjunctive. Treatment is a union across columns and doses.
+    filters: dict[str, list[str | int | float]] = Field(default_factory=dict)
+    nonmissing: list[str] = Field(default_factory=list)
+    treatment_variables: list[str] = Field(default_factory=list)
+    treatment_values: list[str | int | float] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def complete(self):
+        if bool(self.treatment_variables) != bool(self.treatment_values) or not all(self.filters.values()):
+            raise ValueError("治疗变量和值须同时指定，filters 不允许空列表。")
+        return self
+
+
+class Cell(StrictModel):
+    section: str = "primary"
+    column: int = Field(ge=1)
+    # No row_id means a displayed header.
+    row_id: str | None = None
+    preceding_labels: list[str] = Field(default_factory=list, max_length=8)
+    format: Literal["header_n", "blank", "count_only", "n_pct", "n_pct_events"]
+    numerator: str | None = None
+    denominator_ref: str | None = None
+
+    @model_validator(mode="after")
+    def complete(self):
+        if self.format == "header_n":
+            ok = self.row_id is None and not self.preceding_labels and self.denominator_ref and self.numerator is None
+        elif self.format == "blank":
+            ok = self.row_id and self.numerator is None and self.denominator_ref is None
+        else:
+            ok = self.row_id and self.numerator and ((self.format == "count_only") == (self.denominator_ref is None))
+        if not ok or any(not label.strip() for label in self.preceding_labels):
+            raise ValueError("请核对单元格类型、row_id、numerator 和 denominator_ref。")
+        return self
+
+
+class RuleSet(StrictModel):
+    cohorts: dict[str, Cohort] = Field(default_factory=dict, max_length=128)
+    cells: list[Cell] = Field(min_length=1, max_length=2000)
+
+    @model_validator(mode="after")
+    def dependencies(self):
+        # Serialization sorts JSON keys. Cohort semantics must not depend on insertion order.
+        graph = {}
+        for name, cohort in self.cohorts.items():
+            if not name.strip() or cohort.within is not None and cohort.within not in self.cohorts:
+                raise ValueError(f"人群 {name} 的名称或 within 引用无效。")
+            graph[name] = () if cohort.within is None else (cohort.within,)
+        try:
+            order = list(TopologicalSorter(graph).static_order())
+        except CycleError as exc:
+            raise ValueError("独立核验人群不能循环引用。") from exc
+        self.cohorts = {k: self.cohorts[k] for k in order}
+        return self
+
+
+def rules_for(spec, payload):
+    raw = spec["analysis"].get("qc_rules")
+    if raw is None:
+        return None
+    try:
+        rules = RuleSet.model_validate(raw)
+    except ValidationError as e:
+        raise HarnessError("QC_RULE_INVALID", "独立核验规则格式错误。", errors=e.errors(
+            include_input=False, include_context=False, include_url=False)) from e
+    analysis = spec["analysis"]
+    known = set(rules.cohorts)
+    for name, cohort in rules.cohorts.items():
+        if cohort.dataset not in analysis["datasets"]:
+            raise HarnessError("QC_RULE_INVALID", f"{name} 必须引用已声明的数据集。")
+        variables = {v["name"] for v in payload["schemas"][cohort.dataset]["variables"]}
+        missing = {analysis["subject_key"], *cohort.filters, *cohort.nonmissing,
+                   *cohort.treatment_variables} - variables
+        if missing:
+            raise HarnessError("QC_RULE_INVALID", f"{name} 缺少变量 {sorted(missing)}。")
+    table = payload["shell"]["table"]
+    width = table["column_count"] - int(table.get("row_label_columns") or 1)
+    rows = {r["row_id"] for r in shell_rows_with_ids(payload["shell"])}
+    seen = set()
+    for cell in rules.cells:
+        key = cell.section, cell.row_id, cell.column, tuple(cell.preceding_labels)
+        refs = {cell.numerator, cell.denominator_ref} - {None}
+        if (key in seen or cell.column > width or refs - known or
+                cell.row_id is not None and cell.row_id not in rows):
+            raise HarnessError("QC_RULE_INVALID", f"无效或重复的独立核验位置或人群 {key}。")
+        seen.add(key)
+    return rules
+
+
+def _scalar(value):
+    if value is None or value != value:
+        return None
+    return value.strip() if isinstance(value, str) else value
+
+
+def compute(rules, subject, paths):
+    """Read only declared variables in the verified attempt copy, before running agent code."""
+    subjects, records = {}, {}
+    required = {}
+    for rule in rules.cohorts.values():
+        required.setdefault(rule.dataset, {subject}).update(rule.filters, rule.nonmissing, rule.treatment_variables)
+    loaded = None
+    for name, rule in rules.cohorts.items():
+        # Share one projection for consecutive cohorts without retaining multiple large datasets.
+        if loaded != rule.dataset:
+            loaded = rule.dataset
+            path = paths[loaded]
+            fields = required[loaded]
+            data, _ = dataset_reader(path)(str(path), usecols=sorted(fields), output_format="dict",
+                                           disable_datetime_conversion=True)
+            if not fields <= data.keys():
+                raise ValueError(f"独立核验 {name} 的数据集缺少必要变量。")
+        ids = set()
+        events = 0
+        filters = {k: set(v) for k, v in rule.filters.items()}
+        for i, value in enumerate(data[subject]):
+            key = _scalar(value)
+            if rule.within and key not in subjects[rule.within]:
+                continue
+            if any(_scalar(data[k][i]) not in allowed for k, allowed in filters.items()):
+                continue
+            if any(_scalar(data[k][i]) in (None, "") for k in rule.nonmissing):
+                continue
+            if rule.treatment_variables and not any(_scalar(data[k][i]) in rule.treatment_values
+                                                    for k in rule.treatment_variables):
+                continue
+            if key in (None, ""):
+                raise ValueError(f"独立核验 {name} 命中的记录存在空受试者键。")
+            ids.add(key)
+            events += 1
+        subjects[name], records[name] = ids, events
+    for cell in rules.cells:
+        if cell.numerator and cell.denominator_ref and not subjects[cell.numerator] <= subjects[cell.denominator_ref]:
+            raise ValueError(f"{cell.row_id} 分子人群不属于指定分母。")
+    return {k: (len(v), records[k]) for k, v in subjects.items()}
+
+
+def verify(rules, counts, section, data, columns, limits, shell):
+    from .reused.sas_reports import _normalize_row_label
+    stubs = int(shell["table"].get("row_label_columns") or 1)
+    rows = shell_rows_with_ids(shell)
+    labels = [_normalize_row_label(r["row_label"]) for r in rows]
+    output = [_normalize_row_label(" / ".join(str(v) for v in row if str(v or "").strip()))
+              for row in zip(*(data[c] for c in columns[:stubs]))]
+    actual, expected = Counter(output), Counter(labels)
+    checked = 0
+    for rule in rules.cells:
+        if rule.section != section:
+            continue
+        column = columns[stubs+rule.column-1]
+        location = f"{section} {rule.row_id or '表头'} / {column}"
+        denom = counts[rule.denominator_ref][0] if rule.denominator_ref else None
+        checked += 1
+        if rule.format == "header_n":
+            if limits.get(column) != denom:
+                raise ValueError(f"{location} 独立核验分母应为 {denom}，请核查分组去重。")
+            continue
+        index = next(i for i, r in enumerate(rows) if r["row_id"] == rule.row_id)
+        label = labels[index]
+        candidates = [i for i, x in enumerate(output) if x == label]
+        if rule.preceding_labels:
+            prefix = [_normalize_row_label(v) for v in rule.preceding_labels]
+            hits = [i for i in candidates if i >= len(prefix) and output[i-len(prefix):i] == prefix]
+            if len(hits) != 1:
+                raise ValueError(f"{location} 前置标签无法唯一定位展开行。")
+            row = hits[0]
+        else:
+            if actual[label] != expected[label]:
+                raise ValueError(f"{location} 无法按模板唯一定位，请核对重复标签和展开行。")
+            row = candidates[labels[:index].count(label)]
+        raw = data[column][row]
+        value = "" if raw is None else str(raw).strip()
+        if rule.format == "blank":
+            if value:
+                raise ValueError(f"{location} 应为空白。")
+            continue
+        n, events = counts[rule.numerator]
+        if rule.format == "count_only":
+            if "(" in value or "[" in value or as_count(raw) != n:
+                raise ValueError(f"{location} 应仅显示去重人数 {n}。")
+            continue
+        match = SUBJECT_PERCENT.fullmatch(value)
+        if not match or int(match[1]) != n or ((match[3] is not None) != (rule.format == "n_pct_events")):
+            raise ValueError(f"{location} 与获批格式或去重人数 {n} 不符。")
+        if match[3] is not None and int(match[3]) != events:
+            raise ValueError(f"{location} 事件数与独立核验不符。")
+        check_percentage(n, denom, match[2], location)
+    return checked
+
+
+def audit(rules, counts, sections, shell, result):
+    """Aggregate-only diagnostics. A missing section or unresolvable row fails closed."""
+    if result["status"] == "fail" or not rules:
+        result["approved_rule_checks"] = {"status": "not_run" if rules else "not_configured"}
+        return
+    from .reused.sas_reports import _report_headers
+    import pyreadstat
+    import re
+
+    checked = 0
+    try:
+        for name, path, report_spec in sections:
+            data, _ = pyreadstat.read_xport(str(path), output_format="dict", disable_datetime_conversion=True)
+            if report_spec:
+                columns = [c.name for c in report_spec.columns]
+                headers = _report_headers(data, report_spec)
+            else:
+                columns = list(data)[-shell["table"]["column_count"]:]
+                headers = result.get("column_headers", [])
+            limits = {col: int(m[1]) for col, header in zip(columns, headers)
+                      if (m := re.search(r"\bN\s*=\s*(\d+)", header, re.I))}
+            checked += verify(rules, counts, name, data, columns, limits, shell)
+        if checked != len(rules.cells):
+            raise ValueError("有获批核验项未执行，请检查分节。")
+    except (ValueError, KeyError, IndexError) as exc:
+        result["status"] = "fail"
+        result["issues"].append({"check": "approved_rule_checks", "severity": "error", "message": str(exc)})
+    result["approved_rule_checks"] = {"status": "failed" if result["status"] == "fail" else "passed",
+                                      "cells_checked": checked, "cells_requested": len(rules.cells),
+                                      "requested_by_format": dict(Counter(cell.format for cell in rules.cells))}

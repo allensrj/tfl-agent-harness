@@ -1,0 +1,17 @@
+{
+  "name": "tfl-agent-harness",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "keywords": ["pi-package", "tfl-harness", "mcp"],
+  "description": "Universal multi-agent TFL workflow harness with Pi package entrypoint.",
+  "pi": {
+    "extensions": ["./.pi/extensions/tfl.ts"],
+    "skills": ["./.pi/skills/tfl-workflow"]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.4.0",
+    "@earendil-works/pi-tui": "^1.4.0",
+    "@earendil-works/pi-ai": "^1.4.0"
+  }
+}

@@ -1,0 +1,37 @@
+[project]
+name = "tfl-agent-harness"
+version = "1.0.0"
+description = "Universal multi-agent clinical TFL harness (Core + MCP + CLI + thin host adapters)."
+requires-python = ">=3.11"
+dependencies = [
+  "python-docx>=1.1,<2",
+  "pypdf>=6,<7",
+  "pyreadstat>=1.3,<2",
+  "pandas>=2.2",
+  "openpyxl>=3.1,<4",
+  "pillow>=10.1",
+  "reportlab>=4,<5",
+  "pydantic>=2,<3",
+  "pyyaml>=6,<7",
+]
+
+[project.scripts]
+tfl-harness = "harness.cli:main"
+tfl-mcp = "harness.mcp_server:main"
+tfl-start = "harness.launcher:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8,<10",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["harness*", "adapters*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

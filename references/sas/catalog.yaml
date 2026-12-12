@@ -1,0 +1,66 @@
+# SAS 参考库的唯一加载清单。所有 file/includes 路径相对于本目录。
+# 修改正文：编辑对应 .sas / .md；更换或新增引用：修改本清单。
+# archive/ 不注册，工作台不会扫描或自动注入其中的文件。
+version: 1
+
+compatibility: common/compatibility.md
+common:
+  - common/table_style.md
+  - common/table_macros.sas
+
+templates:
+  demography_baseline:
+    file: demography/baseline.sas
+    title: Demographics and Baseline Characteristics
+    row_label_columns: 1
+  safety_ae_summary:
+    file: safety/ae_summary.sas
+    title: Summary of Treatment-Emergent Adverse Events
+    row_label_columns: 1
+  safety_ae_soc_pt:
+    file: safety/ae_soc_pt.sas
+    title: Treatment-Emergent Adverse Events by SOC and PT
+    row_label_columns: 1
+  safety_continuous:
+    file: safety/continuous_change.sas
+    includes:
+      - common/longitudinal_macros.sas
+    title: Systolic Blood Pressure and Change from Baseline
+    row_label_columns: 2
+    analysis_method: OC
+    parameter: SYSBP
+  efficacy_continuous:
+    file: efficacy/continuous_change.sas
+    includes:
+      - common/longitudinal_macros.sas
+    title: ADAS-Cog Total Score and Change from Baseline - Observed Case
+    row_label_columns: 2
+    analysis_method: OC
+    parameter: ACTOT
+    additional_reports:
+      - id: locf
+        xpt: locf.xpt
+        title: ADAS-Cog Total Score and Change from Baseline - LOCF
+        analysis_method: LOCF
+        parameter: ACTOT
+
+# 表类别/结构识别后，使用这里指定的模板 ID。可换成上方新增的 ID。
+# 把某个值设为 null 可保留 common，取消该类正文的自动注入。
+routing:
+  demography: demography_baseline
+  safety:
+    ae_summary: safety_ae_summary
+    ae_terms: safety_ae_soc_pt
+    continuous: safety_continuous
+  efficacy: efficacy_continuous
+
+# 专用算法仅按 Programming Note 匹配后注入，不作为普通表的默认模板。
+algorithms:
+  - id: longitudinal_variants
+    file: algorithms/longitudinal_summary_example.sas
+    match_note: 'ACITM01\s*[-–]\s*ACITM14'
+    guidance: 仅借鉴各评分项/方法遍历、共享基线和唯一 LIBREF 的实现；按当前批准口径适配，最终展示改用 col0-colX / $200。不要照搬示例药名、精度、行序或旧最终列名。
+  - id: kaplan_meier
+    file: algorithms/km_summary_example.sas
+    match_note: '\bTTDE\b'
+    guidance: 仅借鉴 KM/Greenwood/log-log BC 区间算法，按当前批准方法、置信水平及实际输入适配；最终展示改用 col0-colX / $200，大 N 从 ADSL 计算。不能用普通经验分位数替代 KM。

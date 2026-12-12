@@ -1,0 +1,177 @@
+# TFL Agent Harness
+
+**一套统一临床领域 Core，通吃多个 Coding Agent 宿主**（Pi、Codex Desktop / CLI、Claude Code、Antigravity、Kimi Code、Cursor、DeepSeek CLI 等）。
+
+由**当前 Coding Agent 宿主**负责临床理解、歧义澄清、标注起草、R 或 SAS 编程、自审与失败修复；由本仓库的 **Python 领域引擎（`harness/`）** 提供确定性材料解析、CDISC ARS v1.0 元数据与批注式表壳审阅页、Docker 沙箱执行、PDF/XPT 自动验收与 SQLite 持久化状态。
+
+```text
+任意 Coding Agent（Pi / Codex / Claude Code / Antigravity / Kimi / Cursor / DeepSeek）
+  │  统一 Skill: skills/tfl-workflow/SKILL.md
+  │  统一协议:  进程内 MCP Server (harness.mcp_server) / JSON CLI (harness.cli)
+  ▼
+Unified TFL Core (harness/)
+  ├── 输入与快照:    ADaM + Define-XML 2.0/2.1 + Tracker + Shell DOCX/PNG + 逐表指纹增量保留
+  ├── 临床标注治理:  稳定 row_id + update_rows 乐观锁 + 治疗变量候选/校验 + 场景化视图 (annotation/repair)
+  ├── 人工审批与ARS: CDISC ARS v1.0 投影 + 批注式表壳本机审阅页 + 离线 HTML 归档 + ARS JSON 导出
+  └── 执行与验收:    R / OpenSAS Docker 隔离沙箱 + 静态检查 + 版式/统计关系/独立数值验收 + PDF 合并
+```
+
+---
+
+## 版本记录（Version History）
+
+### `v1.0`（2026-12-06）— 统一多 Agent Core（演进自 `pi-tfl-agent-harness v1.1` 并融合 Codex Desktop 临床亮点）
+
+- **多 Agent 统一启动与协议层**：
+  - **统一启动入口（`./start.sh <agent> <study_dir>` / `tfl-start`）**：一套一致命令通吃 **Pi**、**Codex Desktop/CLI**、**DeepSeek Harness (`dsh`)**、**WorkBuddy**，以及 Claude Code / Antigravity / Cursor / Kimi。
+  - **进程内零依赖标准 MCP Server**（`harness/mcp_server.py` / `tfl-mcp`）：直接内存调用 `harness.service.dispatch`（消除每次工具调用的 Python 子进程冷启动）；全部 12 个工具声明标准 MCP `ToolAnnotations`（`readOnlyHint` / `destructiveHint: false` / `openWorldHint: false`）；同时支持 `--study <dir>`（单研究锁定模式）与多研究动态模式；原生返回 MCP `ImageContent` 表壳 PNG；内置托管本机审阅页生命周期；支持 `tfl_submit_batch`（上限 100 表）与 `tfl_ars` 导出。
+  - **统一通用工作流 Skill**（`skills/tfl-workflow/SKILL.md` + `check_permissions.py`）：一套宿主无关临床 SOP，所有 Agent 共用。
+  - **薄宿主适配器（`adapters/`）**：
+    - `adapters/codex/`：`[permissions.tfl-study.filesystem]`（`:root="read"`，仅 `work/{R,SAS}` 可写）+ `default_tools_approval_mode = "approve"`（免去形式化 MCP 弹窗）+ 锁定 `--study` MCP。
+    - `adapters/dsh/`：生成 Cordis `--patch` YAML（`@deepseek-ai/dsh-mcp-client`、`toolCallTimeoutMs: 660000`）+ `.dsh/skills/tfl-workflow` 软链。
+    - `adapters/workbuddy/`：生成 `.workbuddy/mcp.json`（及可选 `--install-global` 同步 `~/.workbuddy/`）+ Skill 软链。
+    - `adapters/pi/` + 根目录 `.pi/`：保留 Pi 1.4+ 原生扩展、`tool_call` 拦截与子 Agent 并行起草能力，并统一由 `./start.sh pi <研究目录>` 启动。
+- **融合 Codex Desktop 四项核心临床与治理增强**：
+  1. **逐行 `row_id` 与增量行草稿（`harness/row_definitions.py`）**：冻结 Shell 每个非空正文行生成稳定 `row_id`（`row_<index>`）；支持 `tfl_task(action="update_rows")` 凭乐观锁 `row_draft_token` 分批填写长表（过期报 `ROW_DRAFT_CHANGED`）；保存标注时可传 `row_draft_token` 自动按 Shell 顺序合并并做全行覆盖校验（`SHELL_ROW_COVERAGE`），同时 100% 向后兼容整表直接提交 `row_definitions`。
+  2. **多候选治疗变量发现与校验（`harness/treatment.py`）**：自动汇总跨数据集治疗变量候选（planned/actual、period、Define 派生与观察取值），在 ITT/随机表自动识别 `equivalent_planned_groups`；支持可选结构化 `analysis.treatment.selection`（`basis`、`period`、`display_labels`、`evidence`、`change_reason`）与严格校验（`TREATMENT_SELECTION_INVALID`），向后兼容既有无 `selection` 标注。
+  3. **场景化任务包投影（`harness/work_context.py`）**：新增 `detail="annotation"`（含 `body_rows`、`treatment_context`、`row_draft` 与按需 `variables=[...]` Define-XML 展开）与 `detail="repair"`（按 `language="r"|"sas"` 聚焦失败阶段、诊断、草稿路径与语言契约），并保留 `summary` / `full`。
+  4. **预处理依赖拆分与补充证据保活**：`preprocess` 明确分离文件级 `changed_inputs` 与逐表组件级 `changed_dependencies`；已批准标注仅追加 `sources` 证据时记入 `supplemental_evidence` 事件并**保留原批准哈希与尝试预算**；`tfl_confirm_shell_annotation` 新增 `mode="approved"` 直接返回离线审批 HTML 存档；保留 `scripts/extend_attempts.py` 单表追加额度（上限 20）。
+- **继承自 `pi-tfl-agent-harness v1.1` 的全部已验证能力**：
+  - CDISC ARS v1.0 投影（`harness/ars_view.py`）与批注式表壳（Annotated Shell）审阅页（`harness/review_page.py`），支持研究级/单表 ARS JSON 导出；
+  - Define-XML 2.0/2.1（含 `ValueListDef`、`WhereClauseDef`、`CodeListItem/Decode`）、通用编码冲突检测、`BASETYPE`/`SEVERITY`/Tracker 脚注预警、表头 `(N=...)` 默认 `check_subject_counts`；
+  - R（`tfl-r-sandbox`，含 `report_spec` 统一确定性渲染）与 SAS（`tfl-sas-sandbox:0.9.1` + 分节合并）全链验收；SQLite WAL + 读写锁分离 + `rpc-stream`。
+
+---
+
+## 环境准备（只需执行一次）
+
+前置依赖：Python 3.11+、`uv`、Docker Desktop / Engine（执行 R/SAS 时）。
+
+```bash
+# 1. 安装 Python 依赖（离线可用）
+./scripts/setup.sh
+
+# 2. 构建（或复用已有）Docker 执行沙箱
+docker build -t tfl-r-sandbox sandbox/
+docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
+```
+
+---
+
+## 各 Coding Agent 统一启动方式
+
+所有 Agent 使用**完全一致的启动命令** `./start.sh <agent> <研究目录> [选项]`（重点测试并支持以下 4 个宿主，同时兼容 Claude Code / Antigravity / Cursor / Kimi）：
+
+| Coding Agent | 统一启动命令 | 权限与输入隔离机制 |
+|---|---|---|
+| **Pi 1.4+** | `./start.sh pi <研究目录> [-- --resume]` | 原生 `tool_call` Hook 拦截 + 后端 SHA-256 冻结 |
+| **Codex Desktop** | `./start.sh codex <研究目录> [--prepare-only]` | `[permissions.tfl-study.filesystem]`（`:root="read"`，仅 `work/{R,SAS}` 可写）+ `default_tools_approval_mode="approve"` + `check_permissions.py` |
+| **DeepSeek Harness (`dsh`)** | `./start.sh dsh <研究目录> [--dsh-profile web] [--prepare-only]` | Cordis `--patch` 挂载 `@deepseek-ai/dsh-mcp-client` + `.dsh/skills` 软链 + 后端 SHA-256 冻结 |
+| **WorkBuddy** | `./start.sh workbuddy <研究目录> [--install-global] [--prepare-only]` | `.workbuddy/mcp.json`（可选 `--install-global` 同步 `~/.workbuddy/`）+ `.workbuddy/skills` + 后端 SHA-256 冻结 |
+| **Claude Code / Antigravity / Cursor / Kimi** | `./start.sh claude-code\|antigravity\|cursor\|kimi <研究目录> [--prepare-only]` | 自动写入项目 MCP JSON + `.agents/skills` 软链 + 推荐外部只读输入目录 |
+
+详细说明见：
+- [Pi Adapter 说明](adapters/pi/README.md)
+- [Codex Adapter 说明](adapters/codex/README.md)
+- [DeepSeek Harness (`dsh`) Adapter 说明](adapters/dsh/README.md)
+- [WorkBuddy Adapter 说明](adapters/workbuddy/README.md)
+- [通用 MCP 配置生成器说明](adapters/universal-mcp/README.md)
+
+---
+
+## 仓库目录结构
+
+| 路径 | 用途 |
+|---|---|
+| `harness/` | **统一核心领域引擎**（`service.py`, `materials.py`, `row_definitions.py`, `treatment.py`, `work_context.py`, `ars_view.py`, `review.py`, `review_page.py`, `runner.py`, `sas_workflow.py`, `mcp_server.py`, `cli.py`, `reused/`） |
+| `skills/tfl-workflow/` | **统一通用工作流 Skill**（`SKILL.md`、`check_permissions.py`） |
+| `adapters/codex/` | Codex Desktop / CLI 准备脚本、启动器与研究说明模板 |
+| `adapters/universal-mcp/` | Claude Code / Antigravity / Kimi / Cursor / DeepSeek MCP 配置生成器与指引 |
+| `adapters/pi/` & `.pi/` | Pi 1.4+ 原生扩展、子 Agent 并行草稿与 `start-pi.sh` |
+| `R/` & `sandbox/` | R I/O helper 与 R / OpenSAS Docker 沙箱构建文件 |
+| `references/` | R 与 SAS（OpenSAS 0.9.1）编程规范与分表模板索引 |
+| `scripts/` | `setup.sh`、`create_demo.py`、`extend_attempts.py`、`smoke_test.py`、`smoke_sas.py` |
+| `examples/demo1/` | CDISC Pilot 样例研究 |
+| `tests/` | Python Core/MCP/Codex 测试集与 Node Pi 扩展冒烟测试 |
+
+---
+
+## 统一 MCP 工具集（13 个工具）
+
+| 工具 | 核心职责 |
+|---|---|
+| `tfl_project` | 研究路径与配额（`status` / `init` / `configure` / `doctor`） |
+| `tfl_status` | 研究级进度或单表 Attempt 历史与分节诊断 |
+| `tfl_preprocess` | 冻结四类原件、生成任务与 Shell JSON/PNG、增量保留未变表 |
+| `tfl_task` | `list` / `get`（`annotation`\|`repair`\|`summary`\|`full` + `variables` + Shell PNG）/ `update_rows` / `save_shell_annotation` |
+| `tfl_confirm_shell_annotation` | `mode="review"` 启动本机 CDISC ARS 批注式审阅页；`mode="approved"` 查询离线批准归档 |
+| `tfl_ars` | 导出研究级或单表标准 CDISC ARS v1.0 JSON |
+| `tfl_reference` | R / OpenSAS 编程参考与按表匹配模板 |
+| `tfl_submit_r` | R 静态检查 + Docker 执行 + PDF/XPT 验收（支持可选 `report_spec`） |
+| `tfl_submit_sas` | OpenSAS 执行 + 分节合并渲染 + PDF/XPT 验收 |
+| `tfl_submit_batch` | 同语言批量串行提交（1–100 张表） |
+| `tfl_revalidate` | 用最近通过的程序重新在沙箱复验（支持独立数值验收清单） |
+| `tfl_compare` | 按分节、行序、展示列只读核对两种语言的 XPT 和表头 N |
+| `tfl_compare_pdf` | 依次对比 R/SAS 共有表格，输出标黄双行差异对比 PDF 与 TOC 汇总稿至 `output/pdf_compare/` |
+| `tfl_merge_pdf` | 按 Tracker 顺序合并审阅稿（自动生成首页可点击 TOC 与完整 PDF 书签），报告覆盖范围、排除项与待复核项 |
+
+## 统计验收与迁移
+
+- 用 `tfl_status(target_languages=["r","sas"])` 明确双语言目标。`tfl_task` 的 list 和 get 也支持同一参数。未指定时按本版已尝试的语言汇总，尚未尝试时默认 R。检查 `coverage`、`complete`、每表的 `languages` 和 `requires_revalidation`。旧版验收记录仍保留。验收版本或独立清单有变化时，对受影响的已通过表按语言调用 `tfl_revalidate`，不扣执行额度。未通过的表仍走提交路径。
+- 单表提交支持 `preflight_only=true`，只做静态检查。单纯报告配置静态错误不扣执行额度。使用统一渲染器时，若程序、输入、审批、执行环境和框架实现均未变化，可复用经哈希核验的执行结果，只重做渲染和验收。主动复验总会重新执行程序。
+- `tfl_compare(tfl_ids=[...])` 对最近通过的版本进行只读对账。查看 `attempts`、`counts` 和 `examples`。末位差异也算差异。默认合并可生成单语言审阅稿，`require_match=true` 要求所选表双语言均已通过当前验收、文件有效且对账一致。选取部分任务会增加缺表封面。核对合并清单的 `coverage`、`excluded`、`comparison` 和 `review_pending`。双语言一致不证明统计规则正确。
+- MCP 服务以 `--host opencode` 启动时读取 `OPENCODE_SESSION_ID`。宿主也可显式提供 `TFL_HOST_SESSION_ID`、`TFL_PARENT_SESSION_ID`、`TFL_AGENT_ID` 和 `TFL_MODEL`。缺失的会话标识留空。可用 `--draft-only` 限制起草进程的 MCP 工具权限。批次有独立的 `batch_id`，取消通知在当前表处理完成后阻止后续提交。
+
+### 让核心独立复算获批计数
+
+在送审前可把以下对象放入 `analysis.qc_rules`。示例中的变量、取值、行号与列号需按本表材料确定。规则随标注一起审批并参与哈希。补充或改变规则须重新送审。旧审批不会自动增加规则。
+
+```json
+{
+  "cohorts": {
+    "active": {
+      "dataset": "ADSL",
+      "filters": {"SAFFL": ["Y"]},
+      "treatment_variables": ["TRT01A", "TRT02A"],
+      "treatment_values": ["Low", "High"]
+    },
+    "event": {
+      "dataset": "ADAE",
+      "within": "active",
+      "filters": {"TRTEMFL": ["Y"]}
+    }
+  },
+  "cells": [
+    {"column": 3, "format": "header_n", "denominator_ref": "active"},
+    {"column": 3, "row_id": "row_2", "format": "n_pct_events",
+     "numerator": "event", "denominator_ref": "active"}
+  ]
+}
+```
+
+- `filters` 同一字段内取并集，不同字段之间取交集。`nonmissing` 列出必须非缺失的字段。多个治疗变量中任一个命中允许的治疗值即入组。`within` 用 `analysis.subject_key` 限定人群，可跨已声明数据集。各人群分别计算去重人数与命中记录数。事件数等于命中记录数，要求每条命中记录代表一个事件。
+- `section` 默认 `primary`。`column` 从 1 开始，只计展示数据列，排除行标签和辅助列。正文引用冻结的 `row_id`。同名行展开后可附 `preceding_labels` 指定紧邻的前置行标签序列，匹配不唯一会阻止发布。
+- `header_n` 只引用分母。`blank` 检查指定单元格为空。`count_only` 只引用分子并校验去重人数。`n_pct` 与 `n_pct_events` 同时引用分子与分母，后者还校验事件数。百分比按显示精度核对。禁止把主程序输出作为预期值。
+- 核心在程序运行前从已校验的冻结副本独立复算，在发布前核对展示 XPT 和分母。只报告聚合结果。查看 `approved_rule_checks` 的状态和覆盖格数。未配置时为 `not_configured`。框架只覆盖明确声明的核验项，未对自然语言规则作自动推断。研究方提供的独立数值清单的核对格数和表头数见 `acceptance_coverage`，通过状态单独记录在 `statistical_acceptance` 中。
+
+---
+
+## 测试与验证
+
+```bash
+# 完整 Python 测试（Core + ARS + Row Drafts + Treatment + Work Context + MCP + Codex Adapter）
+.venv/bin/python -m pytest -q
+
+# Pi 1.4+ 适配器冒烟测试（需要本机已安装 pi）
+node tests/pi-extension-smoke.mjs
+node tests/pi-submit-batch-smoke.mjs
+node tests/pi-draft-smoke.mjs
+node tests/pi-remediations-smoke.mjs
+
+# 合成研究经 MCP、R 和 OpenSAS 实测同错拦截、修复、对账与合并
+TFL_TEST_DOCKER=1 .venv/bin/python -m pytest -q tests/test_qc_docker.py
+
+# 真实 Docker 端到端冒烟（可选）
+.venv/bin/python scripts/smoke_test.py /tmp/tfl-r-smoke
+.venv/bin/python scripts/smoke_sas.py /tmp/tfl-sas-smoke
+```

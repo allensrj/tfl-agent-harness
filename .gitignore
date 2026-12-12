@@ -1,0 +1,16 @@
+.venv/
+.DS_Store
+__pycache__/
+.pytest_cache/
+*.egg-info/
+.tfl/
+node_modules/
+/data/*
+/tracker/*
+/define/*
+/shell/*
+/output/**
+/work/**
+examples/*/.tfl/
+examples/*/output/**
+examples/*/work/**
