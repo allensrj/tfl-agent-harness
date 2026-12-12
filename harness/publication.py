@@ -5,11 +5,33 @@ import shutil
 import uuid
 from pathlib import Path
 
-from .common import HarnessError, atomic_json, file_hash, read_json
+from .common import HarnessError, atomic_json, file_hash, read_json, safe_id
 
 
 def bundle_path(project, language):
     return project.output_directory("pdf", language) / "tfl_draft_bundle.pdf"
+
+
+def comparison_paths(project, task_id=None):
+    """Resolve only harness-owned names, never paths supplied by a manifest."""
+    folder = project.paths["pdf_compare"]
+    if folder.is_symlink():
+        raise HarnessError("UNSAFE_PATH", "对比输出目录不能是符号链接。")
+    manifest = folder / "comparison_summary.json"
+    bundle = folder / "tfl_compare_bundle.pdf"
+    paths = {manifest, bundle}
+    if manifest.is_file() and not manifest.is_symlink():
+        try:
+            tables = read_json(manifest)["tables"]
+            ids = {safe_id(item["tfl_id"]) for item in tables}
+        except (KeyError, TypeError, ValueError, HarnessError, OSError):
+            ids = set()
+        if task_id and ids and task_id not in ids:
+            return set()
+        paths.update(folder / f"{tid}_compare.pdf" for tid in ids)
+    if task_id:
+        paths.add(folder / f"{safe_id(task_id)}_compare.pdf")
+    return {path for path in paths if path.exists() or path.is_symlink()}
 
 
 def output_paths(project, task_id, language):
@@ -22,7 +44,7 @@ def output_paths(project, task_id, language):
         paths += sorted(pdf.glob(f"{task_id}--*.pdf"))
         paths += sorted(xpt.glob(f"{task_id}--*.xpt"))
     bundle = bundle_path(project, language)
-    return [*paths, bundle, bundle.with_suffix(".manifest.json")]
+    return [*paths, bundle, bundle.with_suffix(".manifest.json"), *sorted(comparison_paths(project, task_id))]
 
 
 def supersede(project, task_id, language):

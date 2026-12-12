@@ -224,3 +224,130 @@ def test_compare_pdf_outputs_to_pdf_compare_with_yellow_diff_highlights(tmp_path
     matched_text = PdfReader(res2["tables"][0]["compare_pdf"]).pages[0].extract_text() or ""
     assert "MATCHED" in matched_text
     assert "SAS: " not in matched_text
+
+
+def test_comparison_publication_is_one_recoverable_batch(tmp_path, monkeypatch):
+    from harness import comparison
+    from harness.project import Project
+    from harness.reused import bundle_pdf, compare_pdf
+    from harness.store import Store
+
+    root, tid = _dual_pipeline(tmp_path, monkeypatch)
+    project = Project(root)
+    store = Store(project.state)
+    task = store.task(tid)
+    other = {**task, "id": "second"}
+    real_compare = comparison._compare_task
+
+    def compare(project, store, current, limit):
+        item, plans, shell = real_compare(project, store, task, limit)
+        return {**item, "tfl_id": current["id"]}, plans, shell
+
+    monkeypatch.setattr(comparison, "_compare_task", compare)
+    out = project.paths["pdf_compare"]
+
+    def publish(tasks):
+        return comparison.compare_pdf_deliverables(project, store, tasks)
+
+    def snapshot():
+        return {p.name: p.read_bytes() for p in out.iterdir()}
+
+    try:
+        initial = publish([task, other])
+        assert initial["shared_count"] == 2
+        (out / "personal.pdf").write_bytes(b"not part of the batch")
+        before = snapshot()
+        original = compare_pdf.render_table_compare_pdf
+
+        def fail_second(**kwargs):
+            if kwargs["output_pdf"].name.startswith("second"):
+                raise OSError("injected render error")
+            return original(**kwargs)
+
+        def fail(*args, **kwargs):
+            raise OSError("injected write error")
+
+        for module, name, function in [(compare_pdf, "render_table_compare_pdf", fail_second),
+                                       (bundle_pdf, "build_bundle_pdf", fail),
+                                       (comparison, "atomic_json", fail)]:
+            with monkeypatch.context() as m:
+                m.setattr(module, name, function)
+                with pytest.raises(OSError, match="injected"):
+                    publish([task, other])
+            assert snapshot() == before
+        replace = Path.replace
+
+        def fail_manifest(path, target):
+            if path.name == "comparison_summary.json":
+                raise OSError("injected manifest error")
+            return replace(path, target)
+
+        with monkeypatch.context() as m:
+            m.setattr(Path, "replace", fail_manifest)
+            with pytest.raises(OSError, match="injected"):
+                publish([task])
+        assert snapshot() == before
+        assert not (project.state / "file-change.json").exists()
+        publish([task])
+        assert not (out / "second_compare.pdf").exists()
+        assert publish([])["status"] == "NO_SHARED_TABLES"
+        assert set(snapshot()) == {"personal.pdf", "comparison_summary.json"}
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("arms", [1, 6])
+def test_parent_n_difference_is_highlighted_once_per_spanning_arm(tmp_path, arms):
+    from harness.reused.comparison_plan import table_plan
+    from harness.reused.compare_pdf import render_table_compare_pdf
+    from harness.reused.sas_reports import ReportSpec
+
+    groups = ["Placebo"] + [f"Dose {i}" for i in range(1, arms)]
+    parents = ["Statistic"]+[g+" (N=xx)" for g in groups for _ in range(2)]
+    leaves = [""]+["Low", "High"]*arms
+    shell = {"table": {"header_rows": 2, "row_label_columns": 1, "matrix": [parents, leaves]}}
+    spec = ReportSpec(title="Shift", columns=[{"name": f"C{i}", "label": h} for i, h in enumerate(parents)])
+
+    def side(n):
+        headers = [s.replace("xx", str(n) if s.startswith("Placebo") else "8") for s in parents]
+        return [{"section": "primary", "spec": spec, "headers": headers,
+                 "rows": [(f"Row {i}", *(["1"]*2*arms)) for i in range(80)]}]
+
+    item, plans = table_plan(side(4), side(6), shell, 1)
+    assert item["counts"] == {"denominator": 1}
+    assert item["examples"][0]["header_level"] == 1 and item["examples"][0]["end_column"] == 3
+    pdf = tmp_path / "multilevel.pdf"
+    render_table_compare_pdf(sections=plans, shell=shell, study_id="S", output_pdf=pdf)
+    pages = PdfReader(pdf).pages
+    assert len(pages) >= 2
+    for page in pages:
+        text = " ".join(page.extract_text().split())
+        assert text.count("Placebo (N=4)") == 1 and "R: Placebo (N=4)" in text
+        assert text.count("Placebo (N=6)") == 1 and "SAS: Placebo (N=6)" in text
+        assert "Low" in text and "High" in text and "DIFFERENT" in text
+
+
+def test_plan_compares_order_identity_effective_headers_and_aligned_rows(tmp_path):
+    from harness.reused.comparison_plan import table_plan
+    from harness.reused.compare_pdf import render_table_compare_pdf
+    from harness.reused.sas_reports import ReportSpec
+
+    shell = {"table": {"header_rows": 1, "matrix": [["Statistic", "Arm (N=xx)"]]}}
+    spec = ReportSpec(title="Age", columns=[{"name": "R", "label": ""}, {"name": "P", "label": ""}])
+    base = {"spec": spec, "headers": ["Statistic", "Arm (N=5)"], "rows": [("n", "4"), ("n", "3")]}
+    a = [{**base, "section": s} for s in ("primary", "alpha", "beta")]
+    b = [{**s, "headers": ["Characteristic", "Arm (N=5)"]} for s in a]
+    assert table_plan(a, b, shell, 1)[0]["status"] == "matched"
+    b[1:] = b[1:][::-1]
+    result, plans = table_plan(a, b, shell, 1)
+    assert result["counts"] == {"sections": 1}
+    pdf = tmp_path / "order.pdf"
+    info = render_table_compare_pdf(sections=plans, shell=shell, study_id="S", output_pdf=pdf)
+    assert info["counts"] == result["counts"] and info["status"] == "different"
+    assert "Section order" in PdfReader(pdf).pages[0].extract_text()
+    b[0]["spec"] = spec.model_copy(update={"analysis_method": "LOCF", "parameter": "AGE"})
+    b[0]["rows"] = [("n", "4"), ("Visit", ""), ("n", "2")]
+    result, plans = table_plan(a, b, shell, 1)
+    assert result["counts"] == dict(sections=1, title=1, parameter=1, analysis_method=1, sas_only_row=1, value=1)
+    diff = next(x for x in result["examples"] if x["kind"] == "value")
+    assert (diff["r_row"], diff["sas_row"]) == (2, 3)

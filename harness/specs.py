@@ -288,12 +288,12 @@ def annotation_warnings(spec, schemas, task: dict | None = None) -> list[str]:
     return list(dict.fromkeys(warnings))
 
 
-def validate_spec(spec: dict, task: dict, *, prior_spec: dict | None = None, strict_row_coverage: bool = False) -> dict:
+def validate_spec(spec: dict, task: dict, *, prior_spec: dict | None = None, strict_row_coverage: bool = False,
+                  returning_draft: bool = False) -> dict:
     from .reused.sas_reports import (
-    _is_shell_placeholder_label,
-    _normalize_row_label,
-    required_row_label_order_errors,
-)
+        METHOD_PATTERN, _is_shell_placeholder_label, _normalize_row_label, approved_identity,
+        required_row_label_order_errors, validate_row_blocks,
+    )
     from .row_definitions import check_row_coverage
     from .treatment import validate_treatment_selection
 
@@ -341,6 +341,36 @@ def validate_spec(spec: dict, task: dict, *, prior_spec: dict | None = None, str
         errors.append("display.title 必填。")
     if display.get("orientation") != PDF_ORIENTATION:
         errors.append("display.orientation 必须为 landscape，所有发布 PDF 统一横版。")
+    for key, pattern in (("analysis_method", METHOD_PATTERN), ("parameter", r"[A-Za-z_][A-Za-z0-9_]{0,7}")):
+        if key in display and (not isinstance(display[key], str) or not re.fullmatch(pattern, display[key])):
+            errors.append(f"display.{key} 应使用与 report_spec 相同的标识格式。")
+    if not errors:
+        try:
+            approved_identity(display)
+        except ValueError as exc:
+            errors.append(str(exc))
+    if display.get("paired_count_source") not in (None, "displayed", "external"):
+        errors.append("display.paired_count_source 仅支持 displayed 或 external。")
+    if display.get("percentage_denominator") not in (None, "header_n"):
+        errors.append("display.percentage_denominator 仅支持 header_n，其他分母请用 qc_rules 按格声明。")
+    blocks = display.get("required_row_blocks", {})
+    if (not isinstance(blocks, dict) or len(blocks) > 500 or any(
+            not isinstance(parent, str) or not parent.strip() or not isinstance(children, list)
+            or not 1 <= len(children) <= 500 or any(not isinstance(x, str) or not x.strip() for x in children)
+            for parent, children in blocks.items())):
+        errors.append("display.required_row_blocks 应将父行名映射到有序的必需子行名称数组。")
+    elif blocks and isinstance(task.get("shell"), dict):
+        table = shell_for_display(task["shell"], display)["table"]
+        stub = int(table.get("row_label_columns") or 1) - 1
+        raw = [str(row["cells"][stub]) for row in table.get("rows", ())
+               if not row.get("is_header") and len(row.get("cells", [])) > stub]
+        fixed = {_normalize_row_label(label) for label in raw}
+        for parent, children in blocks.items():
+            if all(_normalize_row_label(x) in fixed for x in [parent, *children]):
+                try:
+                    validate_row_blocks(raw, {parent: children})
+                except ValueError as exc:
+                    errors.append(str(exc))
     labels = display.get("required_row_labels", [])
     if (not isinstance(labels, list) or len(labels) > 500
             or any(not isinstance(label, str) or not label.strip() or len(label) > 200 for label in labels)):
@@ -412,7 +442,8 @@ def validate_spec(spec: dict, task: dict, *, prior_spec: dict | None = None, str
     if errors:
         raise HarnessError("SPEC_INVALID", "规格尚不能执行。", errors=errors)
     from .rule_checks import rules_for
-    rules_for(spec, task)
+    if not returning_draft:
+        rules_for(spec, task)
     validate_treatment_selection(spec, task, prior_spec=prior_spec)
     coverage = check_row_coverage(spec, task, require_complete=strict_row_coverage)
     if coverage["errors"]:

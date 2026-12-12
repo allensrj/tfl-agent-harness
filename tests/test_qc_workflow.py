@@ -246,6 +246,9 @@ def test_matching_and_versioned_merge(pipeline, monkeypatch):
     assert op("merge", require_match=True)["coverage"]["complete"]
     monkeypatch.setattr("harness.service.VALIDATOR_VERSION", "later")
     assert not op("status")["complete"]
+    item = op("compare-pdf")["tables"][0]
+    assert item["status"] == "revalidation_required"
+    assert item["reasons"] == {"r": "VALIDATOR_CHANGED", "sas": "VALIDATOR_CHANGED"}
     with pytest.raises(HarnessError) as error:
         op("merge")
     assert error.value.code == "REVALIDATION_REQUIRED"
@@ -388,3 +391,62 @@ def test_count_only_and_forbidden_zero_have_same_rules_on_both_paths(direct_repo
     data["B"] = [8.5]
     with pytest.raises(DisplayMismatch):
         validate_cell_patterns(data, list(data), shell, direct_reporter=direct_reporter)
+
+
+def test_changed_deleted_and_invalid_reference_in_both_comparisons(pipeline, tmp_path):
+    op, send, _, tid = pipeline
+    reference = tmp_path / "demo" / "intermediate" / "analysis_acceptance" / "r" / f"{tid}.json"
+    reference.parent.mkdir(parents=True, exist_ok=True)
+    reference.write_text(json.dumps({"schema_version": 1, "reference": "synthetic",
+                                     "reports": {"primary": {"header_n": {"G1": 4}}}}))
+    for lang in ("r", "sas"):
+        assert send(lang)["status"] == "AUTO_VALIDATED"
+    assert op("compare-pdf")["summary"] == {"matched": 1}
+    reference.unlink()
+    for reason in ("ACCEPTANCE_CHANGED", "ACCEPTANCE_INVALID"):
+        if reason == "ACCEPTANCE_INVALID":
+            reference.write_text("{bad")
+        item = op("compare")["tables"][0]
+        assert item["status"] == "revalidation_required" and item["reasons"] == {"r": reason}
+        assert op("compare-pdf")["tables"] == [item]
+        with pytest.raises(HarnessError, match="双语言"):
+            op("merge", require_match=True)
+
+
+def test_method_mismatch_blocks_strict_merge_and_replacement_invalidates_batch(pipeline):
+    op, send, _, _ = pipeline
+    r = {**demo_r_report(), "analysis_method": "OC"}
+    sas = {**demo_r_report(), "analysis_method": "LOCF"}
+    assert send(report=r)["status"] == "AUTO_VALIDATED"
+    assert send("sas", report=sas)["status"] == "AUTO_VALIDATED"
+    item = op("compare")["tables"][0]
+    assert item["counts"] == {"analysis_method": 1, "title": 1}
+    pdf = op("compare-pdf")
+    assert pdf["tables"][0]["counts"] == item["counts"]
+    assert "DIFFERENT" in PdfReader(pdf["tables"][0]["compare_pdf"]).pages[0].extract_text()
+    with pytest.raises(HarnessError, match="双语言"):
+        op("merge", require_match=True)
+    assert send("sas", report=r)["status"] == "AUTO_VALIDATED"
+    assert not Path(pdf["summary_json"]).exists()
+    assert not Path(pdf["bundle_pdf"]).exists()
+    assert not Path(pdf["tables"][0]["compare_pdf"]).exists()
+    assert op("merge", require_match=True)["coverage"]["complete"]
+
+
+def test_failed_revalidation_even_with_unchanged_reference(pipeline, monkeypatch):
+    op, send, _, tid = pipeline
+    for lang in ("r", "sas"):
+        assert send(lang)["status"] == "AUTO_VALIDATED"
+    previous = op("compare-pdf")
+    with monkeypatch.context() as m:
+        m.setattr("harness.runner.execute_r", lambda *args: {"status": "failed", "returncode": 1})
+        assert op("revalidate", tfl_id=tid, language="r")["status"] == "AUTO_CHECK_FAILED"
+    assert not Path(previous["bundle_pdf"]).exists()
+    item = op("compare")["tables"][0]
+    assert item["reasons"] == {"r": "REVALIDATION_FAILED"}
+    assert op("compare-pdf")["tables"] == [item]
+    assert not op("status")["complete"]
+    with pytest.raises(HarnessError, match="复验失败"):
+        op("merge", language="r")
+    assert op("revalidate", tfl_id=tid, language="r")["status"] == "AUTO_VALIDATED"
+    assert op("compare")["summary"] == {"matched": 1}

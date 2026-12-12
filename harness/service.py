@@ -11,7 +11,10 @@ from pathlib import Path
 from .annotation_archive import approve_with_archive, backfill_approval_archives, current_archive, request_changes_with_revision
 from .common import HarnessError, ProjectLock, atomic_json, atomic_text, canonical, digest, file_hash, now, read_json, safe_id
 from .materials import analysis_catalog, current_manifest, dataset_reader, load_legacy_flag_profiles, preprocess
-from .publication import begin_file_change, recover_file_change, output_paths, bundle_path, publish, restore_publication, supersede, unchanged
+from .publication import (
+    begin_file_change, bundle_path, comparison_paths, output_paths, publish, recover_file_change,
+    restore_publication, supersede, unchanged,
+)
 from .project import HARNESS_ROOT, Project, doctor, initialize
 from .row_definitions import clear_row_draft, materialize_row_draft, update_row_draft
 from .shell_annotation import review_revision, validate_review_fields
@@ -23,7 +26,7 @@ from .work_context import VALID_DETAILS, project_task_package
 
 LANGUAGES = ("r", "sas")
 # Bump when the deterministic output rules change. Missing versions require revalidation.
-VALIDATOR_VERSION = "2.0"
+VALIDATOR_VERSION = "2.1"
 _UI_ONLY_FILES = frozenset({"review.py", "review_page.py", "annotation_archive.py", "mcp_server.py", "launcher.py"})
 
 
@@ -93,23 +96,34 @@ def language_status(project, store, attempts, task, *, check_files=False):
     return result
 
 
-def stale_languages(project, attempts, task):
+def failed_revalidation(history, report):
+    return any(item.get("source_run_id") == report["attempt_id"] and
+               item["status"] == "AUTO_CHECK_FAILED" for item in history)
+
+
+def validation_state(project, task_id, language, history):
+    """Select the latest accepted attempt and check it against today's contract."""
     from .sas_workflow import load_acceptance
 
-    stale = []
-    for lang in LANGUAGES:
-        report = accepted(attempts_for(attempts, task, lang))
-        if not report:
-            continue
-        try:
-            _, current = load_acceptance(project, task["id"], language=lang)
-        except (HarnessError, OSError):
-            # A malformed or inaccessible independent reference prevents a new merge.
-            stale.append(lang)
-            continue
-        if report.get("validator_version") != VALIDATOR_VERSION or current != report.get("acceptance_sha256"):
-            stale.append(lang)
-    return stale
+    report = accepted(history)
+    if not report:
+        return None, None, None
+    if report.get("validator_version") != VALIDATOR_VERSION:
+        return report, None, "VALIDATOR_CHANGED"
+    try:
+        expectations, current = load_acceptance(project, task_id, language=language)
+    except (HarnessError, OSError):
+        return report, None, "ACCEPTANCE_INVALID"
+    if current != report.get("acceptance_sha256"):
+        return report, None, "ACCEPTANCE_CHANGED"
+    if failed_revalidation(history, report):
+        return report, None, "REVALIDATION_FAILED"
+    return report, expectations, None
+
+
+def stale_languages(project, attempts, task):
+    return [lang for lang in LANGUAGES
+            if validation_state(project, task["id"], lang, attempts_for(attempts, task, lang))[2]]
 
 
 def list_tasks(project, store, *, check_files=False):
@@ -394,7 +408,7 @@ def save_spec(project, store, task_id, spec, *, row_draft_token=None, validate_r
         return {"tfl_id": task_id, "spec_hash": spec_hash, "state": task["state"], "unchanged": True}
     path = project.state / "shell_annotations" / f"{task_id}.{spec_hash}.json"
     atomic_json(path, spec)
-    paths = [p for lang in LANGUAGES for p in output_paths(project, task_id, lang) if p.exists() or p.is_symlink()]
+    paths = sorted({p for lang in LANGUAGES for p in output_paths(project, task_id, lang) if p.exists() or p.is_symlink()})
     begin_file_change(project, paths, task_id=task_id, spec_hash=spec_hash)
     try:
         for target in paths:
@@ -452,7 +466,7 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
     from pydantic import ValidationError
 
     from .reused.r_static import run_static_r_checks
-    from .reused.sas_reports import ADDITIONAL_REPORTS, ReportSpec, extract_required_continuation_sections
+    from .reused.sas_reports import ADDITIONAL_REPORTS, ReportSpec, approved_identity, extract_required_continuation_sections, title_methods
     from .runner import check_outputs, execute, execute_r, image_info
     from . import sas_workflow
 
@@ -517,17 +531,18 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
         needs_variants = expectations and (
             set(expectations.reports) != {"primary"} or primary.analysis_method or primary.parameter
         )
-        if (needs_variants or additional_reports
+        display = task["spec"]["display"]
+        if (needs_variants or additional_reports or any(approved_identity(display)) or title_methods(display["title"])
                 or extract_required_continuation_sections(task["payload"]["shell"].get("programming_note"))):
             static["issues"].append({
                 "check": "r_report_spec", "severity": "error",
-                "message": "表内分节或验收清单指定分析方法/参数时须提供 report_spec；有续表时还须提供 additional_reports 并导出各分节 XPT。",
+                "message": "表内分节、获批标注或验收清单指定分析方法/参数时须提供 report_spec；有续表时还须提供 additional_reports 并导出各分节 XPT。",
             })
             static["counts"]["error"] += 1
             static["status"] = "error"
     from . import rule_checks
     rules = rule_checks.rules_for(task["spec"], task["payload"])
-    if rules:
+    if rules and not static["counts"]["error"]:
         provided = {name for name, _, _ in sas_reports} if use_report_spec else {"primary"}
         missing = {cell.section for cell in rules.cells} - provided
         if missing:
@@ -558,7 +573,8 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
             if previous["status"] in {"RUNNING", "INTERRUPTED", "CANCELLED"} or previous.get("failure_stage") in {"infrastructure", "approved_rules"}:
                 continue
             if previous["status"] == "AUTO_VALIDATED":
-                if previous != last_pass or not all(unchanged(a) for a in previous["artifacts"].values()):
+                if (previous != last_pass or failed_revalidation(reports, previous)
+                        or not all(unchanged(a) for a in previous["artifacts"].values())):
                     continue
             return {**previous, "deduplicated": True, "remaining_attempts": max(0, limit - used),
                     "validated_attempt": last_pass["attempt_id"] if last_pass else None,
@@ -566,7 +582,8 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
     execution_key = digest([task["snapshot"], spec_hash, language, code_hash, implementation,
                             environment, project.config["execution"]])
     reuse, paths = None, []
-    if use_report_spec and not source_run_id and not static["counts"]["error"]:
+    if (use_report_spec and not source_run_id and not static["counts"]["error"]
+            and not (last_pass and failed_revalidation(reports, last_pass))):
         reuse, paths = _previous_execution(reports, execution_key, project.state / "attempts" / task_id,
                                            language, sas_reports)
     if not (source_run_id or reuse or config_only) and used >= limit:
@@ -702,6 +719,17 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
             restore_publication(directory)
             raise
         store.finish_attempt(attempt_id, task_id, report)
+        if source_run_id and report["status"] == "AUTO_CHECK_FAILED":
+            stale = comparison_paths(project, task_id)
+            if stale:
+                begin_file_change(project, sorted(stale))
+                try:
+                    for path in stale:
+                        path.unlink()
+                    (project.state / "file-change.json").unlink()
+                except BaseException:
+                    recover_file_change(project, store)
+                    raise
     return report
 
 
@@ -807,6 +835,8 @@ def merge(project, store, task_ids=None, *, language="r", require_match=False):
             raise HarnessError("BUNDLE_LEGACY_VARIANTS", f"{task['id']} 有旧版分节文件，须重新运行并整合为单对 PDF/XPT 后再合并。")
         if report.get("validator_version") != VALIDATOR_VERSION:
             raise HarnessError("REVALIDATION_REQUIRED", f"{task['id']} 验收规则已升级，请用 tfl_revalidate 复验 {language}。")
+        if failed_revalidation(reports, report):
+            raise HarnessError("REVALIDATION_REQUIRED", f"{task['id']} 最近复验失败，请修正后重新验收。")
         artifact = report["artifacts"]["pdf"]
         pdf = Path(artifact["path"])
         source_pages = PdfReader(pdf).pages
@@ -1173,7 +1203,11 @@ def dispatch(root: str, operation: str, payload: dict) -> dict:
                     raise HarnessError("COMMENT_REQUIRED", "请填写修改意见，最多 4000 字。")
                 revision = review_revision(task, payload.get("edits", {}))
                 if revision is not None:
-                    validate_spec(revision["spec"], task["payload"], prior_spec=store.last_approved_spec(task, project.state))
+                    if decision == "approve":
+                        from .rule_checks import check_review_dependencies
+                        check_review_dependencies(task["spec"], revision["spec"])
+                    validate_spec(revision["spec"], task["payload"], prior_spec=store.last_approved_spec(task, project.state),
+                                  returning_draft=decision == "request_changes")
                 result = {"tfl_id": task["id"], "spec_hash": revision["spec_hash"] if revision else task["spec_hash"]}
                 if decision == "approve":
                     result["shell_annotation_archive"] = approve_with_archive(

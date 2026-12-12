@@ -633,7 +633,10 @@ def render_rule_checks(analysis, shell):
         return "、".join(map(str, items))
     cohorts = []
     for name, cohort in rules.get("cohorts", {}).items():
-        conditions = [cohort["dataset"]]
+        scope = {"table": "表级人群", "subset": "表级子集", "independent": "独立口径"}
+        conditions = [cohort["dataset"], scope.get(cohort.get("population_scope", "table"), "口径待确认")]
+        if cohort.get("treatment_scope") == "independent":
+            conditions.append("独立治疗分组")
         if cohort.get("within"):
             conditions.append(f'限定于 {cohort["within"]} 的受试者')
         for key, allowed in cohort.get("filters", {}).items():
@@ -655,7 +658,7 @@ def render_rule_checks(analysis, shell):
                  cell.get("denominator_ref") or "—"]
         rows.append("<tr>" + "".join(f"<td>{escape(str(v))}</td>" for v in parts) + "</tr>")
     key = escape(analysis["subject_key"])
-    body = (f"<p>只核验下列 {len(rows)} 个位置。人数按 {key} 去重，事件按命中记录计数。列号从首个数据列起算。</p>"
+    body = (f"<p>只核验下列 {len(rows)} 个位置。人数按 {key} 去重，事件按命中记录计数。列号从首个数据列起算。修改人群、治疗变量或受试者键时，请退回更新核验规则后再送审。</p>"
             + '<div class="count-grid">' + "".join(cohorts) + "</div>"
             + '<div style="overflow:auto;max-height:420px"><table><thead><tr>'
             + "".join(f"<th>{v}</th>" for v in ("分节", "行", "数据列", "检查项", "分子", "分母"))

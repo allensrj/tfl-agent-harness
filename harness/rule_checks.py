@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from .common import HarnessError
+from .common import HarnessError, canonical
 from .materials import dataset_reader
 from .row_definitions import shell_rows_with_ids
 from .reused.statistical_checks import SUBJECT_PERCENT, as_count, check_percentage
@@ -18,6 +18,8 @@ class StrictModel(BaseModel):
 class Cohort(StrictModel):
     dataset: str
     within: str | None = None
+    population_scope: Literal["table", "subset", "independent"] = "table"
+    treatment_scope: Literal["table", "independent"] = "table"
     # Filters are conjunctive. Treatment is a union across columns and doses.
     filters: dict[str, list[str | int | float]] = Field(default_factory=dict)
     nonmissing: list[str] = Field(default_factory=list)
@@ -74,6 +76,52 @@ class RuleSet(StrictModel):
         return self
 
 
+def check_review_dependencies(before, after):
+    rules = before["analysis"].get("qc_rules")
+    if not rules:
+        return
+
+    def binding(spec):
+        analysis = spec["analysis"]
+        pop, trt = analysis["population"], analysis["treatment"]
+        # Some multi-row edits cannot be projected unambiguously onto the single
+        # analysis field. Include the actual source conditions but ignore prose.
+        return {"population": (pop["dataset"], pop.get("variable"),
+                               frozenset(map(canonical, pop.get("values") or []))),
+                "treatment": (trt["dataset"], trt["variable"]), "subject_key": analysis["subject_key"],
+                "filter_variables": [(r["dataset"], r["variable"], r.get("condition"))
+                                     for r in spec.get("filter_variables", [])],
+                "column_variables": [(r["dataset"], r["variable"]) for r in spec.get("column_variables", [])]}
+
+    old, new = binding(before), binding(after)
+    changed = [key for key in old if old[key] != new[key]]
+    if changed and rules.get("cohorts"):
+        raise HarnessError("QC_RULE_CONFLICT", f"修改 {', '.join(changed)} 后须退回更新独立核验规则，"
+                           f"重新送审。请核对人群 {', '.join(rules['cohorts'])}。")
+
+
+def _validate_population(rules, population):
+    variable = population.get("variable")
+    if not variable:
+        return
+    allowed = population["values"]
+    bound = set()
+    for name, cohort in rules.cohorts.items():
+        if cohort.population_scope == "independent":
+            continue
+        direct = cohort.dataset == population["dataset"] and variable in cohort.filters
+        if direct:
+            values = cohort.filters[variable]
+            complies = all(v in allowed for v in values) and (
+                cohort.population_scope == "subset" or all(v in values for v in allowed))
+        else:
+            complies = cohort.within in bound
+        if not complies:
+            raise HarnessError("QC_RULE_CONFLICT", f"独立核验人群 {name} 与表级人群 {variable} 不一致。"
+                               "请同步 filters 或通过 within 继承。另有口径时显式声明 population_scope。")
+        bound.add(name)
+
+
 def rules_for(spec, payload):
     raw = spec["analysis"].get("qc_rules")
     if raw is None:
@@ -84,10 +132,18 @@ def rules_for(spec, payload):
         raise HarnessError("QC_RULE_INVALID", "独立核验规则格式错误。", errors=e.errors(
             include_input=False, include_context=False, include_url=False)) from e
     analysis = spec["analysis"]
+    from .treatment import classify_treatment_variable
+    _validate_population(rules, analysis.get("population", {}))
+    treatment = analysis.get("treatment", {})
     known = set(rules.cohorts)
     for name, cohort in rules.cohorts.items():
         if cohort.dataset not in analysis["datasets"]:
             raise HarnessError("QC_RULE_INVALID", f"{name} 必须引用已声明的数据集。")
+        if cohort.treatment_scope == "table" and cohort.dataset == treatment.get("dataset"):
+            fields = set(cohort.treatment_variables) | {k for k in cohort.filters if classify_treatment_variable(k)}
+            if fields and treatment["variable"] not in fields:
+                raise HarnessError("QC_RULE_CONFLICT", f"{name} 的治疗字段与表级治疗变量 {treatment['variable']} 不一致。"
+                                   "请同步规则，独立口径请声明 treatment_scope。")
         variables = {v["name"] for v in payload["schemas"][cohort.dataset]["variables"]}
         missing = {analysis["subject_key"], *cohort.filters, *cohort.nonmissing,
                    *cohort.treatment_variables} - variables
@@ -96,9 +152,10 @@ def rules_for(spec, payload):
     table = payload["shell"]["table"]
     width = table["column_count"] - int(table.get("row_label_columns") or 1)
     rows = {r["row_id"] for r in shell_rows_with_ids(payload["shell"])}
+    from .reused.sas_reports import _normalize_row_label
     seen = set()
     for cell in rules.cells:
-        key = cell.section, cell.row_id, cell.column, tuple(cell.preceding_labels)
+        key = cell.section, cell.row_id, cell.column, tuple(map(_normalize_row_label, cell.preceding_labels))
         refs = {cell.numerator, cell.denominator_ref} - {None}
         if (key in seen or cell.column > width or refs - known or
                 cell.row_id is not None and cell.row_id not in rows):
@@ -155,7 +212,7 @@ def compute(rules, subject, paths):
     return {k: (len(v), records[k]) for k, v in subjects.items()}
 
 
-def verify(rules, counts, section, data, columns, limits, shell):
+def _positions(rules, section, data, columns, shell):
     from .reused.sas_reports import _normalize_row_label
     stubs = int(shell["table"].get("row_label_columns") or 1)
     rows = shell_rows_with_ids(shell)
@@ -163,61 +220,88 @@ def verify(rules, counts, section, data, columns, limits, shell):
     output = [_normalize_row_label(" / ".join(str(v) for v in row if str(v or "").strip()))
               for row in zip(*(data[c] for c in columns[:stubs]))]
     actual, expected = Counter(output), Counter(labels)
-    checked = 0
+    resolved = {}
     for rule in rules.cells:
         if rule.section != section:
             continue
         column = columns[stubs+rule.column-1]
         location = f"{section} {rule.row_id or '表头'} / {column}"
-        denom = counts[rule.denominator_ref][0] if rule.denominator_ref else None
-        checked += 1
-        if rule.format == "header_n":
-            if limits.get(column) != denom:
-                raise ValueError(f"{location} 独立核验分母应为 {denom}，请核查分组去重。")
-            continue
-        index = next(i for i, r in enumerate(rows) if r["row_id"] == rule.row_id)
-        label = labels[index]
-        candidates = [i for i, x in enumerate(output) if x == label]
-        if rule.preceding_labels:
+        row = None
+        if rule.row_id is not None:
+            index = next(i for i, r in enumerate(rows) if r["row_id"] == rule.row_id)
+            label = labels[index]
+            candidates = [i for i, x in enumerate(output) if x == label]
             prefix = [_normalize_row_label(v) for v in rule.preceding_labels]
-            hits = [i for i in candidates if i >= len(prefix) and output[i-len(prefix):i] == prefix]
-            if len(hits) != 1:
-                raise ValueError(f"{location} 前置标签无法唯一定位展开行。")
-            row = hits[0]
-        else:
-            if actual[label] != expected[label]:
-                raise ValueError(f"{location} 无法按模板唯一定位，请核对重复标签和展开行。")
-            row = candidates[labels[:index].count(label)]
-        raw = data[column][row]
-        value = "" if raw is None else str(raw).strip()
-        if rule.format == "blank":
-            if value:
-                raise ValueError(f"{location} 应为空白。")
-            continue
-        n, events = counts[rule.numerator]
-        if rule.format == "count_only":
-            if "(" in value or "[" in value or as_count(raw) != n:
-                raise ValueError(f"{location} 应仅显示去重人数 {n}。")
-            continue
-        match = SUBJECT_PERCENT.fullmatch(value)
-        if not match or int(match[1]) != n or ((match[3] is not None) != (rule.format == "n_pct_events")):
-            raise ValueError(f"{location} 与获批格式或去重人数 {n} 不符。")
-        if match[3] is not None and int(match[3]) != events:
-            raise ValueError(f"{location} 事件数与独立核验不符。")
-        check_percentage(n, denom, match[2], location)
-    return checked
+            if actual[label] == expected[label]:
+                row = candidates[labels[:index].count(label)]
+                if prefix and (row < len(prefix) or output[row-len(prefix):row] != prefix):
+                    raise ValueError(f"{location} 前置标签与冻结行位置不符。")
+            else:
+                hits = [i for i in candidates if prefix and i >= len(prefix) and output[i-len(prefix):i] == prefix]
+                if len(hits) != 1:
+                    raise ValueError(f"{location} 无法唯一定位展开行，请核对前置标签。")
+                row = hits[0]
+        if (row, column) in resolved:
+            raise ValueError(f"{location} 重复指向同一展示位置。")
+        resolved[row, column] = (rule, location)
+    return resolved
+
+
+def _verify_cell(rule, location, counts, data, limits, row, column):
+    denom = counts[rule.denominator_ref][0] if rule.denominator_ref else None
+    if rule.format == "header_n":
+        if limits.get(column) != denom:
+            raise ValueError(f"{location} 独立核验分母应为 {denom}，请核查分组去重。")
+        return
+    raw = data[column][row]
+    value = "" if raw is None else str(raw).strip()
+    if rule.format == "blank":
+        if value:
+            raise ValueError(f"{location} 应为空白。")
+        return
+    n, events = counts[rule.numerator]
+    if rule.format == "count_only":
+        if "(" in value or "[" in value or as_count(raw) != n:
+            raise ValueError(f"{location} 应仅显示去重人数 {n}。")
+        return
+    match = SUBJECT_PERCENT.fullmatch(value)
+    if not match or int(match[1]) != n or ((match[3] is not None) != (rule.format == "n_pct_events")):
+        raise ValueError(f"{location} 与获批格式或去重人数 {n} 不符。")
+    if match[3] is not None and int(match[3]) != events:
+        raise ValueError(f"{location} 事件数与独立核验不符。")
+    check_percentage(n, denom, match[2], location)
+
+
+def verify(rules, counts, section, data, columns, limits, shell, *, progress=None):
+    resolved = _positions(rules, section, data, columns, shell)
+    if progress is None:
+        progress = Counter()
+    for (row, column), (rule, location) in resolved.items():
+        try:
+            _verify_cell(rule, location, counts, data, limits, row, column)
+        except (ValueError, KeyError, IndexError):
+            progress["failed"] += 1
+            raise
+        progress["passed"] += 1
+    return len(resolved)
 
 
 def audit(rules, counts, sections, shell, result):
     """Aggregate-only diagnostics. A missing section or unresolvable row fails closed."""
-    if result["status"] == "fail" or not rules:
-        result["approved_rule_checks"] = {"status": "not_run" if rules else "not_configured"}
+    if not rules:
+        result["approved_rule_checks"] = {"status": "not_configured"}
+        return
+    coverage = {"cells_requested": len(rules.cells),
+                "requested_by_format": dict(Counter(cell.format for cell in rules.cells))}
+    if result["status"] == "fail":
+        result["approved_rule_checks"] = {**coverage, "status": "not_run", "cells_checked": 0,
+                                          "cells_failed": 0, "cells_not_run": len(rules.cells)}
         return
     from .reused.sas_reports import _report_headers
     import pyreadstat
     import re
 
-    checked = 0
+    progress = Counter()
     try:
         for name, path, report_spec in sections:
             data, _ = pyreadstat.read_xport(str(path), output_format="dict", disable_datetime_conversion=True)
@@ -229,12 +313,13 @@ def audit(rules, counts, sections, shell, result):
                 headers = result.get("column_headers", [])
             limits = {col: int(m[1]) for col, header in zip(columns, headers)
                       if (m := re.search(r"\bN\s*=\s*(\d+)", header, re.I))}
-            checked += verify(rules, counts, name, data, columns, limits, shell)
-        if checked != len(rules.cells):
+            verify(rules, counts, name, data, columns, limits, shell, progress=progress)
+        if progress["passed"] != len(rules.cells):
             raise ValueError("有获批核验项未执行，请检查分节。")
     except (ValueError, KeyError, IndexError) as exc:
         result["status"] = "fail"
         result["issues"].append({"check": "approved_rule_checks", "severity": "error", "message": str(exc)})
     result["approved_rule_checks"] = {"status": "failed" if result["status"] == "fail" else "passed",
-                                      "cells_checked": checked, "cells_requested": len(rules.cells),
-                                      "requested_by_format": dict(Counter(cell.format for cell in rules.cells))}
+                                      "cells_checked": progress["passed"], "cells_failed": progress["failed"],
+                                      "cells_not_run": len(rules.cells) - sum(progress.values()),
+                                      **coverage}

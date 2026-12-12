@@ -12,7 +12,7 @@ import pyreadstat
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from ..specs import PDF_ORIENTATION
-from .statistical_checks import check_statistical_relationships
+from .statistical_checks import check_paired_counts, check_statistical_relationships, is_baseline_heading
 from .statistical_acceptance import ExpectedReport, StatisticalAcceptance, verify_expected_values
 
 
@@ -44,6 +44,20 @@ _PROGRAMMING_FOOTNOTE_RE = re.compile(
 _FOOTNOTE_PUNCT_TRANS = str.maketrans("–—−‘’“”", "---''\"\"")
 
 
+def title_methods(title):
+    mentions = re.findall(r"\b(?:OC|Observed\s+Cases?|LOCF|Last\s+Observation\s+Carried\s+Forward)\b", title, re.I)
+    return {"OC" if m.lower().startswith(("oc", "observed")) else "LOCF" for m in mentions}
+
+
+def approved_identity(display):
+    methods = title_methods(display.get("title") or "")
+    method = (display.get("analysis_method") or "").upper()
+    if method and methods and method not in methods:
+        raise ValueError("获批标题与 display.analysis_method 冲突。")
+    return (method or (next(iter(methods)) if len(methods) == 1 else None),
+            (display.get("parameter") or "").upper() or None)
+
+
 class ReportSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
     title: str = Field(default_factory=str, min_length=1, max_length=500)
@@ -56,12 +70,9 @@ class ReportSpec(BaseModel):
 
     @model_validator(mode="after")
     def unique_columns(self):
-        if self.analysis_method in {"OC", "LOCF"}:
-            mentions = re.findall(r"\b(?:OC|Observed\s+Case|LOCF|Last\s+Observation\s+Carried\s+Forward)\b", self.title, re.I)
-            for mention in mentions:
-                method = "OC" if mention.lower().startswith(("oc", "observed")) else "LOCF"
-                if method != self.analysis_method:
-                    raise ValueError(f"报告标题中的 {mention} 与 analysis_method={self.analysis_method} 冲突")
+        mentions = title_methods(self.title)
+        if self.analysis_method and mentions and mentions != {self.analysis_method.upper()}:
+            raise ValueError(f"报告标题与 analysis_method={self.analysis_method} 冲突")
         names = [column.name.casefold() for column in self.columns]
         if len(names) != len(set(names)):
             raise ValueError("报告列名必须唯一（SAS 列名不区分大小写）")
@@ -116,6 +127,9 @@ def report_set(
     display = display or {}
     shell = shell or {}
     main = _approved_report_display(ReportSpec.model_validate(primary), display, shell)
+    note = str((tracker or {}).get("Programming Note") or "")
+    dual = (len(title_methods(display.get("title") or "")) > 1
+            or bool(re.search(r"separate\s+Observed Case", note, re.I) and "LOCF" in note.upper()))
     reports = [("primary", "final.xpt", main)]
     for extra in ADDITIONAL_REPORTS.validate_python([] if additional is None else additional, strict=True):
         if extra.report_spec is None:
@@ -125,7 +139,9 @@ def report_set(
             spec = extra.report_spec
             if "allow_all_zero" in extra.model_fields_set:
                 spec = spec.model_copy(update={"allow_all_zero": extra.allow_all_zero})
-        spec = _approved_report_display(spec, display, shell)
+        expected = expectations.reports.get(extra.id) if expectations else None
+        spec = _approved_report_display(spec, display, shell, allow_variant=dual or bool(
+            expected and expected.analysis_method))
         reports.append((extra.id, extra.xpt, spec))
     for index in [0, 1]:
         keys = [r[index].casefold() for r in reports]
@@ -152,11 +168,10 @@ def report_set(
             if any(getattr(spec, field) != getattr(expected, field)
                    for field in expected.model_fields_set & {"analysis_method", "parameter"}):
                 raise ValueError(f"报告 {name} 的分析方法或参数与验收清单不符")
-    note = str((tracker or {}).get("Programming Note") or "")
-    if re.search(r"separate\s+Observed Case", note, re.I) and "LOCF" in note.upper():
+    if dual:
         methods = {spec.analysis_method for _, _, spec in reports}
         if not {"OC", "LOCF"} <= methods:
-            raise ValueError("Tracker 要求 OC 和 LOCF 两节：用 additional_reports 声明分节并填写 analysis_method，Harness 将验收后发布一份 PDF/XPT")
+            raise ValueError("Tracker 或获批标题要求 OC 和 LOCF 两节：用 additional_reports 声明分节并填写 analysis_method，Harness 将验收后发布一份 PDF/XPT")
         parameters = set()
         for item_range in re.finditer(r"\bPARAMCD\s*=\s*([A-Z]\w*?)(\d+)\s*[-–]\s*\1(\d+)\b", note, re.I):
             prefix, start, end = item_range.groups()
@@ -174,7 +189,7 @@ def report_set(
     return reports
 
 
-def _approved_report_display(spec: ReportSpec, display: dict, shell: dict) -> ReportSpec:
+def _approved_report_display(spec: ReportSpec, display: dict, shell: dict, *, allow_variant=False) -> ReportSpec:
     from .report_pdf import report_title_text
 
     approved_title = display.get("title") or ""
@@ -186,10 +201,18 @@ def _approved_report_display(spec: ReportSpec, display: dict, shell: dict) -> Re
     if not title:
         raise ValueError("报告须提供 title，或在获批 display.title 中定义标题。")
 
+    method, parameter = approved_identity(display)
+    if method and not allow_variant and (spec.analysis_method or "").upper() != method:
+        raise ValueError(f"获批分析方法为 {method}，请核对报告标题和 analysis_method。")
+    if parameter and (spec.parameter or "").upper() != parameter:
+        raise ValueError(f"获批参数为 {parameter}，请核对 report_spec.parameter。")
+    if title_methods(title) and not spec.analysis_method:
+        raise ValueError("标题指定了分析方法，请显式提供 analysis_method。")
+
     def base_title(text):
         text = re.split(r"\bCategory\s*:", report_title_text(text, shell), maxsplit=1, flags=re.I)[0]
-        text = re.sub(r"\s+[-–—|:]\s*(?:OC|Observed\s+Case|LOCF|Last\s+Observation\s+Carried\s+Forward)\s*$",
-                      "", text, flags=re.I)
+        method = r"(?:OC|Observed\s+Cases?|LOCF|Last\s+Observation\s+Carried\s+Forward)"
+        text = re.sub(rf"\s+[-–—|:]\s*{method}(?:\s*(?:and|/|&|,)\s*{method})?\s*$", "", text, flags=re.I)
         return re.findall(r"[^\W_]+", text.casefold())
 
     if approved_title:
@@ -821,6 +844,17 @@ def required_row_label_order_errors(
                     f"但 required_row_labels 将 {before} 排在它之前，会导致编程验收死锁；请按 Shell 实际展示顺序调整 required_row_labels。"
                 )
                 return errors
+    if set(req_norm) <= set(expected):
+        raw = [str(row["cells"][stub]) for row in shell["table"]["rows"]
+               if not row.get("is_header") and len(row.get("cells", [])) > stub
+               and _normalize_row_label(row["cells"][stub]) in expected]
+        if any(text != text.lstrip() for text in raw):
+            try:
+                _validate_required_row_labels(raw, [_normalize_row_label(x) for x in raw],
+                                              required_labels, req_norm)
+            except ValueError as exc:
+                return [f"display.required_row_labels 顺序与 Shell 固定行序冲突：{exc}"]
+            return []
     unique_positions = {lbl: idx for idx, lbl in enumerate(expected) if expected.count(lbl) == 1}
     prev_pos = -1
     prev_orig = ""
@@ -847,7 +881,7 @@ def _validate_required_row_labels(
 ) -> None:
     """Validate approved required_row_labels in sequence, with hierarchical level-grouped support.
 
-    Flat/sequential lists are checked as an ordered subsequence first. When an annotator
+    A matching global subsequence must not mask inversions in an earlier block. When an annotator
     declares a deduplicated hierarchical list grouped by strictly increasing indentation depth
     (e.g. [Param1..ParamN, Visit1..VisitM, n, Mean (SD), ..., Change from Baseline, Change from Predose]),
     verify every label exists, top-level order holds globally, and every deeper level repeats
@@ -871,9 +905,6 @@ def _validate_required_row_labels(
         except ValueError:
             seq_failed_label = orig_label
             break
-    if seq_failed_label is None:
-        return
-
     row_depths = [
         len(text.expandtabs(4)) - len(text.expandtabs(4).lstrip(" "))
         for text in raw_actual
@@ -894,6 +925,8 @@ def _validate_required_row_labels(
             groups.append((depth, [(orig_label, norm_label)]))
 
     if len(groups) < 2 or not all(a < b for (a, _), (b, _) in zip(groups, groups[1:])):
+        if seq_failed_label is None:
+            return
         raise ValueError(f"展示 XPT 缺少获批行标签，或行序有误：{seq_failed_label}")
 
     # Group 0 (top-most listed level): strict ordered subsequence at its depth.
@@ -925,7 +958,7 @@ def _validate_required_row_labels(
         group_norms = [norm for _, norm in items]
         group_set = set(group_norms)
         matching_blocks = [blk for blk in blocks if any(lbl in group_set for lbl in blk)]
-        if len(matching_blocks) < 2:
+        if len(matching_blocks) < 2 and seq_failed_label is not None:
             raise ValueError(f"展示 XPT 缺少获批行标签，或行序有误：{seq_failed_label}")
         seen_at_depth = {lbl for blk in matching_blocks for lbl in blk}
         for orig_label, norm_label in items:
@@ -954,6 +987,31 @@ def _validate_required_row_labels(
                 return True
             if not any(_is_subseq(blk) for blk in matching_blocks):
                 raise ValueError(f"展示 XPT 缺少获批行标签，或行序有误：{seq_failed_label}")
+
+
+def validate_row_blocks(raw, blocks):
+    """Check mandatory immediate children separately for each named parent."""
+    if not blocks:
+        return
+    labels = [_normalize_row_label(v) for v in raw]
+    depths = [len(v.expandtabs(4)) - len(v.expandtabs(4).lstrip()) for v in raw]
+    for parent, children in blocks.items():
+        indices = [i for i, label in enumerate(labels) if label == _normalize_row_label(parent)]
+        if not indices:
+            raise ValueError(f"缺少获批父行 {parent}。")
+        for i in indices:
+            child_rows = []
+            for j in range(i+1, len(raw)):
+                if not labels[j]:
+                    continue
+                if depths[j] <= depths[i]:
+                    break
+                child_rows.append(j)
+            level = min((depths[j] for j in child_rows), default=None)
+            remaining = iter(labels[j] for j in child_rows if depths[j] == level)
+            for child in children:
+                if _normalize_row_label(child) not in remaining:
+                    raise ValueError(f"{parent} 下缺少获批子行或行序有误：{child}")
 
 
 def validate_display_row_labels(data, names, shell, *, required_labels=(), annotation: dict | None = None):
@@ -995,6 +1053,7 @@ def validate_display_row_labels(data, names, shell, *, required_labels=(), annot
     if stub == 0 and expected and not first_nonempty_dynamic and next((label for label in actual if label), None) != expected[0]:
         raise ValueError(f"报告首个非空行必须为 Shell 要求的 {expected[0]}，不能把明细排在汇总行前")
     _validate_required_row_labels(raw_actual, actual, required_labels, required_norm)
+    validate_row_blocks(raw_actual, ((annotation or {}).get("display") or {}).get("required_row_blocks"))
 
     # Verify stub indentation hierarchy when Shell clearly encodes indented child rows
     top_level_labels: set[str] = set()
@@ -1035,10 +1094,11 @@ def validate_display_row_labels(data, names, shell, *, required_labels=(), annot
     return len(expected) + len(required_labels)
 
 
-def validate_summary_blocks(data: dict, spec: ReportSpec, shell: dict, *, group_limits=None, allow_all_zero=False) -> int:
+def validate_summary_blocks(data: dict, spec: ReportSpec, shell: dict, *, group_limits=None, allow_all_zero=False,
+                            paired_source=None, paired_coverage=None) -> int:
     return validate_summary_blocks_by_columns(
         data, [column.name for column in spec.columns], shell, group_limits=group_limits,
-        allow_all_zero=allow_all_zero,
+        allow_all_zero=allow_all_zero, paired_source=paired_source, paired_coverage=paired_coverage,
     )
 
 
@@ -1056,6 +1116,7 @@ _VISIT_OR_VARIANT_HEADING = re.compile(
 
 def validate_summary_blocks_by_columns(
     data: dict, col_names: list[str], shell: dict, *, group_limits=None, allow_all_zero=False,
+    paired_source=None, paired_coverage=None,
 ) -> int:
     """Validate n vs continuous summary statistics across flexible clinical stat blocks (R & SAS)."""
     stub_count = int((shell.get("table") or {}).get("row_label_columns") or 1)
@@ -1090,7 +1151,7 @@ def validate_summary_blocks_by_columns(
             j += 1
         if not followers:
             continue
-        is_baseline_block = bool(re.match(r"^baseline(?:\s*[\[(]|\s*$)", sub_heading))
+        is_baseline_block = is_baseline_heading(sub_heading)
         for col_name in value_names:
             raw_count = data[col_name][i]
             if isinstance(raw_count, float) and raw_count.is_integer():
@@ -1122,8 +1183,7 @@ def validate_summary_blocks_by_columns(
                         raise ValueError(f"{col_name} 第{i+1}行 n=1 与样本SD的可估计状态不符；n=1必须用mean (NE)或mean (.)")
                     if count > 1 and sd_missing:
                         raise ValueError(f"{col_name} 第{i+1}行 n={count} 与样本SD的可估计状态不符；n>1应计算SD")
-    from .statistical_checks import check_paired_counts
-    check_paired_counts(data, col_names, stub_count)
+    check_paired_counts(data, col_names, stub_count, source=paired_source, coverage=paired_coverage)
     if not allow_all_zero and baseline_counts and any(all_counts) and not any(baseline_counts):
         raise ValueError(
             "表内所有 Baseline 连续统计块的受试者数 n 均为 0，但其他分块存在非零数据；"
@@ -1174,7 +1234,7 @@ def render_report(
         data, spec, shell, required_labels=display.get("required_row_labels", ()), annotation=annotation,
     ) if shell else 0
     group_limits = {}
-    if display.get("check_subject_counts"):
+    if display.get("check_subject_counts") or display.get("percentage_denominator"):
         stub_count = int((shell or {}).get("table", {}).get("row_label_columns") or 1)
         for column, header in zip(spec.columns[stub_count:], headers[stub_count:]):
             match = re.search(r"\bN\s*=\s*(\d+)\b", header, re.I)
@@ -1187,8 +1247,10 @@ def render_report(
     checked_cells = validate_display_data(data, spec, shell) if shell and not no_data else 0
     checked_relationships = check_statistical_relationships(data, names, shell or {}, display,
                                                                group_limits=group_limits or None)
+    paired = {}
     checked_summaries = validate_summary_blocks(
         data, spec, shell, group_limits=group_limits, allow_all_zero=bool(display.get("allow_all_zero")),
+        paired_source=display.get("paired_count_source"), paired_coverage=paired,
     ) if shell else 0
     row_count = len(next(iter(data.values()))) if data else 0
     if row_count > 50_000:
@@ -1199,4 +1261,8 @@ def render_report(
     displayed_headers = ["\n".join(row[col] for row in resolved["headers"] if row[col]) for col in range(len(names))]
     stub_count = int((shell or {}).get("table", {}).get("row_label_columns") or 1)
     nonzero = has_nonzero_display_value(value for name in names[stub_count:] for value in data[name])
-    return {"rows": row_count, "columns": meta.column_names, "rendered_headers": displayed_headers, "subject_limit_columns": list(group_limits), "format_checked_cells": checked_cells, "required_rows_checked": checked_rows, "summary_blocks_checked": checked_summaries, "layout": resolved, "statistical_relationships_checked": checked_relationships, "statistical_checks": checked_statistics, "no_data_display": no_data, "has_nonzero_values": nonzero}
+    return {"rows": row_count, "columns": meta.column_names, "rendered_headers": displayed_headers,
+            "subject_limit_columns": list(group_limits), "format_checked_cells": checked_cells,
+            "required_rows_checked": checked_rows, "summary_blocks_checked": checked_summaries,
+            "paired_count_checks": paired, "layout": resolved, "statistical_relationships_checked": checked_relationships,
+            "statistical_checks": checked_statistics, "no_data_display": no_data, "has_nonzero_values": nonzero}

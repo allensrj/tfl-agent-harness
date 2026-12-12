@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import datetime
-from difflib import SequenceMatcher
 from io import BytesIO
 import os
 from pathlib import Path
@@ -23,8 +22,9 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import BaseDocTemplate, Frame, LongTable, PageTemplate, Paragraph, Spacer
 
-from .report_pdf import _fonts, _header_band_spans, header_rows, title_lines
-from .sas_reports import ReportSpec, _normalize_row_label
+from .report_pdf import _fonts, title_lines
+from .comparison_plan import section_plan
+from .sas_reports import ReportSpec
 
 _YELLOW_VALUE_BG = colors.Color(1.0, 0.929, 0.502)      # #FFED80 (substantive value / row diff)
 _YELLOW_ROUND_BG = colors.Color(1.0, 0.976, 0.722)      # #FFF9B8 (last-digit rounding diff)
@@ -66,55 +66,6 @@ class _CompareTable(LongTable):
         self.canv.restoreState()
 
 
-def _clean_text(value: Any) -> str:
-    if isinstance(value, float) and value.is_integer():
-        return str(int(value))
-    return " ".join(str(value if value is not None else "").translate(
-        str.maketrans("‘’–—−", "''---")).split())
-
-
-def _preserve_indent(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, float) and value.is_integer():
-        return str(int(value))
-    return str(value).expandtabs(4)
-
-
-def align_section_rows(
-    r_rows: list[tuple[Any, ...]],
-    sas_rows: list[tuple[Any, ...]],
-    stub_count: int,
-) -> list[tuple[str, tuple[Any, ...] | None, tuple[Any, ...] | None]]:
-    """Align R and SAS display rows by normalized stub labels without cascading drift."""
-    r_keys = [tuple(_normalize_row_label(c) for c in row[:stub_count]) for row in r_rows]
-    s_keys = [tuple(_normalize_row_label(c) for c in row[:stub_count]) for row in sas_rows]
-    if len(r_rows) == len(sas_rows) and r_keys == s_keys:
-        return [("pair", r, s) for r, s in zip(r_rows, sas_rows)]
-
-    aligned: list[tuple[str, tuple[Any, ...] | None, tuple[Any, ...] | None]] = []
-    matcher = SequenceMatcher(None, r_keys, s_keys, autojunk=False)
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if tag == "equal":
-            for r, s in zip(r_rows[i1:i2], sas_rows[j1:j2]):
-                aligned.append(("pair", r, s))
-        elif tag == "replace":
-            common = min(i2 - i1, j2 - j1)
-            for k in range(common):
-                aligned.append(("pair", r_rows[i1 + k], sas_rows[j1 + k]))
-            for k in range(i1 + common, i2):
-                aligned.append(("r_only", r_rows[k], None))
-            for k in range(j1 + common, j2):
-                aligned.append(("sas_only", None, sas_rows[k]))
-        elif tag == "delete":
-            for r in r_rows[i1:i2]:
-                aligned.append(("r_only", r, None))
-        elif tag == "insert":
-            for s in sas_rows[j1:j2]:
-                aligned.append(("sas_only", None, s))
-    return aligned
-
-
 def render_section_compare_pdf(
     *,
     section_id: str,
@@ -125,8 +76,9 @@ def render_section_compare_pdf(
     sas_rows: list[tuple[Any, ...]],
     shell: dict | None,
     study_id: str,
-    diff_classifier,
+    diff_classifier=None,
     output_pdf: Path,
+    plan=None,
 ) -> dict[str, Any]:
     """Render one section's visual R vs SAS comparison PDF with yellow-highlighted diffs."""
     primary, fallback, _ = _fonts(os.environ.get("TFL_REPORT_FONT"))
@@ -155,65 +107,17 @@ def render_section_compare_pdf(
         return body
 
     size = landscape(letter)
-    col_count = len(spec.columns)
+    col_count = max(len(spec.columns), len(r_headers), len(sas_headers))
     stub_count = max(1, int((shell or {}).get("table", {}).get("row_label_columns") or 1))
     stub_count = min(stub_count, col_count)
 
-    # Pad/normalize headers to col_count
-    r_hdrs = [str(r_headers[i]) if i < len(r_headers) else spec.columns[i].label for i in range(col_count)]
-    s_hdrs = [str(sas_headers[i]) if i < len(sas_headers) else spec.columns[i].label for i in range(col_count)]
-
-    counts: Counter[str] = Counter()
-    header_diff_cols: set[int] = set()
-    display_headers: list[str] = []
-    for c in range(col_count):
-        rt, st = _clean_text(r_hdrs[c]), _clean_text(s_hdrs[c])
-        if rt != st:
-            header_diff_cols.add(c)
-            counts["header"] += 1
-            display_headers.append(f"R: {r_hdrs[c]}\nSAS: {s_hdrs[c]}")
-        else:
-            display_headers.append(r_hdrs[c])
-
-    aligned = align_section_rows(r_rows, sas_rows, stub_count)
-
-    # Pre-classify every body cell: (kind, r_display, sas_display)
-    # kind in {"same", "last_digit", "value", "row_label", "r_only", "sas_only"}
-    cell_matrix: list[list[tuple[str, str, str]]] = []
-    for row_tag, r_row, s_row in aligned:
-        row_cells: list[tuple[str, str, str]] = []
-        if row_tag == "r_only":
-            counts["r_only_row"] += 1
-            for c in range(col_count):
-                rv = _preserve_indent(r_row[c]) if r_row and c < len(r_row) else ""
-                row_cells.append(("r_only", rv, ""))
-        elif row_tag == "sas_only":
-            counts["sas_only_row"] += 1
-            for c in range(col_count):
-                sv = _preserve_indent(s_row[c]) if s_row and c < len(s_row) else ""
-                row_cells.append(("sas_only", "", sv))
-        else:
-            for c in range(col_count):
-                r_raw = r_row[c] if r_row and c < len(r_row) else ""
-                s_raw = s_row[c] if s_row and c < len(s_row) else ""
-                r_clean, s_clean = _clean_text(r_raw), _clean_text(s_raw)
-                if c < stub_count:
-                    if _normalize_row_label(r_clean) != _normalize_row_label(s_clean):
-                        counts["row_label"] += 1
-                        row_cells.append(("row_label", _preserve_indent(r_raw), _preserve_indent(s_raw)))
-                    else:
-                        row_cells.append(("same", _preserve_indent(r_raw), _preserve_indent(s_raw)))
-                else:
-                    if r_clean == s_clean:
-                        row_cells.append(("same", r_clean, s_clean))
-                    else:
-                        kind = diff_classifier(r_clean, s_clean)
-                        counts[kind] += 1
-                        row_cells.append((kind, r_clean, s_clean))
-        cell_matrix.append(row_cells)
-
-    bands = header_rows(display_headers, spec, shell, stub_count)
-    band_spans = _header_band_spans(bands, stub_count)
+    if plan is None:
+        plan = section_plan(section_id, {"headers": r_headers, "rows": r_rows, "spec": spec},
+                            {"headers": sas_headers, "rows": sas_rows, "spec": spec},
+                            shell, stub_count, diff_classifier=diff_classifier)
+    counts = plan["counts"]
+    cell_matrix = plan["cells"]
+    bands, band_spans = plan["bands"], plan["spans"]
     header_count = len(bands)
 
     # Measure column widths with automatic scaling down to 6.8pt for dense 13-col tables
@@ -356,6 +260,9 @@ def render_section_compare_pdf(
             parts.append(f"Header: {counts['header']}")
         if counts["row_label"] or counts["r_only_row"] or counts["sas_only_row"]:
             parts.append(f"Row/Label: {counts['row_label'] + counts['r_only_row'] + counts['sas_only_row']}")
+        for key in ("sections", "missing_section", "title", "analysis_method", "parameter", "denominator", "shape"):
+            if counts[key]:
+                parts.append(f"{key}: {counts[key]}")
         detail_str = ", ".join(parts)
         banner_text = (
             f"R vs SAS Comparison ({section_id}): DIFFERENT ({detail_str})   |   "
@@ -365,6 +272,8 @@ def render_section_compare_pdf(
         banner_bg = _BANNER_DIFF_BG
         banner_border = _BANNER_DIFF_BORDER
 
+    if plan["notices"]:
+        banner_text += " | " + " | ".join(plan["notices"])
     banner_p = Paragraph(markup(banner_text, color=banner_color), banner_style)
     banner_h = banner_p.wrap(available - 12, 40)[1] + 5.0
 
@@ -373,7 +282,7 @@ def render_section_compare_pdf(
     note_height = sum(note_heights)
     repeat_notes = note_height <= min(130, size[1] * 0.25)
 
-    header_label = f"{study_id}  |  R vs SAS Visual Comparison" if study_id else "R vs SAS Visual Comparison"
+    header_label = f"{study_id}  |  R vs SAS Display XPT Comparison" if study_id else "R vs SAS Display XPT Comparison"
     header_p = plain_paragraph(" ".join(header_label.split()))
     header_width = max(1.0, available - text_width("Page 9999 of 9999", font_size) - 16)
     header_height = header_p.wrap(header_width, size[1])[1]
@@ -401,10 +310,12 @@ def render_section_compare_pdf(
     for r_idx, h_row in enumerate(bands):
         rendered_hdr = []
         for c_idx, cell_text in enumerate(h_row):
-            if r_idx == header_count - 1 and c_idx in header_diff_cols:
-                rendered_hdr.append(diff_paragraph("value", r_hdrs[c_idx], s_hdrs[c_idx], centered=c_idx >= stub_count))
-                commands.append(("BACKGROUND", (c_idx, r_idx), (c_idx, r_idx), _YELLOW_VALUE_BG))
-                commands.append(("BOX", (c_idx, r_idx), (c_idx, r_idx), 0.5, _YELLOW_BORDER))
+            if (r_idx, c_idx) in plan["header_diffs"]:
+                rv, sv = plan["header_diffs"][r_idx, c_idx]
+                rendered_hdr.append(diff_paragraph("value", rv, sv, centered=c_idx >= stub_count))
+                end = band_spans.get((r_idx, c_idx), c_idx + 1)
+                commands.append(("BACKGROUND", (c_idx, r_idx), (end - 1, r_idx), _YELLOW_VALUE_BG))
+                commands.append(("BOX", (c_idx, r_idx), (end - 1, r_idx), 0.5, _YELLOW_BORDER))
             else:
                 rendered_hdr.append(plain_paragraph(cell_text, centered=c_idx >= stub_count))
         table_rows.append(rendered_hdr)
@@ -491,7 +402,7 @@ def render_section_compare_pdf(
     return {
         "section": section_id,
         "pages": pages,
-        "rows": len(aligned),
+        "rows": len(cell_matrix),
         "counts": dict(counts),
         "status": "different" if total_diffs else "matched",
     }
@@ -502,7 +413,7 @@ def render_table_compare_pdf(
     sections: list[dict[str, Any]],
     shell: dict | None,
     study_id: str,
-    diff_classifier,
+    diff_classifier=None,
     output_pdf: Path,
 ) -> dict[str, Any]:
     """Render all sections of one shared table into a single visual comparison PDF."""
@@ -511,7 +422,7 @@ def render_table_compare_pdf(
         sec = sections[0]
         res = render_section_compare_pdf(
             section_id=sec["section"],
-            spec=sec["spec"],
+            spec=sec["spec"], plan=sec.get("plan"),
             r_headers=sec["r_headers"],
             sas_headers=sec["sas_headers"],
             r_rows=sec["r_rows"],
@@ -538,7 +449,7 @@ def render_table_compare_pdf(
             tmp_files.append(sec_pdf)
             res = render_section_compare_pdf(
                 section_id=sec["section"],
-                spec=sec["spec"],
+                spec=sec["spec"], plan=sec.get("plan"),
                 r_headers=sec["r_headers"],
                 sas_headers=sec["sas_headers"],
                 r_rows=sec["r_rows"],

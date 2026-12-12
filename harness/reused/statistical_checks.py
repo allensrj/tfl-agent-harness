@@ -185,15 +185,29 @@ def check_statistical_relationships(data, columns, shell, display, *, group_limi
         check_ci = bool(re.search(r"\bCI\b|confidence interval", labels, re.I))
         for column, value in zip(columns[stubs:], values):
             limit = (group_limits or {}).get(column)
-            if display.get("check_subject_counts") and limit is not None and (count := subject_percent_cell(value, row[:stubs])):
+            header_bound = display.get("percentage_denominator") == "header_n"
+            count = subject_percent_cell(value, row[:stubs])
+            if header_bound and count:
+                if limit is None:
+                    raise ValueError(f"{column} 第 {line} 行缺少获批百分比分母 N。")
+                check_percentage(int(count[1]), limit, count[2], f"{column} 第 {line} 行")
+            if display.get("check_subject_counts") and count and (limit is not None or count[3] is not None):
                 n = int(count[1])
-                if not 0 <= n <= limit:
+                if n < 0 or (limit is not None and n > limit):
                     raise ValueError(f"{column} 第 {line} 行受试者人数 n={n} 必须在 0–N={limit} 内。")
                 if not 0 <= Decimal(count[2]) <= 100:
                     raise ValueError(f"{column} 第 {line} 行百分比超出 0–100：{value}")
-                if count[3] is not None and int(count[3]) < 0:
-                    raise ValueError(f"{column} 第 {line} 行事件数不能为负数：{value}")
+                if count[3] is not None and int(count[3]) < n:
+                    raise ValueError(f"{column} 第 {line} 行事件数不能小于命中受试者人数：{value}")
                 checked += 1
+            elif display.get("check_subject_counts") and limit is not None and re.fullmatch(r"[+-]?\d+(?:\.0+)?", value):
+                label = next((str(x).strip() for x in reversed(row[:stubs]) if str(x or "").strip()), "")
+                if re.fullmatch(r"n|(?:total )?(?:number of )?(?:subjects|patients)(?:\s+.*)?|受试者人数", label, re.I):
+                    if Decimal(value) < 0:
+                        raise ValueError(f"{column} 第 {line} 行受试者人数不能为负数。")
+                    if Decimal(value) > limit:
+                        raise ValueError(f"{column} 第 {line} 行受试者人数 n={value} 超过该列组人数 N={limit}。")
+                    checked += 1
             if check_ci and (match := _match_ci(value)):
                 checked += 1
                 if Decimal(match[1]) > Decimal(match[2]):
@@ -241,9 +255,16 @@ def check_statistical_relationships(data, columns, shell, display, *, group_limi
     return checked
 
 
-def check_paired_counts(data, columns, stubs):
+def is_baseline_heading(label):
+    return bool(re.fullmatch(r"baseline(?:\s*(?:\[[^][]+\]|\([^()]+\)))?", label.strip(), re.I))
+
+
+def check_paired_counts(data, columns, stubs, *, source=None, coverage=None):
     """Compare only explicit, unambiguous n blocks within a parameter and arm."""
     values = columns[stubs:]
+    if coverage is None:
+        coverage = {}
+    coverage.update(checked=0, unverified=0, examples=[])
     base, predose, observed = {}, {}, {}
     visit = kind = parameter = ""
     day = ""
@@ -259,7 +280,7 @@ def check_paired_counts(data, columns, stubs):
                 continue
             if re.match(r"change from (baseline|pre[- ]?dose)\b", label):
                 kind = "baseline_change" if "baseline" in label else "predose_change"
-            elif re.fullmatch(r"baseline(?:\s*\[\d+\])?", label):
+            elif is_baseline_heading(label):
                 kind, visit, day = "baseline", label, ""
                 base, predose, observed = {}, {}, {}
             elif re.match(r"(day|week|visit|month|cycle|hour)\s*\d", label):
@@ -283,8 +304,19 @@ def check_paired_counts(data, columns, stubs):
                     predose[day, c] = n
             elif kind.endswith("_change"):
                 ref = base.get(c) if kind == "baseline_change" else predose.get((day, c))
-                for name, limit in (("Baseline" if kind == "baseline_change" else "Predose", ref),
-                                    ("Observed", observed.get(c))):
+                ref_name = "Baseline" if kind == "baseline_change" else "Predose"
+                if source == "external" or ref is None:
+                    reason = "外部配对来源" if source == "external" else f"无法定位 {ref_name} n"
+                    message = f"{c} 第{i+1}行 Change n 的基线配对未核验，{reason}。"
+                    if source == "displayed":
+                        raise ValueError(message)
+                    coverage["unverified"] += 1
+                    if len(coverage["examples"]) < 10:
+                        coverage["examples"].append(message)
+                    ref = None
+                else:
+                    coverage["checked"] += 1
+                for name, limit in ((ref_name, ref), ("Observed", observed.get(c))):
                     if limit is not None and n > limit:
                         raise ValueError(f"{parameter} / {visit} / {c} 第{i+1}行 Change n={n} 超过 {name} n={limit}，请核对基线、访视及配对人群。")
 

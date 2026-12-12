@@ -498,6 +498,7 @@ def check_outputs(directory: Path, task: dict, spec: dict, *, acceptance=None) -
         return {"status": "fail", "issues": issues}
     relationships = 0
     summary_blocks = 0
+    paired = {}
     column_headers = []
     statistics = {"status": "not_configured" if acceptance is None else "failed", "section_ids": []}
     if acceptance is not None:
@@ -538,10 +539,11 @@ def check_outputs(directory: Path, task: dict, spec: dict, *, acceptance=None) -
                 pdf_limits, display_cols, shell, annotation=spec,
                 schemas=task.get("schemas"), allow_all_zero=bool(spec["display"].get("allow_all_zero")),
             )
-        group_limits = pdf_limits if (spec["display"].get("check_subject_counts") and pdf_limits) else None
+        group_limits = pdf_limits if (spec["display"].get("check_subject_counts") or spec["display"].get("percentage_denominator")) else None
         relationships = check_statistical_relationships(data, display_cols, shell, spec["display"], group_limits=group_limits)
         summary_blocks = validate_summary_blocks_by_columns(
             data, display_cols, shell, group_limits=group_limits,
+            paired_source=spec["display"].get("paired_count_source"), paired_coverage=paired,
             allow_all_zero=bool(spec["display"].get("allow_all_zero")),
         )
         if acceptance:
@@ -554,6 +556,6 @@ def check_outputs(directory: Path, task: dict, spec: dict, *, acceptance=None) -
                        "severity": "error", "message": f"产物解析/验收异常：{type(e).__name__}: {e}",
                        **({"cells": e.cells} if hasattr(e, "cells") else {})})
     return {"status": "fail" if any(i["severity"] == "error" for i in issues) else "pass", "issues": issues,
-            "column_headers": column_headers, "statistical_relationships_checked": relationships, "summary_blocks_checked": summary_blocks,
+            "column_headers": column_headers, "statistical_relationships_checked": relationships, "summary_blocks_checked": summary_blocks, "paired_count_checks": paired,
             "statistical_acceptance": statistics,
             "note": "自动版式/产物检查与一致性校验，不等于独立统计 QC。"}

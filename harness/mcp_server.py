@@ -266,14 +266,14 @@ def _tool_definitions(*, include_project_root: bool) -> list[dict[str, Any]]:
         },
         {
             "name": "tfl_compare",
-            "description": "只读对账 R/SAS 已验收展示 XPT、表头分母、分节及行序。末位差异需复核。",
+            "description": "只读核对当前有效的 R/SAS 分节顺序、方法、参数、标题、表头与展示 XPT。末位差异需复核。",
             "inputSchema": {"type": "object", "properties": with_root({
                 "tfl_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1},
             })},
         },
         {
             "name": "tfl_compare_pdf",
-            "description": "依次对比 R 与 SAS 共有的已验收表格，将可视化对比 PDF（一致保持原样，差异标黄并以两行展示 R / SAS 数值）及带首页 TOC 和书签的汇总对比 PDF 输出至 output/pdf_compare/。须在用户确认需要对比后调用。",
+            "description": "依据展示 XPT、报告配置和 Shell 重排 R/SAS 差异，跳过待复验表。以本次选择替换 output/pdf_compare/ 中的对比稿、目录和清单。不检查原 PDF 分页、裁切或版式。须在用户确认需要对比后调用。",
             "inputSchema": {"type": "object", "properties": with_root({
                 "tfl_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1},
             })},

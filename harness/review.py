@@ -305,7 +305,7 @@ def handler_for(project, selection, path, origin):
                 if error.code in {"COMMENT_REQUIRED", "COMMENT_INVALID", "REVIEW_FORM_INVALID",
                                   "SPEC_INVALID", "SHELL_ANNOTATION_INVALID", "INVALID_DECISION",
                                   "ANNOTATION_CODING_CONFLICT", "SHELL_ROW_COVERAGE",
-                                  "TREATMENT_SELECTION_INVALID"}:
+                                  "TREATMENT_SELECTION_INVALID", "QC_RULE_CONFLICT", "QC_RULE_INVALID"}:
                     self.page(422, error.message, form_task_id=task_id, form_values=form,
                               form_errors=error.details.get("errors", ()))
                 elif error.code in {"PROJECT_BUSY", "ANNOTATION_ARCHIVE_WRITE_FAILED"}:

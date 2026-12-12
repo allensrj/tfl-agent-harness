@@ -61,7 +61,7 @@ No Data 仅在材料规定的触发条件成立时显示。条件型提示记入
 
 **可独立核验的统计口径**
 
-- 新标注按 `body_rows[].row_id` 覆盖冻结行，保留各列 `cell_patterns` 中的空白、纯人数和百分比区别。若获批依据能够确定分母、去重人数和事件计数，可在送审前填写 `analysis.qc_rules`。不要把程序算出的结果反填为期望值，也不要给已批准标注静默添加规则。
+- 新标注按 `body_rows[].row_id` 覆盖冻结行，保留各列 `cell_patterns` 中的空白、纯人数和百分比区别。若获批依据能够确定分母、去重人数和事件计数，可在送审前填写 `analysis.qc_rules`。核验人群默认按表级人群条件筛选或通过 `within` 继承。若有不同口径，送审前声明 `population_scope` 或 `treatment_scope`，见 README。不要把程序算出的结果反填为期望值，也不要给已批准标注静默添加规则。
 - `cohorts` 按名称声明 `dataset`、`filters`（字段到允许值数组）、`nonmissing`、`within`（用受试者键限定到另一人群）。跨期治疗并集用 `treatment_variables` 和 `treatment_values`。`cells` 每项含 `section`（默认 primary）、`column`（去掉行标签后从 1 计）、`format` 和正文的 `row_id`。展开同名行可用紧邻的 `preceding_labels` 数组定位。`header_n` 需要 `denominator_ref`，`count_only` 需要 `numerator`，`n_pct` 与 `n_pct_events` 需要两者，`blank` 要求留空。引用均为人群名。事件按命中记录计，人数按受试者去重。
 
 ### 3. 编写与自审程序
@@ -102,7 +102,7 @@ No Data 仅在材料规定的触发条件成立时显示。条件型提示记入
 
 调用 `tfl_merge_pdf(language=...,tfl_ids=...)` 按 Tracker 顺序合并指定表最近通过的报告（首页自动附带可点击目录 TOC，并嵌入完整 PDF 书签 Bookmark），或省略 `tfl_ids` 合并全部。历史 SAS 表若仍发布多份文件，先复验，整合为一对 PDF/XPT 后再合并。检查合并清单中各表的最新尝试与采用版本，明确标注此前通过的版本。交付时给出程序、PDF、XPT 路径和验收结果。
 
-**双语言结果对比（R 与 SAS 均完成后必须先询问用户）**：当同一研究下 R 与 SAS 所有目标表格 PDF 均已生成后，主动汇报两语言完成情况并**询问用户是否依次对比 R 与 SAS 共有的表格 PDF**；获得用户确认后调用 `tfl_compare_pdf()`，将单表对比 PDF（`<tfl_id>_compare.pdf`）、带首页 TOC 和书签的汇总对比稿（`tfl_compare_bundle.pdf`）及 `comparison_summary.json` 落盘至 `output/pdf_compare/`（一致单元格保持原样，差异单元格标黄并以两行分别展示 R 与 SAS 结果）。
+**双语言结果对比（R 与 SAS 均完成后必须先询问用户）**：当同一研究下 R 与 SAS 所有目标表格 PDF 均已生成后，主动汇报两语言完成情况并**询问用户是否对比 R 与 SAS 共有表格的展示数据并生成对比 PDF**；获得用户确认后调用 `tfl_compare_pdf()`，将单表对比 PDF（`<tfl_id>_compare.pdf`）、带首页 TOC 和书签的汇总对比稿（`tfl_compare_bundle.pdf`）及 `comparison_summary.json` 落盘至 `output/pdf_compare/`（一致单元格保持原样，差异单元格标黄并以两行分别展示 R 与 SAS 结果）。
 
 ## 恢复与范围
 
@@ -118,4 +118,5 @@ Pi `/resume` 恢复对话。也可在同一项目启动新会话，读取 TFL �
 
 - 用 `preflight_only=true` 预检单表提交。只改渲染配置时保持程序不变，后端可复用经校验的 XPT。收到 `QC_RULE_CONFLICT` 时核对标注，保留执行额度。
 - 双语言任务用 `tfl_status(target_languages=["r","sas"])` 查看逐语言缺表。对 `requires_revalidation` 列出的旧版通过记录逐语言调用 `tfl_revalidate` 后再合并。
+- 对比稿基于展示 XPT、报告配置与 Shell 重排，不检查原 PDF 的分页、裁切或版式。核对 `revalidation_required` 和 `skipped`。按子集重跑会替换当前批次。
 - 调用 `tfl_compare` 检查分母、行序、展示值及末位差异。要求双语言一致时用 `tfl_merge_pdf(require_match=true,language=...)`。报告 `coverage`、`excluded` 和 `review_pending`。分别说明 `approved_rule_checks` 覆盖的格数和 `statistical_acceptance` 独立清单状态，勿据对账一致推断统计正确。

@@ -692,14 +692,14 @@ export default function (pi: ExtensionAPI) {
 
   pi.registerTool({
     name: "tfl_compare", label: "双语言对账",
-    description: "按分节、行序、列位置和表头人数比较 R/SAS 展示 XPT。",
+    description: "只读核对当前有效的 R/SAS 分节顺序、方法、参数、标题、表头与展示 XPT。",
     parameters: Type.Object({ tfl_ids: Type.Optional(Type.Array(Type.String())) }),
     execute: (_id, params, signal, _update, ctx) => invoke("compare", params, ctx, signal),
   });
 
   pi.registerTool({
     name: "tfl_compare_pdf", label: "双语言可视化对比 PDF",
-    description: "依次对比 R/SAS 共有表格，将可视化对比 PDF（一致保持原样，差异标黄两行展示 R/SAS）及带首页 TOC/书签的汇总稿落盘至 output/pdf_compare/。",
+    description: "依据展示 XPT、报告配置和 Shell 重排 R/SAS 差异，跳过待复验表。以本次选择替换 output/pdf_compare/ 中的对比稿、目录和清单。不检查原 PDF 分页、裁切或版式。",
     parameters: Type.Object({ tfl_ids: Type.Optional(Type.Array(Type.String())) }),
     execute: (_id, params, signal, _update, ctx) => invoke("compare-pdf", params, ctx, signal),
   });

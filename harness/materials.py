@@ -19,7 +19,7 @@ PROFILE_COLUMNS = {
     "ARM", "ACTARM", "ARMCD", "ACTARMCD",
     "TRT01A", "TRT01P", "TRT01AN", "TRT01PN", "TRT02A", "TRT02P",
     "TRTA", "TRTP", "TRTAN", "TRTPN",
-    "EOSSTT", "EOTSTT", "DCSREAS", "DCTREAS", "SCRFREA", "DCT19REL", "DCS19REL", "UNBREAS",
+    "EOSSTT", "EOTSTT", "SCRFREA", "DCT19REL", "DCS19REL",
     "PARAMCD", "PARAM", "AVISIT", "AVISITN", "DTYPE", "BASETYPE", "SEVERITY",
     "DVCAT", "DVSCAT", "ACAT1", "LBCAT", "EGCAT", "RELGR1",
     "ANL01FL", "ANL02FL", "ANL03FL", "ANL30FL", "ANL60FL", "ANL61FL", "ANL62FL",
@@ -39,10 +39,10 @@ _PRIVACY_EXCLUDED_EXACT = {
     "CMTRT", "CMDECOD", "MHTERM", "MHDECOD", "DSTERM", "DSDECOD",
 }
 _PRIVACY_EXCLUDED_RE = re.compile(
-    r"(?:SUBJ|SITE|INV|PAT|ID$|(?:DT|DTC|TM|DTM|DY)$|TERM$|DECOD$|COMM|SPEC$|TEXT$|DESC$|NOTE$|NAM$)"
+    r"(?:SUBJ|SITE|INV|PAT|ID$|(?:DT|DTC|TM|DTM|DY)$|TERM$|DECOD$|COMM|SPEC$|TEXT$|TXT$|DESC$|NOTE$|NAM$)"
 )
 _SAFE_CATEGORICAL_RE = re.compile(
-    r"^(?:.*FL|.*GR\d+N?|.*CAT\d*N?|.*19REL|.*CLSIG|.*REAS|TRT\w*|ARM\w*|ACTARM\w*|CQ\d+NAM|SMQ\d+NAM|"
+    r"^(?:.*FL|.*GR\d+N?|.*CAT\d*N?|.*19REL|.*CLSIG|TRT(?:\d{1,2})?[AP]N?|(?:ACT)?ARM(?:CD)?|CQ\d+NAM|SMQ\d+NAM|"
     r"SHIFT\d*|.*NRIND|.*TOXGR|DTYPE|BASETYPE|SEVERITY|EOSSTT|EOTSTT|"
     r"AE(?:SEV|SER|SI|REL|OUT|ACN|DTH|HOSP|LIFE|DISAB|TOXGR)|ASEV|AREL|ANL\d+FL|AOCC\w*FL)$"
 )
@@ -54,7 +54,7 @@ CATALOG_FIELDS = {"parameters": ("PARAMCD", "PARAM"), "visits": ("AVISITN", "AVI
                   "parameter_visit_timepoint": ("PARAMCD", "AVISITN", "AVISIT", "ATPTN", "ATPT"),
                   "parameter_criteria_flags": ("PARAMCD", "CRIT1FL")}
 _PARAM_CAT_VALUE_COLS = ("AVALC", "BASEC")
-_PROFILE_VERSION = 2
+_PROFILE_VERSION = 3
 _NARRATIVE_PARAMETER_RE = re.compile(r"(?:NOTE|COMM|SPEC|TEXT|DESC|REAS|FREE|NARR|OTHER|VERBATIM|TERM)", re.I)
 _IDENTIFYING_VALUE_RE = re.compile(
     r"\d{2,}(?:[-/.:]\d+)+|\b[A-Z0-9]+(?:[-_][A-Z0-9]+){2,}\b|\b[A-Z_-]*\d+[A-Z0-9_-]*\b", re.I,
@@ -65,7 +65,15 @@ _CLINICAL_CATEGORY_RE = re.compile(
 )
 
 
-def _should_profile_column(name: str, codelist_vars: set[str] | None = None) -> bool:
+def _codelists(define):
+    return {
+        dataset["name"].upper(): {v["name"].upper(): set(v["codelist_values"])
+                                  for v in dataset.get("variables", []) if v.get("codelist_values")}
+        for dataset in define.get("datasets", []) if dataset.get("name")
+    }
+
+
+def _should_profile_column(name: str, codelist_vars=None) -> bool:
     upper = name.upper()
     if upper in _PRIVACY_EXCLUDED_EXACT or upper in _PARAM_CAT_VALUE_COLS:
         return False
@@ -73,7 +81,19 @@ def _should_profile_column(name: str, codelist_vars: set[str] | None = None) -> 
         return True
     if _PRIVACY_EXCLUDED_RE.search(upper):
         return False
+    if upper.endswith("REAS"):
+        return isinstance(codelist_vars, dict) and bool(codelist_vars.get(upper))
     return upper in PROFILE_COLUMNS or bool(_SAFE_CATEGORICAL_RE.fullmatch(upper) or upper in (codelist_vars or ()))
+
+
+def _profile(name, values, coded):
+    levels = {"<MISSING>" if _is_missing_value(v) else str(v) for v in values}
+    omitted = len(levels) > 30
+    if name.upper().endswith("REAS"):
+        # A Define list is not proof that every observed value is a controlled code.
+        omitted |= not (levels - {"<MISSING>"}) <= coded[name.upper()]
+    return {"distinct_count": len(levels), "levels": [] if omitted else sorted(levels),
+            "values_omitted": omitted}
 
 
 def _is_missing_value(value) -> bool:
@@ -111,7 +131,7 @@ def _parameter_categories(parameters, values, *, coded):
                 yield parameter, value
 
 
-def analysis_catalog(data, *, codelist_vars: set[str] | None = None):
+def analysis_catalog(data, *, codelist_vars: set[str] | dict[str, set[str]] | None = None):
     upper = {name.upper(): values for name, values in data.items()}
     catalog = {}
     for section, fields in CATALOG_FIELDS.items():
@@ -145,7 +165,7 @@ def dataset_reader(path):
     return pyreadstat.read_sas7bdat if path.suffix.lower() == ".sas7bdat" else pyreadstat.read_xport
 
 
-def dataset_schema(path: Path, source_sha256: str, *, codelist_vars: set[str] | None = None) -> dict:
+def dataset_schema(path: Path, source_sha256: str, *, codelist_vars: set[str] | dict[str, set[str]] | None = None) -> dict:
     reader = dataset_reader(path)
     _, meta = reader(str(path), metadataonly=True, output_format="dict")
     columns = meta.column_names
@@ -160,13 +180,7 @@ def dataset_schema(path: Path, source_sha256: str, *, codelist_vars: set[str] | 
         for column, values in data.items():
             if column.upper() not in profile_targets:
                 continue
-            # Categorical aggregates only; never transmit subject rows/identifiers.
-            counts = {}
-            for value in values:
-                key = "<MISSING>" if _is_missing_value(value) else str(value)
-                counts[key] = counts.get(key, 0) + 1
-            profiles[column] = {"distinct_count": len(counts), "levels": sorted(counts) if len(counts) <= 30 else [],
-                                "values_omitted": len(counts) > 30}
+            profiles[column] = _profile(column, values, codelist_vars)
     return {"dataset": path.stem.upper(), "file": path.name, "row_count": meta.number_rows,
             "sas_member": meta.table_name or path.stem.upper(), "source_sha256": source_sha256,
             "analysis_catalog": catalog, "profile_version": _PROFILE_VERSION,
@@ -181,17 +195,14 @@ def load_legacy_flag_profiles(project, task):
     """Enrich the in-memory task from verified frozen files without revising approvals."""
     catalog_columns = set().union(*CATALOG_FIELDS.values()) | set(_PARAM_CAT_VALUE_COLS)
     payload = task["payload"]
-    codelists = {
-        dataset["name"].upper(): {v["name"].upper() for v in dataset.get("variables", []) if v.get("codelist_values")}
-        for dataset in (payload.get("define") or {}).get("datasets", [])
-    }
+    codelists = _codelists(payload.get("define") or {})
     for name, schema in payload["schemas"].items():
         if schema.get("profile_version") == _PROFILE_VERSION:
             continue
         coded = codelists.get(name)
         var_names_upper = {str(v["name"]).upper(): v["name"] for v in schema["variables"]}
         for field in schema["variables"]:
-            if not _should_profile_column(field["name"], coded):
+            if field["name"].upper().endswith("REAS") or not _should_profile_column(field["name"], coded):
                 field.pop("profile", None)
         missing_fields = [
             v for v in schema["variables"]
@@ -231,9 +242,7 @@ def load_legacy_flag_profiles(project, task):
                     usecol_set.add(orig_name)
         data, _ = dataset_reader(path)(str(path), usecols=sorted(usecol_set), output_format="dict", disable_datetime_conversion=True)
         for field in missing_fields:
-            levels = {"<MISSING>" if _is_missing_value(v) else str(v) for v in data.get(field["name"], ())}
-            field["profile"] = {"distinct_count": len(levels), "levels": sorted(levels) if len(levels) <= 30 else [],
-                                "values_omitted": len(levels) > 30}
+            field["profile"] = _profile(field["name"], data.get(field["name"], ()), coded)
         if needs_pvt or needs_pcat:
             enriched = analysis_catalog(data, codelist_vars=coded)
             for key in ("parameter_visit_timepoint", "parameter_avalc", "parameter_basec"):
@@ -397,13 +406,7 @@ def preprocess(project: Project, *, on_invalidate=None, require_revision=False, 
         define_file = next((stage / "define").iterdir())
         define = parse_define(define_file)
         define["define_file"] = str(destination / "define" / define_file.name)
-        codelist_vars_by_ds = {
-            d["name"].upper(): {
-                v["name"].upper() for v in d.get("variables", [])
-                if v.get("codelist_values")
-            }
-            for d in define.get("datasets", []) if d.get("name")
-        }
+        codelist_vars_by_ds = _codelists(define)
         data_hashes = {item["name"]: item["sha256"] for item in inputs if item["kind"] == "data"}
         schemas = {}
         for path in sorted((stage / "data").iterdir()):

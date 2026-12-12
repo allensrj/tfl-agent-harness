@@ -96,7 +96,9 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 
 ---
 
-## 统一 MCP 工具集（13 个工具）
+## 统一 MCP 工具集
+
+下表列出默认 MCP 服务的工具。起草模式 `--draft-only` 仅开放只读查询。Pi 原生扩展另有 `tfl_draft_mode` 和 `tfl_draft_batch`，当前未注册 `tfl_ars`。
 
 | 工具 | 核心职责 |
 |---|---|
@@ -111,8 +113,8 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 | `tfl_submit_sas` | OpenSAS 执行 + 分节合并渲染 + PDF/XPT 验收 |
 | `tfl_submit_batch` | 同语言批量串行提交（1–100 张表） |
 | `tfl_revalidate` | 用最近通过的程序重新在沙箱复验（支持独立数值验收清单） |
-| `tfl_compare` | 按分节、行序、展示列只读核对两种语言的 XPT 和表头 N |
-| `tfl_compare_pdf` | 依次对比 R/SAS 共有表格，输出标黄双行差异对比 PDF 与 TOC 汇总稿至 `output/pdf_compare/` |
+| `tfl_compare` | 只读核对分节顺序、方法、参数、标题、实际展示表头与 XPT 数据行 |
+| `tfl_compare_pdf` | 用展示 XPT、报告配置及 Shell 重排差异页，输出单表 PDF、目录汇总稿及清单到 `output/pdf_compare/` |
 | `tfl_merge_pdf` | 按 Tracker 顺序合并审阅稿（自动生成首页可点击 TOC 与完整 PDF 书签），报告覆盖范围、排除项与待复核项 |
 
 ## 统计验收与迁移
@@ -121,6 +123,19 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 - 单表提交支持 `preflight_only=true`，只做静态检查。单纯报告配置静态错误不扣执行额度。使用统一渲染器时，若程序、输入、审批、执行环境和框架实现均未变化，可复用经哈希核验的执行结果，只重做渲染和验收。主动复验总会重新执行程序。
 - `tfl_compare(tfl_ids=[...])` 对最近通过的版本进行只读对账。查看 `attempts`、`counts` 和 `examples`。末位差异也算差异。默认合并可生成单语言审阅稿，`require_match=true` 要求所选表双语言均已通过当前验收、文件有效且对账一致。选取部分任务会增加缺表封面。核对合并清单的 `coverage`、`excluded`、`comparison` 和 `review_pending`。双语言一致不证明统计规则正确。
 - MCP 服务以 `--host opencode` 启动时读取 `OPENCODE_SESSION_ID`。宿主也可显式提供 `TFL_HOST_SESSION_ID`、`TFL_PARENT_SESSION_ID`、`TFL_AGENT_ID` 和 `TFL_MODEL`。缺失的会话标识留空。可用 `--draft-only` 限制起草进程的 MCP 工具权限。批次有独立的 `batch_id`，取消通知在当前表处理完成后阻止后续提交。
+
+### 对账与发布
+
+- 验收器已升级至 `2.1`。先查看 `tfl_status` 中的 `requires_revalidation`，对旧版通过的记录按表和语言复验。旧规则与当前人群冲突时须修订标注并重新审批。
+- `tfl_compare` 和 `tfl_compare_pdf` 共用同一份差异判定。清单列出两侧分节顺序、采用的尝试、最近状态和差异样例中的原始行号。仅末位差异也返回 `different`，另设 `last_digit_only=true`。版本或独立清单失效、复验失败的表标记为 `revalidation_required`，不生成该表的可视化稿。
+- 可视化稿按两侧展示 XPT、报告配置和 Shell 重新排版，不检查原 PDF 的分页、裁切、像素或文字位置。直接 R 报告的表头人数来自原 PDF 提取结果，其他标题和表头使用获批配置与 Shell。发布以最近一次选择为准，重跑子集或没有共有表时会撤下旧批次。提交新通过版本或替换标注也会让关联批次失效。
+- 获批标题明确指定 OC 或 LOCF 时，主报告必须提供匹配的 `report_spec.analysis_method`。可在标注的 `display.analysis_method` 和 `display.parameter` 固定标识。Tracker 或独立清单明确要求双方法时，按分节声明对应方法。方法和参数标识一致仍需验证实际算法。
+
+### 标注中的可选统计约束
+
+- `display.required_row_labels` 按平铺顺序或缩进层级检查。层级列表中出现的子行在各父块内分别核对顺序。另用 `display.required_row_blocks` 指定每个父行必须出现的有序直接子行，例如 `{"脉搏":["Baseline","Day 3"],"体温":["Baseline"]}`。只适用于部分参数的访视仅在对应父块中声明。
+- `display.check_subject_counts=true` 核对有明确表头人数的受试者计数，包括独立 n 行，且人数加事件数格式须满足事件数不小于人数。只有全表人数百分比均以表头 N 为分母时，才设 `display.percentage_denominator="header_n"`。混用可评价人群等分母时，用下方单格规则指定。
+- `paired_count_checks` 记录 Change 的基线配对核验数及未核验原因。若必须从展示行找到基线，设 `display.paired_count_source="displayed"`。获批配对来源在表外时可设为 `"external"`，基线项会标记为未核验，仍检查已显示的观察人数上限。
 
 ### 让核心独立复算获批计数
 
@@ -149,8 +164,9 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 }
 ```
 
+- 每个队列的 `population_scope` 默认 `table`，须在同一数据集按表级人群变量和相同取值筛选，或用 `within` 继承。额外限制表级标志取值时用 `subset`，有意独立定义人群时用 `independent`。同一数据集的治疗分组应含获批治疗变量，另有分组依据时须显式声明 `treatment_scope="independent"`。审阅页修改人群、治疗变量或受试者键时，请退回更新核验规则，再送审。
 - `filters` 同一字段内取并集，不同字段之间取交集。`nonmissing` 列出必须非缺失的字段。多个治疗变量中任一个命中允许的治疗值即入组。`within` 用 `analysis.subject_key` 限定人群，可跨已声明数据集。各人群分别计算去重人数与命中记录数。事件数等于命中记录数，要求每条命中记录代表一个事件。
-- `section` 默认 `primary`。`column` 从 1 开始，只计展示数据列，排除行标签和辅助列。正文引用冻结的 `row_id`。同名行展开后可附 `preceding_labels` 指定紧邻的前置行标签序列，匹配不唯一会阻止发布。
+- `section` 默认 `primary`。`column` 从 1 开始，只计展示数据列，排除行标签和辅助列。正文引用冻结的 `row_id`。同名行展开后可附 `preceding_labels` 指定紧邻的前置行标签序列，固定行优先按冻结出现顺序定位，并验证前置标签。路径不唯一或多条规则指向同一展示格会阻止发布。
 - `header_n` 只引用分母。`blank` 检查指定单元格为空。`count_only` 只引用分子并校验去重人数。`n_pct` 与 `n_pct_events` 同时引用分子与分母，后者还校验事件数。百分比按显示精度核对。禁止把主程序输出作为预期值。
 - 核心在程序运行前从已校验的冻结副本独立复算，在发布前核对展示 XPT 和分母。只报告聚合结果。查看 `approved_rule_checks` 的状态和覆盖格数。未配置时为 `not_configured`。框架只覆盖明确声明的核验项，未对自然语言规则作自动推断。研究方提供的独立数值清单的核对格数和表头数见 `acceptance_coverage`，通过状态单独记录在 `statistical_acceptance` 中。
 

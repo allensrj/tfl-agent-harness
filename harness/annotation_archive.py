@@ -86,8 +86,8 @@ def _write_existing_approval(project, store, task, target):
 
 def _revision_paths(project, task, revision):
     spec_path = project.state / "shell_annotations" / f"{task['id']}.{revision['spec_hash']}.json"
-    obsolete = [path for lang in ("r", "sas") for path in output_paths(project, task["id"], lang)
-                if path.exists() or path.is_symlink()]
+    obsolete = sorted({path for lang in ("r", "sas") for path in output_paths(project, task["id"], lang)
+                       if path.exists() or path.is_symlink()})
     return spec_path, obsolete
 
 
@@ -111,6 +111,8 @@ def approve_with_archive(project, store, task, spec_hash, actor, *, comment="", 
     confirmed = {**task, "approved_at": now(), "state": "SPEC_APPROVED", "approval_feedback": comment}
     if revision:
         confirmed.update(spec=revision["spec"], spec_hash=revision["spec_hash"])
+    from .rule_checks import rules_for
+    rules_for(confirmed["spec"], confirmed["payload"])
     validate_treatment_selection(confirmed["spec"], confirmed["payload"],
                                  prior_spec=store.last_approved_spec(task, project.state))
     issues = flag_coding_errors(confirmed["spec"], confirmed["payload"]["schemas"])
