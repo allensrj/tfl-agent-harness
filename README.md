@@ -126,13 +126,15 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 
 ### 对账与发布
 
-- 验收器已升级至 `2.1`。先查看 `tfl_status` 中的 `requires_revalidation`，对旧版通过的记录按表和语言复验。旧规则与当前人群冲突时须修订标注并重新审批。
+- 验收器已升级至 `2.2`。先查看 `tfl_status` 中的 `requires_revalidation`，对旧版通过的记录按表和语言调用 `tfl_revalidate` 复验。旧规则与当前人群冲突时须修订标注并重新审批。
 - `tfl_compare` 和 `tfl_compare_pdf` 共用同一份差异判定。清单列出两侧分节顺序、采用的尝试、最近状态和差异样例中的原始行号。仅末位差异也返回 `different`，另设 `last_digit_only=true`。版本或独立清单失效、复验失败的表标记为 `revalidation_required`，不生成该表的可视化稿。
 - 可视化稿按两侧展示 XPT、报告配置和 Shell 重新排版，不检查原 PDF 的分页、裁切、像素或文字位置。直接 R 报告的表头人数来自原 PDF 提取结果，其他标题和表头使用获批配置与 Shell。发布以最近一次选择为准，重跑子集或没有共有表时会撤下旧批次。提交新通过版本或替换标注也会让关联批次失效。
 - 获批标题明确指定 OC 或 LOCF 时，主报告必须提供匹配的 `report_spec.analysis_method`。可在标注的 `display.analysis_method` 和 `display.parameter` 固定标识。Tracker 或独立清单明确要求双方法时，按分节声明对应方法。方法和参数标识一致仍需验证实际算法。
 
 ### 标注中的可选统计约束
 
+- 多列行标签表按 `body_rows[].raw_row_labels` 保留各列原文、缩进和空白。`row_label` 是本行非空标签的组合，用于标注。PDF 和 XPT 应按 Shell 分列展示，分组续行保留空白。
+- `display.required_row_labels` 和 `display.required_row_blocks` 支持组合标签。例如 `{"体温 / Baseline":["n","Mean (SD)"]}` 只约束体温的基线统计行。续行可沿用左侧父标签，切换父组时下级标签随之重置。
 - `display.required_row_labels` 按平铺顺序或缩进层级检查。层级列表中出现的子行在各父块内分别核对顺序。另用 `display.required_row_blocks` 指定每个父行必须出现的有序直接子行，例如 `{"脉搏":["Baseline","Day 3"],"体温":["Baseline"]}`。只适用于部分参数的访视仅在对应父块中声明。
 - `display.check_subject_counts=true` 核对有明确表头人数的受试者计数，包括独立 n 行，且人数加事件数格式须满足事件数不小于人数。只有全表人数百分比均以表头 N 为分母时，才设 `display.percentage_denominator="header_n"`。混用可评价人群等分母时，用下方单格规则指定。
 - `paired_count_checks` 记录 Change 的基线配对核验数及未核验原因。若必须从展示行找到基线，设 `display.paired_count_source="displayed"`。获批配对来源在表外时可设为 `"external"`，基线项会标记为未核验，仍检查已显示的观察人数上限。

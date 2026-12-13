@@ -208,7 +208,8 @@ def _repair_projection(
     if lang not in ("r", "sas"):
         raise HarnessError("LANGUAGE_INVALID", "detail='repair' 的 language 必须为 r 或 sas。")
 
-    shell = package["task"]["shell"]
+    from .specs import shell_for_display
+    shell = shell_for_display(package["task"]["shell"], (package.get("spec") or {}).get("display") or {})
     table = shell["table"]
     lang_feedback = (package.get("feedback_by_language") or {}).get(lang)
     lang_status = (package.get("languages") or {}).get(lang, {})
@@ -239,7 +240,8 @@ def _repair_projection(
             "row_label_columns": table.get("row_label_columns"),
             "columns": table.get("columns"),
             "header_cells": [r["cells"] for r in table.get("rows") or [] if r.get("is_header")],
-            "body_rows": [{"row_id": r["row_id"], "label": r["raw_row_label"], "cells": r["cell_patterns"]}
+            "body_rows": [{"row_id": r["row_id"], "label": r["raw_row_label"],
+                           "raw_row_labels": r["raw_row_labels"], "cells": r["cell_patterns"]}
                           for r in shell_rows_with_ids(shell)],
             **_shell_layout_cues(table),
             "footnotes": shell.get("footnotes"),

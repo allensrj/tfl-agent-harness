@@ -28,17 +28,10 @@ def review_fields(annotation, task):
     analysis = annotation["analysis"]
     group = analysis["treatment"]
     pop = analysis["population"]
-    table = task["shell"]["table"]
-    rows = [row for row in table["rows"] if not row["is_header"]]
-    stub_count = table.get("row_label_columns") or 1
     row_defs = []
-    for r in rows:
-        if not any(r["cells"]):
-            continue
-        label = " / ".join(x for x in r["cells"][:stub_count] if x)
-        has_values = any(str(c).strip() for c in r["cells"][stub_count:])
-        entry = {"row_label": label, "variables": [], "condition": None}
-        if not has_values:
+    for row in shell_rows_with_ids(task["shell"]):
+        entry = {"row_label": row["row_label"], "variables": [], "condition": None}
+        if not row["has_values"]:
             entry["row_kind"] = "header"
         row_defs.append(entry)
     return {

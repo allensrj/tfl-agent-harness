@@ -62,7 +62,7 @@ description: 从 ADaM、Tracker、Define-XML 和 TFL Shell 生成经过自动化
 
 ### 3.1 读取单表上下文
 - 仅在用户明确指定目标表范围后，调用 `tfl_task(action="get", tfl_id=..., detail="annotation")` 获取专为标注优化的任务包：
-  - `shell.table.body_rows`：每条冻结正文行都有稳定的 `row_id`（如 `row_2`）、`row_label`、所属章节 `section` 与占位格式示例。
+  - `shell.table.body_rows`：每条冻结正文行都有稳定的 `row_id`（如 `row_2`）、`row_label`、各列原文 `raw_row_labels`、所属章节 `section` 与占位格式示例。
   - `variables_index` + `analysis_catalogs`：紧凑变量索引与参数/访视/填补/标准目录。
   - **按需展开 Define-XML**：对需要细看派生逻辑、受控术语译文或参数级 `ValueListDef` 的关键变量，传 `variables=["TRT01P", "ANL01FL", ...]` 调用 `tfl_task(action="get", tfl_id=..., detail="annotation", variables=[...])`。
   - `treatment_context`：自动汇总所有治疗候选变量（planned/actual、period、Define 派生、观察取值）、`equivalent_planned_groups`（ITT 表等效计划分组提示）及历史已批准选择。
@@ -100,6 +100,7 @@ description: 从 ADaM、Tracker、Define-XML 和 TFL Shell 生成经过自动化
   - **R**：所有表默认通过 `tfl_submit_r(..., report_spec=...)` 渲染 PDF。Runner 自动加载 `R/tfl_io.R`，使用 `tfl_read_adam()` 读取数据并用 `tfl_export_xpt(final_df)` 导出展示表。统一渲染器生成左上角研究 ID、右上角 `Page X of Y`、右下角生成时间戳、表号／标题／人群三行标题，以及 Shell 多层跨列头。
   - **R 表内分节**：Shell 要求另起页续表（如 AESI 分类）时，在 `additional_reports` 为每一节填写 `id`、`xpt`、`title`（继承主节列和脚注）或完整的 `report_spec`。使用 `tfl_export_section_xpt(section_df, filename)` 将各节 XPT 写入主 XPT 同一目录，文件名须与 `xpt` 一致。各节使用相同的列名和类型，Harness 验收后发布一份 PDF 和一份带 `RPTID` 的 XPT。
   - **多层表头与左侧缩进（硬性要求）**：直接用 `reporter` 时，必须用 `spanning_header(...)` 并为每个数据列填写完整叶子表头。左侧行标签须按 `body_rows[].indent_level` / `raw_row_label` 保留前导空格缩进。
+  - **多列行标签表（`row_label_columns > 1`）**：按 `body_rows[].raw_row_labels` 将各行标签严格分列输出（如第 1 列仅在参数/类别首行显示 `Parameter`，后续行留空 `""`；第 2 列显示 `Visit` 与缩进统计项），**严禁**把左列标题复制到右列或将多列用 `" / "` 拼进单列；后端会在所有行标签列上联合校验 `required_row_labels`（含 `" / "` 组合标签）。
   - **SAS（OpenSAS 0.9.1）**：从 `/work/input_file/Dataset` 读取数据，输出主展示表到 `/work/output/data/final.xpt`，提交时提供 `report_spec`（表内分节如 OC/LOCF/多参数用 `additional_reports`，每张 Tracker 表每种语言始终只发布一对 PDF/XPT）。
 - **提交与批量提交**：
   - 单表：`tfl_submit_r` / `tfl_submit_sas`（须携带已批准的 `shell_annotation_hash`）。

@@ -545,12 +545,15 @@ def verify_pdf(pdf_path: str | Path, shell: dict, *, direct_reporter: bool = Fal
         stub_label_rows = 0  # 本页含行标签（非数值首格）的正文行数
         value_only_rows = 0  # 本页所有单元格都是数值的正文行数
 
+        body_leads = [len(line) - len(line.lstrip(" ")) for line in body if line.strip()]
+        base_indent = min(body_leads) if body_leads and min(body_leads) <= 2 else 0
+
         for row_no, raw in enumerate(body, start=1):
             if not raw.strip():
                 prev_col1 = None  # 空行重置相邻关系
                 prev_multi = False
                 continue
-            starts_col1 = not raw[0].isspace()
+            starts_col1 = (len(raw) - len(raw.lstrip(" "))) <= base_indent
             cells = _split_cells(raw)
             # 折行续行：长标签换行后续行会顶格、只有一个单词片段、上一行是缩进行
             # （如 'UPPER RESPIRATORY TRACT' / 'INFECTION'），不算行标签；
@@ -650,7 +653,7 @@ def verify_pdf(pdf_path: str | Path, shell: dict, *, direct_reporter: bool = Fal
                 )
             )
             if (
-                not raw[0].isspace()
+                starts_col1
                 and len(cells) == 1
                 and not is_wrap_fragment
                 and not is_footer_or_note

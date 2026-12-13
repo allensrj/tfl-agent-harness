@@ -5,6 +5,7 @@ from decimal import Decimal
 from itertools import groupby
 from numbers import Real
 
+from .row_labels import label_text, normalize_row_label
 from .shell_parser import column_header_parts
 
 NUM = r"[-+]?\d+(?:\.\d+)?"
@@ -259,6 +260,24 @@ def is_baseline_heading(label):
     return bool(re.fullmatch(r"baseline(?:\s*(?:\[[^][]+\]|\([^()]+\)))?", label.strip(), re.I))
 
 
+_SUMMARY_STAT = re.compile(
+    r"(?:mean(?:\s*\(s\.?d\.?\))?|median(?:\s*\(q1,\s*q3\))?|s\.?d\.?|"
+    r"min(?:imum)?(?:\s*[,/-]\s*max(?:imum)?)?|max(?:imum)?|q1\s*[,/]\s*q3|p25(?:,\s*p75)?|p75)"
+)
+
+
+def summary_headings(data, columns, stubs, i):
+    """Read the parameter and visit before processing n, including on the same row."""
+    for col, name in enumerate(columns[:stubs]):
+        raw = label_text(data[name][i])
+        label = normalize_row_label(raw)
+        if not label or label == "n" or _SUMMARY_STAT.fullmatch(label):
+            continue
+        if col == stubs-1 and any(label_text(data[c][i]).strip() for c in columns[stubs:]):
+            continue
+        yield raw, label
+
+
 def check_paired_counts(data, columns, stubs, *, source=None, coverage=None):
     """Compare only explicit, unambiguous n blocks within a parameter and arm."""
     values = columns[stubs:]
@@ -269,15 +288,7 @@ def check_paired_counts(data, columns, stubs, *, source=None, coverage=None):
     visit = kind = parameter = ""
     day = ""
     for i, raw in enumerate(data[columns[stubs-1]]):
-        label = " ".join(str(raw or "").lower().split())
-        if not label:
-            continue
-        if label != "n":
-            if any(str(data[c][i] if data[c][i] is not None else "").strip() for c in values):
-                continue
-            if re.fullmatch(r"(?:mean(?:\s*\(s\.?d\.?\))?|median|s\.?d\.?|min(?:imum)?(?:\s*[,/]\s*max(?:imum)?)?|max(?:imum)?|q1\s*[,/]\s*q3)", label):
-                # Empty statistics after a zero n do not start a new parameter.
-                continue
+        for _, label in summary_headings(data, columns, stubs, i):
             if re.match(r"change from (baseline|pre[- ]?dose)\b", label):
                 kind = "baseline_change" if "baseline" in label else "predose_change"
             elif is_baseline_heading(label):
@@ -288,9 +299,10 @@ def check_paired_counts(data, columns, stubs, *, source=None, coverage=None):
                 day = re.match(r"\w+\s*\d+", label)[0]
             elif label == "observed":
                 kind = "observed"
-            else:
+            elif label != parameter:
                 parameter, kind, visit, day = label, "", "", ""
                 base, predose, observed = {}, {}, {}
+        if normalize_row_label(raw) != "n":
             continue
         for c in values:
             n = as_count(data[c][i])

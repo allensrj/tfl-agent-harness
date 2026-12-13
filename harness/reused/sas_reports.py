@@ -12,7 +12,8 @@ import pyreadstat
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from ..specs import PDF_ORIENTATION
-from .statistical_checks import check_paired_counts, check_statistical_relationships, is_baseline_heading
+from .row_labels import label_text, normalize_row_label as _normalize_row_label
+from .statistical_checks import check_paired_counts, check_statistical_relationships, is_baseline_heading, summary_headings
 from .statistical_acceptance import ExpectedReport, StatisticalAcceptance, verify_expected_values
 
 
@@ -714,14 +715,6 @@ _DYNAMIC_GROUPING_VARS = frozenset({
 })
 
 
-def _normalize_row_label(value) -> str:
-    text = re.sub(r"\s+", " ", str(value or "")).strip()
-    text = re.sub(r"[–—−]", "-", text)
-    text = re.sub(r"[‘’]", "'", text)
-    text = re.sub(r"[“”]", '"', text)
-    return text.casefold()
-
-
 def _is_shell_placeholder_label(label: str) -> bool:
     if ("…" in label or re.search(r"\.{3,}", label)
             or re.search(r"\bx{2,}\b", label, re.I)
@@ -820,11 +813,143 @@ def shell_expected_row_labels(
     return expected, first_nonempty_dynamic, stub, dynamic_labels, conditional_labels
 
 
+def shell_stub_rows(table):
+    """Read physical columns without flattening group boundaries or indentation."""
+    width = max(1, int(table.get("row_label_columns") or 1))
+    return [tuple(label_text(c) for c in row["cells"][:width]) + ("",)*max(0, width-len(row["cells"]))
+            for row in table.get("rows", ()) if not row.get("is_header")
+            and any(label_text(c).strip() for c in row.get("cells", ()))]
+
+
+def _stub_paths(rows):
+    """Carry a group only until an ancestor changes. A blank row has no new occurrences."""
+    active = []
+    for row in rows:
+        cells = tuple(_normalize_row_label(v) for v in row)
+        if not active:
+            active = [""]*len(cells)
+        for col, value in enumerate(cells):
+            if value:
+                active[col:] = [value] + [""]*(len(cells)-col-1)
+        yield cells, tuple(active)
+
+
+def _multi_stub_entries(rows):
+    """Return physical occurrences and composite aliases ending on a populated cell."""
+    entries, composites = [], []
+    for i, (raw, (cells, path)) in enumerate(zip(rows, _stub_paths(rows))):
+        aliases = {}
+        for col, label in enumerate(cells):
+            if not label:
+                continue
+            expanded = raw[col].expandtabs(4)
+            depth = (col, len(expanded) - len(expanded.lstrip()))
+            entries.append((label, depth, i, col))
+            # A new leaf can refer to its current parent even if the parent cell is blank.
+            if col:
+                parts = [v for v in path[:col+1] if v]
+                for start in range(len(parts)-1):
+                    aliases[" / ".join(parts[start:])] = (col, depth)
+        composites.append(aliases)
+    return entries, composites
+
+
+def _validate_stub_layout(rows, shell, annotation, required_norm, has_values):
+    """Match fixed cells on the same row and under the same parent, allowing dynamic rows."""
+    from collections import Counter
+
+    table = shell["table"]
+    width = int(table["row_label_columns"])
+    template = list(_stub_paths(shell_stub_rows(table)))
+    literals = [{cells[c] for cells, _ in template if cells[c]} for c in range(width)]
+    required = set(required_norm)
+    dynamic = _dynamic_annotation_labels(annotation, required)
+    conditional = _conditional_shell_labels(shell, annotation, set().union(*literals), required)
+
+    def fixed(value):
+        return value and value not in dynamic and value not in conditional and not _is_shell_placeholder_label(value)
+
+    # Left-side repetitions are scoped to the enclosing groups. A shift table may
+    # legitimately show "Normal" in two different columns on the same data row.
+    allowances = Counter(path[:c+1] for cells, path in template
+                         for c in range(width-1) if cells[c])
+    grouped = [any(not cells[c] for cells, _ in template) for c in range(width-1)]
+    duplicate_pairs = {(c, k, cells[c]) for cells, _ in template for c in range(1, width)
+                       for k in range(c) if cells[c] and cells[c] == cells[k]}
+    previous = [""]*width
+    repeats = [0]*width
+    output = list(_stub_paths(rows))
+    for i, (cells, path) in enumerate(output):
+        for c, label in enumerate(cells):
+            if not label:
+                continue
+            if c and label not in literals[c]:
+                parts = label.split(" / ")
+                if len(parts) > 1 and (parts[0] in path[:c] or label in required
+                                       or any(parts[0] in literals[k] for k in range(c))):
+                    raise ValueError(f"第 {i+1} 行将多列标签拼接填入单列（{label}），请按 Shell 分列。")
+            for k in range(c):
+                if (not has_values[i] and label == cells[k] and (c, k, label) not in duplicate_pairs
+                        and label not in literals[c]):
+                    raise ValueError(f"第 {i+1} 行将左列标题重复写入右侧行标签列（{label}）。")
+            if c < width-1 and grouped[c]:
+                repeats[c] = repeats[c]+1 if previous[c] == label else 1
+                if repeats[c] > max(1, allowances[path[:c+1]]):
+                    raise ValueError(f"前导分组列 {c+1} 在第 {i+1} 行重复出现（{label}），同组续行请留空。")
+            previous[c:] = [label] + [""]*(width-c-1)
+
+    # A dynamic example may be replaced, but an entire grouping column
+    # common to all Shell rows cannot disappear from the display.
+    for col in range(width):
+        if (template and all(path[col] and path[col] not in conditional for _, path in template)
+                and not any(cells[col] for cells, _ in output)):
+            raise ValueError(f"XPT 缺少 Shell 要求的第 {col+1} 列行标签。")
+
+    cursor = 0
+    checked = 0
+    for cells, path in template:
+        anchors = [c for c, v in enumerate(cells) if fixed(v)]
+        if not anchors:
+            continue
+        parents = [c for c in range(anchors[-1]) if not cells[c] and fixed(path[c])]
+        groups = [c for c in range(anchors[-1]) if path[c] and path[c] not in conditional]
+        while cursor < len(output):
+            actual, lineage = output[cursor]
+            cursor += 1
+            if (all(actual[c] == cells[c] for c in anchors)
+                    and all(lineage[c] == path[c] for c in parents)
+                    and all(lineage[c] for c in groups)):
+                checked += 1
+                break
+        else:
+            name = " / ".join(filter(None, path))
+            raise ValueError(f"XPT 缺少 Shell 要求的行标签、行序或分组归属错误：{name}。")
+    return checked
+
+
 def required_row_label_order_errors(
     shell: dict, required_labels: list[str], *, annotation: dict | None = None,
 ) -> list[str]:
     """Detect ordering deadlocks between display.required_row_labels and Shell fixed row order."""
     if not required_labels or not isinstance(shell, dict):
+        return []
+    table = shell.get("table") or {}
+    stub_count = max(1, int(table.get("row_label_columns") or 1))
+    if stub_count > 1:
+        entries, row_composites = _multi_stub_entries(shell_stub_rows(table))
+        req_norm = [_normalize_row_label(label) for label in required_labels]
+        # Only check fixed labels present in the Shell body rows (avoid false deadlocks on dynamic labels)
+        present_labels = {norm for norm, _, _, _ in entries} | {comp for comps in row_composites for comp in comps}
+        fixed_pairs = [(orig, norm) for orig, norm in zip(required_labels, req_norm) if norm in present_labels]
+        if len(fixed_pairs) < 2:
+            return []
+        try:
+            _validate_required_row_labels(
+                [], [], [o for o, _ in fixed_pairs], [n for _, n in fixed_pairs],
+                multi_stub=(entries, row_composites),
+            )
+        except ValueError as exc:
+            return [f"display.required_row_labels 顺序与 Shell 固定行序冲突：{exc}"]
         return []
     expected, first_nonempty_dynamic, stub, _, _ = shell_expected_row_labels(
         shell, required_labels=required_labels, annotation=annotation,
@@ -878,6 +1003,8 @@ def _validate_required_row_labels(
     actual: list[str],
     required_labels,
     required_norm: list[str],
+    *,
+    multi_stub=None,
 ) -> None:
     """Validate approved required_row_labels in sequence, with hierarchical level-grouped support.
 
@@ -891,6 +1018,21 @@ def _validate_required_row_labels(
 
     if not required_labels:
         return
+
+    if multi_stub is not None:
+        entries, row_composites = multi_stub
+        # Use the same hierarchy and ordering checks as for single-column rows.
+        # Keep the physical positions so a leaf and its alias cannot be counted twice.
+        aliases = set(required_norm)
+        stream = [(r, c, n, d) for n, d, r, c in entries]
+        stream.extend((r, c, n, d) for r, comps in enumerate(row_composites)
+                      for n, (c, d) in comps.items() if n in aliases)
+        stream.sort(key=lambda item: item[:2])
+        actual = [item[2] for item in stream]
+        row_depths = [item[3] for item in stream]
+    else:
+        row_depths = [len(t.expandtabs(4)) - len(t.expandtabs(4).lstrip()) for t in raw_actual]
+
     actual_counts = Counter(actual)
     req_counts = Counter(required_norm)
     for orig_label, norm_label in zip(required_labels, required_norm):
@@ -902,19 +1044,18 @@ def _validate_required_row_labels(
     for orig_label, norm_label in zip(required_labels, required_norm):
         try:
             position = actual.index(norm_label, position) + 1
+            if multi_stub is not None:
+                while position < len(stream) and stream[position][:2] == stream[position-1][:2]:
+                    position += 1
         except ValueError:
             seq_failed_label = orig_label
             break
-    row_depths = [
-        len(text.expandtabs(4)) - len(text.expandtabs(4).lstrip(" "))
-        for text in raw_actual
-    ]
-    label_depth: dict[str, int] = {}
+    label_depth = {}
     for norm, depth in zip(actual, row_depths):
         if norm and (norm not in label_depth or depth < label_depth[norm]):
             label_depth[norm] = depth
 
-    groups: list[tuple[int, list[tuple[str, str]]]] = []
+    groups = []
     for orig_label, norm_label in zip(required_labels, required_norm):
         depth = label_depth.get(norm_label)
         if depth is None:
@@ -989,19 +1130,25 @@ def _validate_required_row_labels(
                 raise ValueError(f"展示 XPT 缺少获批行标签，或行序有误：{seq_failed_label}")
 
 
-def validate_row_blocks(raw, blocks):
+def validate_row_blocks(raw, blocks, *, multi_stub=None):
     """Check mandatory immediate children separately for each named parent."""
     if not blocks:
         return
-    labels = [_normalize_row_label(v) for v in raw]
-    depths = [len(v.expandtabs(4)) - len(v.expandtabs(4).lstrip()) for v in raw]
+    if multi_stub is not None:
+        entries, composites = multi_stub
+        labels = [{label} | {alias for alias, (end, _) in composites[row].items() if end == col}
+                  for label, _, row, col in entries]
+        depths = [depth for _, depth, _, _ in entries]
+    else:
+        labels = [{_normalize_row_label(v)} if v.strip() else set() for v in raw]
+        depths = [len(v.expandtabs(4)) - len(v.expandtabs(4).lstrip()) for v in raw]
     for parent, children in blocks.items():
-        indices = [i for i, label in enumerate(labels) if label == _normalize_row_label(parent)]
+        indices = [i for i, aliases in enumerate(labels) if _normalize_row_label(parent) in aliases]
         if not indices:
             raise ValueError(f"缺少获批父行 {parent}。")
         for i in indices:
             child_rows = []
-            for j in range(i+1, len(raw)):
+            for j in range(i+1, len(labels)):
                 if not labels[j]:
                     continue
                 if depths[j] <= depths[i]:
@@ -1010,7 +1157,8 @@ def validate_row_blocks(raw, blocks):
             level = min((depths[j] for j in child_rows), default=None)
             remaining = iter(labels[j] for j in child_rows if depths[j] == level)
             for child in children:
-                if _normalize_row_label(child) not in remaining:
+                required = _normalize_row_label(child)
+                if not any(required in aliases for aliases in remaining):
                     raise ValueError(f"{parent} 下缺少获批子行或行序有误：{child}")
 
 
@@ -1022,7 +1170,8 @@ def validate_display_row_labels(data, names, shell, *, required_labels=(), annot
             return 0
         raise ValueError("No Data 展示须经获批 display.allow_all_zero 允许。")
     table = shell.get("table") or {}
-    stub = int(table.get("row_label_columns") or 1) - 1
+    stub_count = max(1, int(table.get("row_label_columns") or 1))
+    stub = stub_count - 1
     if stub >= len(names):
         raise ValueError("Shell 行标题列数超过报告列数")
     leaked = {}
@@ -1041,32 +1190,55 @@ def validate_display_row_labels(data, names, shell, *, required_labels=(), annot
     raw_actual = [str(value if value is not None else "") for value in data[names[stub]]]
     actual = [_normalize_row_label(value) for value in raw_actual]
     for i in range(1, len(actual)):
-        if actual[i] in {"n", "mean (sd)", "median", "min, max"} and actual[i] == actual[i-1] and all(not str(data[c][i] or "").strip() for c in names[stub+1:]):
+        if actual[i] in {"n", "mean (sd)", "median", "min, max"} and actual[i] == actual[i-1] and all(not label_text(data[c][i]).strip() for c in names[stub+1:]):
             raise ValueError(f"报告存在重复的空统计行：{actual[i]}；空白分隔行必须清空统计标签")
-    position = 0
-    for label in expected:
-        while position < len(actual) and actual[position] != label:
-            position += 1
-        if position == len(actual):
-            raise ValueError(f"XPT 缺少 Shell 要求的行或行序错误：{label}；不能以仅有部分明细行替代汇总/分组行；实际前20个非空行标签：{[v for v in actual if v][:20]}")
-        position += 1
-    if stub == 0 and expected and not first_nonempty_dynamic and next((label for label in actual if label), None) != expected[0]:
-        raise ValueError(f"报告首个非空行必须为 Shell 要求的 {expected[0]}，不能把明细排在汇总行前")
-    _validate_required_row_labels(raw_actual, actual, required_labels, required_norm)
-    validate_row_blocks(raw_actual, ((annotation or {}).get("display") or {}).get("required_row_blocks"))
 
-    # Verify stub indentation hierarchy when Shell clearly encodes indented child rows
+    if stub_count > 1:
+        rows = [tuple(map(label_text, row)) for row in zip(*(data[name] for name in names[:stub_count]))]
+        has_values = [any(label_text(data[n][i]).strip() for n in names[stub_count:]) for i in range(len(rows))]
+        checked_rows = _validate_stub_layout(rows, shell, annotation, required_norm, has_values)
+        multi_stub = _multi_stub_entries(rows)
+        _validate_required_row_labels(
+            raw_actual, actual, required_labels, required_norm,
+            multi_stub=multi_stub,
+        )
+        validate_row_blocks(
+            raw_actual, ((annotation or {}).get("display") or {}).get("required_row_blocks"),
+            multi_stub=multi_stub,
+        )
+    else:
+        position = 0
+        for label in expected:
+            while position < len(actual) and actual[position] != label:
+                position += 1
+            if position == len(actual):
+                raise ValueError(f"XPT 缺少 Shell 要求的行或行序错误：{label}；不能以仅有部分明细行替代汇总/分组行；实际前20个非空行标签：{[v for v in actual if v][:20]}")
+            position += 1
+        if stub == 0 and expected and not first_nonempty_dynamic and next((label for label in actual if label), None) != expected[0]:
+            raise ValueError(f"报告首个非空行必须为 Shell 要求的 {expected[0]}，不能把明细排在汇总行前")
+        _validate_required_row_labels(raw_actual, actual, required_labels, required_norm)
+        validate_row_blocks(raw_actual, ((annotation or {}).get("display") or {}).get("required_row_blocks"))
+
+        checked_rows = len(expected)
+
+    for col in range(stub_count):
+        _validate_stub_indent(table, col, stub, data[names[col]], dynamic_labels, conditional_labels)
+    return checked_rows + len(required_labels)
+
+
+def _validate_stub_indent(table, col, last, output, dynamic_labels, conditional_labels):
+    """The parser's indent_level describes the final stub only."""
     top_level_labels: set[str] = set()
     indented_labels: list[str] = []
     for row in table.get("rows", []):
         if row.get("is_header"):
             continue
         cells = row.get("cells") or []
-        raw_stub = str(cells[stub]) if stub < len(cells) else ""
+        raw_stub = label_text(cells[col]) if col < len(cells) else ""
         norm_stub = _normalize_row_label(raw_stub)
         if not norm_stub or _is_shell_placeholder_label(norm_stub) or norm_stub in dynamic_labels or norm_stub in conditional_labels:
             continue
-        explicit_ind = row.get("indent_level")
+        explicit_ind = row.get("indent_level") if col == last else None
         is_indented = (
             (isinstance(explicit_ind, int) and explicit_ind > 0)
             or (explicit_ind is None and raw_stub.startswith((" ", "\t")))
@@ -1079,10 +1251,10 @@ def validate_display_row_labels(data, names, shell, *, required_labels=(), annot
     purely_indented = [lbl for lbl in indented_labels if lbl not in top_level_labels]
     if top_level_labels and len(purely_indented) >= 2:
         purely_set = set(purely_indented)
-        raw_actual = data[names[stub]]
+        actual = [_normalize_row_label(x) for x in output]
         matched_raw = [
             str(raw_val)
-            for raw_val, norm_val in zip(raw_actual, actual)
+            for raw_val, norm_val in zip(output, actual)
             if norm_val in purely_set
         ]
         if len(matched_raw) >= 2 and not any(v.startswith((" ", "\t")) for v in matched_raw):
@@ -1091,7 +1263,6 @@ def validate_display_row_labels(data, names, shell, *, required_labels=(), annot
                 f"展示 XPT 左侧行标签丢失了 Shell 要求的缩进层级（如 {samples} 等子行均未缩进）；"
                 "请在展示数据框的行标签列保留对应前导空格（如一级缩进 '  ' 或 '    '）。"
             )
-    return len(expected) + len(required_labels)
 
 
 def validate_summary_blocks(data: dict, spec: ReportSpec, shell: dict, *, group_limits=None, allow_all_zero=False,
@@ -1133,13 +1304,7 @@ def validate_summary_blocks_by_columns(
     checked = 0
     for i, label in enumerate(labels):
         if not allow_all_zero:
-            heading = next((str(data[name][i]) for name in stub_names if _normalize_row_label(data[name][i])), "")
-            is_heading_row = (
-                heading and label != "n" and label not in _STAT_BLOCK_FOLLOWERS
-                and all(data[name][i] is None or not str(data[name][i]).strip() for name in value_names)
-            )
-            if is_heading_row:
-                sub_heading = label
+            for heading, sub_heading in summary_headings(data, col_names, stub_count, i):
                 if not heading[0].isspace() and not _VISIT_OR_VARIANT_HEADING.match(heading):
                     parameter = heading
         if label != "n":
@@ -1147,6 +1312,8 @@ def validate_summary_blocks_by_columns(
         followers: list[tuple[int, str]] = []
         j = i + 1
         while j < len(labels) and labels[j] in _STAT_BLOCK_FOLLOWERS:
+            if any(_normalize_row_label(data[c][j]) for c in stub_names[:-1]):
+                break
             followers.append((j, labels[j]))
             j += 1
         if not followers:

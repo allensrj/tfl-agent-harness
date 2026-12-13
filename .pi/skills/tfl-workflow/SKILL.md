@@ -50,7 +50,7 @@ No Data 仅在材料规定的触发条件成立时显示。条件型提示记入
 - 对照研究材料与任务包中的 `analysis_catalog` 核实参数、访视、填补类型组合及参数对应的分类标志。目录汇总没有经过人群筛选。值被省略时，不能据此判断组合不存在。
 - Shell、Tracker、Define、数据或已批准标注有矛盾，或缺分析方法、人群、分母、随访规则时，列出冲突的来源、字段和会改变的结果，向研究方提问。源数据缺少要求的派生记录时，由研究方决定是否补资料或批准另一种明确的口径。用户答复可记为 `source="USER"`。决策变化后送审新版。
 - 用户明确批准用不同标签表达某条 Shell 正文行时，在 `display.row_label_overrides` 写原标签到新标签的映射，在 `sources` 为该字段记录 `source="USER"` 和决定位置，随标注提交审阅。
-- 所有 PDF 页面统一横版，新标注的 `display.orientation` 填 `landscape`，原 Shell 的方向仅供追溯。对材料中已明确且适用于所有报告变体的动态行，将其实际展示标签按顺序写入 `display.required_row_labels`，该字段核对 Shell 最内层行标签列，例如该列中省略号后的计划访视或派生汇总行。外层参数、SOC 等标签不能填进去。持续补全各变体特有要求需要使用独立验收清单。
+- 所有 PDF 页面统一横版，新标注的 `display.orientation` 填 `landscape`，原 Shell 的方向仅供追溯。对材料中已明确且适用于所有报告变体的动态行，将其实际展示标签按顺序写入 `display.required_row_labels`，可包含外层参数、SOC、计划访视和组合标签。用 `display.required_row_blocks` 指定某个父行的有序直接子行，例如 `{"体温 / Baseline":["n","Mean (SD)"]}`。持续补全各变体特有要求需要使用独立验收清单。
 - 对连续统计，仅在每个统计块每人至多一条、治疗组互斥且覆盖 Overall 时设置 `display.check_subject_counts=true`。若计数行与人群划分也满足相同条件，可设置 `display.check_group_totals=true` 核对计数相加关系。重叠分组和不同人群计数按各自规则验收。
 - 将 `questions` 清空只能发生在问题已被材料或用户回答解决后。调用 `tfl_task(action="save_shell_annotation",tfl_id=...,shell_annotation=...)` 保存草案。
 - 多表任务先保存本轮需要审阅的标注，再调用一次 `tfl_confirm_shell_annotation`，省略参数将待审阅的表集中到同一 localhost 页面。只审阅指定表时传 `tfl_id`。
@@ -67,6 +67,7 @@ No Data 仅在材料规定的触发条件成立时显示。条件型提示记入
 ### 3. 编写与自审程序
 
 - 将草稿保存到 `work/R/<tfl_id>.R` 或 `work/SAS/<tfl_id>.sas`，也可直接把完整代码交给提交工具。
+- 多列行标签表（`row_label_columns > 1`）按 `body_rows[].raw_row_labels` 保留每列原文、缩进与续行空白。组合标签用于标注和验收，PDF 和 XPT 按 Shell 分列展示，禁止把左列标题复制到右列或把多列拼进单列。
 - R Runner 已加载 I/O helper。使用 `tfl_read_adam()` 读数据，PDF 写到 `tfl_pdf_path()`，最终展示表通过 `tfl_export_xpt()` 导出。不要硬编码机器路径。多层表头或 8 列以上宽表（`has_multilevel_headers=true` / `recommended_pdf_mode="report_spec"`）优先在 `tfl_submit_r` 传入 `report_spec` 自动按 Shell 渲染跨列头；若直写 `reporter`，必须使用 `spanning_header(...)` 并填写每个叶子列的真实 `label`（严禁 `label = ""` 吞表头）。左侧行标签须按 `body_rows[].indent_level` / `raw_row_label` 保留前导空格缩进。
 - SAS 从 `/work/input_file/Dataset` 读取标注批准的数据。XPT 用明确的文件路径及 Schema 的 `sas_member`，SAS7BDAT 可用普通 LIBNAME。兼容性以 OpenSAS 0.9.1 参考为准。需要尚未支持的统计方法时，向用户说明限制并核实任何替代实现。
 - SAS 把展示数据写入 `/work/output/data/final.xpt`。用 `report_spec` 声明标题、脚注及真实 XPT 展示列，页面固定横版。表头 `N = {N}` 通过 `header_n.column` 读取实算分母，可用 `where_column` 与 `where_value` 唯一定位一行。

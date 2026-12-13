@@ -24,6 +24,7 @@ from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import BaseDocTemplate, Frame, LongTable, PageBreak, PageTemplate, Paragraph, Spacer
 
 from ..specs import PDF_ORIENTATION
+from .row_labels import label_text
 
 TEMPLATE_VERSION = "r-reporter-v2"
 FONT_SIZE = 10
@@ -334,11 +335,11 @@ def render_tfl_pdf(data: dict, spec, headers: list[str], pdf: Path, *, shell: di
         if band_spans.get((row_index + 1, col)) != end:
             commands.append(("LINEBELOW", (col, row_index), (end - 1, row_index), .4, colors.black))
     def has_label(i):
-        return any(str(data[name][i] or "").strip() for name in names[:stub_count])
+        return any(label_text(data[name][i]).strip() for name in names[:stub_count])
     def has_values(i):
         return any(str(data[name][i] if data[name][i] is not None else "").strip() for name in names[stub_count:])
     def stub(i, col):
-        return str(data[names[col]][i] or "").strip()
+        return label_text(data[names[col]][i]).strip()
 
     def rows_height(group, vertical_padding=0):
         return sum(max(leading, *(cell.wrap(max(1.0, w - pad_x * 2), size[1])[1] for cell, w in zip(row, widths)))
@@ -381,14 +382,19 @@ def render_tfl_pdf(data: dict, spec, headers: list[str], pdf: Path, *, shell: di
                 no_split_until = last
     report = _TFLTable(rows, colWidths=widths, repeatRows=header_count, minRowHeights=[leading] * len(rows), style=commands, hAlign="LEFT")
     # Carry ancestors across actual page breaks without creating synthetic XPT rows.
-    # Only blank, indented heading blocks establish a parent, never ordinary values.
+    # A value row may establish groups to the left of its statistic. Within
+    # each column indentation still distinguishes nested headings.
     ancestors = []
     report._contexts = []
     for i in range(count):
-        stub_text = str(data[names[0]][i] or "").expandtabs(4)
-        depth = len(stub_text) - len(stub_text.lstrip())
-        if stub_text.strip():
-            while ancestors and ancestors[-1][0] >= depth:
+        headings = []
+        for col, name in enumerate(names[:stub_count]):
+            text = label_text(data[name][i]).expandtabs(4)
+            if text.strip():
+                depth = (col, len(text) - len(text.lstrip()))
+                headings.append((depth, " ".join(text.split())))
+        if headings:
+            while ancestors and ancestors[-1][0] >= headings[0][0]:
                 ancestors.pop()
         context = None
         if ancestors:
@@ -396,8 +402,8 @@ def render_tfl_pdf(data: dict, spec, headers: list[str], pdf: Path, *, shell: di
             if context.wrap(available, page_body_height)[1] > page_body_height / 3:
                 context = None
         report._contexts.append(context)
-        if not has_values(i) and stub_text.strip():
-            ancestors.append((depth, " ".join(stub_text.split())))
+        ancestors.extend((depth, label) for depth, label in headings
+                         if depth[0] < stub_count - 1 or not has_values(i))
     story = [report]
     if notes and not repeat_notes:
         story += [Spacer(1, 6), *notes]

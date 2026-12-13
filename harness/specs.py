@@ -19,21 +19,27 @@ _KNOWN_SYNONYMS = {
 def shell_for_display(shell, display):
     """Apply only explicitly approved substitutions to literal body labels."""
     replacements = display.get("row_label_overrides")
-    if not replacements:
+    if (not isinstance(replacements, dict) or not replacements
+            or not all(isinstance(v, str) for v in replacements.values())):
         return shell
     table = shell["table"]
-    label_idx = max(0, int(table["row_label_columns"]) - 1)
+    stub_count = max(1, int(table.get("row_label_columns") or 1))
     rows = []
     for row in table["rows"]:
         cells = row["cells"]
-        label = cells[label_idx].strip() if len(cells) > label_idx and not row["is_header"] else None
-        if label in replacements:
-            cells = list(cells)
-            orig = str(cells[label_idx])
-            lead = orig[: len(orig) - len(orig.lstrip(" "))]
-            new_val = replacements[label]
-            cells[label_idx] = (lead + new_val) if (lead and not new_val.startswith(" ")) else new_val
-            row = {**row, "cells": cells, "row_labels": cells[:label_idx + 1]}
+        if not row.get("is_header"):
+            updated = None
+            for col_idx in range(min(stub_count, len(cells))):
+                label = str(cells[col_idx]).strip()
+                if label in replacements:
+                    if updated is None:
+                        updated = list(cells)
+                    orig = str(updated[col_idx])
+                    lead = orig[: len(orig) - len(orig.lstrip(" "))]
+                    new_val = replacements[label]
+                    updated[col_idx] = (lead + new_val) if (lead and not new_val.startswith(" ")) else new_val
+            if updated is not None:
+                row = {**row, "cells": updated, "row_labels": updated[:stub_count]}
         rows.append(row)
     return {**shell, "table": {**table, "rows": rows, "matrix": [row["cells"] for row in rows]}}
 
@@ -262,17 +268,20 @@ def annotation_warnings(spec, schemas, task: dict | None = None) -> list[str]:
                     warnings.append(
                         f"Shell programming_note 明确列出了含时间点的访视（如 {pn_visits[0]}），且数据集含 ATPT 变量，但标注未引用 ATPT，易漏拆时间点（如 Predose / 2 h）。"
                     )
+                table = task["shell"].get("table") or {}
+                stub_count = max(1, int(table.get("row_label_columns") or 1))
                 shell_body_norm = {
-                    re.sub(r"\s+", " ", str((r.get("cells") or [""])[0])).strip().casefold()
-                    for r in (task["shell"].get("table") or {}).get("rows") or []
-                    if not r.get("is_header")
+                    re.sub(r"\s+", " ", str(cell)).strip().casefold()
+                    for r in table.get("rows") or [] if not r.get("is_header")
+                    for cell in (r.get("cells") or [])[:stub_count]
                 }
                 has_visit_placeholder = any(
                     re.match(r"^visit\s*(?:1|\d+|…|\.{2,})$", lbl, re.I) for lbl in shell_body_norm
                 )
                 req_norm = {
-                    normalize_visit_text(str(lbl)).casefold()
+                    normalize_visit_text(part).casefold()
                     for lbl in (display.get("required_row_labels") or [])
+                    for part in ([str(lbl), *str(lbl).split(" / ")] if stub_count > 1 else [str(lbl)])
                 }
                 if has_visit_placeholder:
                     missing_req = [v for v in pn_visits if v.casefold() not in req_norm]
@@ -291,8 +300,8 @@ def annotation_warnings(spec, schemas, task: dict | None = None) -> list[str]:
 def validate_spec(spec: dict, task: dict, *, prior_spec: dict | None = None, strict_row_coverage: bool = False,
                   returning_draft: bool = False) -> dict:
     from .reused.sas_reports import (
-        METHOD_PATTERN, _is_shell_placeholder_label, _normalize_row_label, approved_identity,
-        required_row_label_order_errors, validate_row_blocks,
+        METHOD_PATTERN, _is_shell_placeholder_label, _multi_stub_entries, _normalize_row_label,
+        approved_identity, required_row_label_order_errors, shell_stub_rows, validate_row_blocks,
     )
     from .row_definitions import check_row_coverage
     from .treatment import validate_treatment_selection
@@ -353,22 +362,35 @@ def validate_spec(spec: dict, task: dict, *, prior_spec: dict | None = None, str
         errors.append("display.paired_count_source 仅支持 displayed 或 external。")
     if display.get("percentage_denominator") not in (None, "header_n"):
         errors.append("display.percentage_denominator 仅支持 header_n，其他分母请用 qc_rules 按格声明。")
+    source_table = (task.get("shell") or {}).get("table") or {}
+    stub_count = max(1, int(source_table.get("row_label_columns") or 1))
+
+    def contains_placeholder(label):
+        text = _normalize_row_label(label)
+        return _is_shell_placeholder_label(text) or (
+            stub_count > 1 and any(_is_shell_placeholder_label(part) for part in text.split(" / "))
+        )
+
     blocks = display.get("required_row_blocks", {})
     if (not isinstance(blocks, dict) or len(blocks) > 500 or any(
             not isinstance(parent, str) or not parent.strip() or not isinstance(children, list)
             or not 1 <= len(children) <= 500 or any(not isinstance(x, str) or not x.strip() for x in children)
             for parent, children in blocks.items())):
         errors.append("display.required_row_blocks 应将父行名映射到有序的必需子行名称数组。")
+    elif any(contains_placeholder(item) for parent, children in blocks.items() for item in [parent, *children]):
+        errors.append("Shell 占位或示例行不得写入 display.required_row_blocks。")
     elif blocks and isinstance(task.get("shell"), dict):
         table = shell_for_display(task["shell"], display)["table"]
-        stub = int(table.get("row_label_columns") or 1) - 1
-        raw = [str(row["cells"][stub]) for row in table.get("rows", ())
-               if not row.get("is_header") and len(row.get("cells", [])) > stub]
-        fixed = {_normalize_row_label(label) for label in raw}
+        rows = shell_stub_rows(table)
+        raw = [r[-1] for r in rows]
+        multi_stub = _multi_stub_entries(rows) if stub_count > 1 else None
+        fixed = {_normalize_row_label(v) for row in rows for v in row}
+        if multi_stub:
+            fixed.update(alias for aliases in multi_stub[1] for alias in aliases)
         for parent, children in blocks.items():
             if all(_normalize_row_label(x) in fixed for x in [parent, *children]):
                 try:
-                    validate_row_blocks(raw, {parent: children})
+                    validate_row_blocks(raw, {parent: children}, multi_stub=multi_stub)
                 except ValueError as exc:
                     errors.append(str(exc))
     labels = display.get("required_row_labels", [])
@@ -376,7 +398,7 @@ def validate_spec(spec: dict, task: dict, *, prior_spec: dict | None = None, str
             or any(not isinstance(label, str) or not label.strip() or len(label) > 200 for label in labels)):
         errors.append("display.required_row_labels 必须是最多 500 项的非空行标签数组，每项最多 200 字符。")
     else:
-        placeholders = [label for label in labels if _is_shell_placeholder_label(_normalize_row_label(label))]
+        placeholders = [label for label in labels if contains_placeholder(label)]
         if placeholders:
             errors.append("Shell 占位或示例行不得写入 display.required_row_labels："
                           + "、".join(placeholders[:5]) + "。请填写实际数据分类或 programming_note 指定的访视。")
@@ -402,10 +424,13 @@ def validate_spec(spec: dict, task: dict, *, prior_spec: dict | None = None, str
                 for old, new in replacements.items())):
         errors.append("display.row_label_overrides 必须是原始行标签到新标签的映射，两者均须是不同的非空单行文本。")
     elif replacements:
-        source_table = task["shell"]["table"]
-        label_idx = max(0, int(source_table["row_label_columns"]) - 1)
-        literals = [row["cells"][label_idx].strip() for row in source_table["rows"]
-                    if not row["is_header"] and len(row["cells"]) > label_idx]
+        literals = [
+            str(row["cells"][col_idx]).strip()
+            for row in source_table["rows"]
+            if not row.get("is_header")
+            for col_idx in range(min(stub_count, len(row["cells"])))
+            if str(row["cells"][col_idx]).strip()
+        ]
         if any(literals.count(old) != 1 for old in replacements):
             errors.append("display.row_label_overrides 的每个原标签必须唯一匹配 Shell 正文行。")
     for field in ("check_subject_counts", "check_group_totals"):

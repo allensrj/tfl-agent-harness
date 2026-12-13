@@ -12,8 +12,23 @@ from scripts.smoke_sas import PROGRAM
 
 
 @pytest.mark.skipif(os.environ.get("TFL_TEST_DOCKER") != "1", reason="requires both local sandbox images")
-def test_real_dual_language_qc(tmp_path):
+@pytest.mark.parametrize("multi_stub", [False, True])
+def test_real_dual_language_qc(tmp_path, multi_stub):
     root = create_demo(tmp_path / "synthetic")
+    if multi_stub:
+        from docx import Document
+        from docx.shared import Inches
+
+        path = root / "shell/shell.docx"
+        doc = Document(path)
+        table = doc.tables[0]
+        table.add_column(Inches(1.5))
+        for i, row in enumerate(table.rows):
+            labels = ["Parameter" if i == 0 else "Age" if i == 1 else ""]
+            labels.extend(cell.text for cell in row.cells[:-1])
+            for cell, text in zip(row.cells, labels):
+                cell.text = text
+        doc.save(path)
     client = _McpClient(["--study", str(root), "--host", "opencode"])
     def call(name, **kwargs):
         response, _ = client.call_tool(name, kwargs)
@@ -26,6 +41,11 @@ def test_real_dual_language_qc(tmp_path):
         call("tfl_preprocess")
         spec = json.loads((root/"demo-shell_annotation.json").read_text())
         tid = spec["tfl_id"]
+        if multi_stub:
+            view = call("tfl_task", action="get", tfl_id=tid, detail="annotation", include_image=False)
+            assert view["shell"]["table"]["body_rows"][0]["raw_row_labels"] == ["Age", "n"]
+            spec["row_definitions"][0]["row_label"] = "Age / n"
+            spec["display"]["required_row_labels"] = ["Age / n", "Mean (SD)"]
         rules = {"cohorts": {}, "cells": []}
         for col, arm in enumerate(("Placebo", "Active"), 1):
             rules["cohorts"][arm] = {"dataset": "ADSL", "filters": {"SAFFL": ["Y"], "TRT01A": [arm]}}
@@ -40,7 +60,8 @@ def test_real_dual_language_qc(tmp_path):
         try:
             conn.request("GET", page.path, headers={"Host": page.netloc})
             review = conn.getresponse().read().decode()
-            assert "denominator_ref" in review and "只核验下列 4 个位置" in review and "row_1 n" in review
+            assert "denominator_ref" in review and "只核验下列 4 个位置" in review
+            assert ("row_1 Age / n" if multi_stub else "row_1 n") in review
             from test_review_edits import editable_fields
             form = editable_fields(review)
             form["edit.filter_variables.0.condition"] = json.dumps(
@@ -74,6 +95,13 @@ out[["NB"]] <- tfl_n_subjects(d$USUBJID, d$TRT01A=="Active")
 tfl_export_xpt(out)
 """
         sas = PROGRAM.replace("src.pilot", "src.adsl").split("libname second")[0]
+        if multi_stub:
+            report["columns"].insert(0, {"name": "PARAM", "label": "Parameter"})
+            r = r.replace("out <- data.frame(ROW=", 'out <- data.frame(PARAM=c("Age","","",""), ROW=')
+            sas = (sas.replace("length ROW A B", "length PARAM ROW A B")
+                   .replace("keep ROW A B", "keep PARAM ROW A B")
+                   .replace("ROW='n';", "PARAM='Age'; ROW='n';")
+                   .replace("ROW='Mean (SD)';", "PARAM=''; ROW='Mean (SD)';"))
         for lang, good, bad in [("r", r, r.replace('d$TRT01A=="Placebo"', 'd$SAFFL=="Y"')),
                                 ("sas", sas, sas.replace("ROW='n';", "NA=NA+NB; ROW='n';"))]:
             def submit(code):

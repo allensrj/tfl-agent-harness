@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from .common import HarnessError, canonical
 from .materials import dataset_reader
 from .row_definitions import shell_rows_with_ids
+from .reused.row_labels import normalize_row_label
 from .reused.statistical_checks import SUBJECT_PERCENT, as_count, check_percentage
 
 
@@ -152,10 +153,9 @@ def rules_for(spec, payload):
     table = payload["shell"]["table"]
     width = table["column_count"] - int(table.get("row_label_columns") or 1)
     rows = {r["row_id"] for r in shell_rows_with_ids(payload["shell"])}
-    from .reused.sas_reports import _normalize_row_label
     seen = set()
     for cell in rules.cells:
-        key = cell.section, cell.row_id, cell.column, tuple(map(_normalize_row_label, cell.preceding_labels))
+        key = cell.section, cell.row_id, cell.column, tuple(map(normalize_row_label, cell.preceding_labels))
         refs = {cell.numerator, cell.denominator_ref} - {None}
         if (key in seen or cell.column > width or refs - known or
                 cell.row_id is not None and cell.row_id not in rows):
@@ -213,12 +213,13 @@ def compute(rules, subject, paths):
 
 
 def _positions(rules, section, data, columns, shell):
-    from .reused.sas_reports import _normalize_row_label
     stubs = int(shell["table"].get("row_label_columns") or 1)
     rows = shell_rows_with_ids(shell)
-    labels = [_normalize_row_label(r["row_label"]) for r in rows]
-    output = [_normalize_row_label(" / ".join(str(v) for v in row if str(v or "").strip()))
+    # Identical joined text in different columns must not redirect a QC rule.
+    labels = [tuple(map(normalize_row_label, r["raw_row_labels"])) for r in rows]
+    output = [tuple(map(normalize_row_label, row))
               for row in zip(*(data[c] for c in columns[:stubs]))]
+    preceding = [" / ".join(filter(None, row)) for row in output]
     actual, expected = Counter(output), Counter(labels)
     resolved = {}
     for rule in rules.cells:
@@ -231,13 +232,13 @@ def _positions(rules, section, data, columns, shell):
             index = next(i for i, r in enumerate(rows) if r["row_id"] == rule.row_id)
             label = labels[index]
             candidates = [i for i, x in enumerate(output) if x == label]
-            prefix = [_normalize_row_label(v) for v in rule.preceding_labels]
+            prefix = [normalize_row_label(v) for v in rule.preceding_labels]
             if actual[label] == expected[label]:
                 row = candidates[labels[:index].count(label)]
-                if prefix and (row < len(prefix) or output[row-len(prefix):row] != prefix):
+                if prefix and (row < len(prefix) or preceding[row-len(prefix):row] != prefix):
                     raise ValueError(f"{location} 前置标签与冻结行位置不符。")
             else:
-                hits = [i for i in candidates if prefix and i >= len(prefix) and output[i-len(prefix):i] == prefix]
+                hits = [i for i in candidates if prefix and i >= len(prefix) and preceding[i-len(prefix):i] == prefix]
                 if len(hits) != 1:
                     raise ValueError(f"{location} 无法唯一定位展开行，请核对前置标签。")
                 row = hits[0]

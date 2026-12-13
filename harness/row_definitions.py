@@ -13,11 +13,12 @@ from pathlib import Path
 from typing import Any
 
 from .common import HarnessError, atomic_json, digest, read_json, safe_id
+from .reused.row_labels import clean_label, label_text
 from .reused.annotation_schema import _ROW_KINDS, validate_condition
 
 
 def _clean_text(value: Any) -> str:
-    return " ".join(str(value or "").split()).strip()
+    return " ".join(label_text(value).split())
 
 
 def shell_rows_with_ids(shell: dict[str, Any]) -> list[dict[str, Any]]:
@@ -34,7 +35,7 @@ def shell_rows_with_ids(shell: dict[str, Any]) -> list[dict[str, Any]]:
         if row.get("is_header"):
             continue
         cells = row.get("cells") or []
-        raw_stub = str(cells[stub_idx]) if stub_idx < len(cells) else ""
+        raw_stub = label_text(cells[stub_idx]) if stub_idx < len(cells) else ""
         first_line = next((line for line in raw_stub.splitlines() if line.strip()), "")
         lead = len(first_line) - len(first_line.lstrip(" ")) if first_line else 0
         if lead > 0:
@@ -49,9 +50,11 @@ def shell_rows_with_ids(shell: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         row_index = row.get("index", fallback_idx)
         row_id = f"row_{row_index}"
-        stub_parts = [_clean_text(c) for c in cells[:stub_count] if _clean_text(c)]
+        raw_labels = [label_text(c) for c in cells[:stub_count]]
+        raw_labels.extend([""] * (stub_count - len(raw_labels)))
+        stub_parts = [clean_label(c) for c in raw_labels if c.strip()]
         row_label = " / ".join(stub_parts) if stub_parts else f"Row {row_index + 1}"
-        raw_stub = str(cells[stub_idx]) if stub_idx < len(cells) else ""
+        raw_stub = label_text(cells[stub_idx]) if stub_idx < len(cells) else ""
         first_line = next((line for line in raw_stub.splitlines() if line.strip()), "")
         lead = len(first_line) - len(first_line.lstrip(" ")) if first_line else 0
         explicit_indent = row.get("indent_level")
@@ -73,6 +76,7 @@ def shell_rows_with_ids(shell: dict[str, Any]) -> list[dict[str, Any]]:
             "row_index": row_index,
             "row_label": row_label,
             "raw_row_label": raw_stub,
+            "raw_row_labels": raw_labels,
             "indent_level": indent_level,
             "section": section,
             "has_values": has_values,
@@ -91,14 +95,26 @@ def _compute_token(snapshot: str, task_id: str, rows_by_id: dict[str, dict[str, 
     return digest({"snapshot": snapshot, "tfl_id": task_id, "rows": rows_by_id})[:24]
 
 
+def _label_aliases(row, overrides):
+    """A frozen composite may be proposed with original or approved per-column labels."""
+    if not isinstance(overrides, dict):
+        raise HarnessError("SPEC_INVALID", "row_label_overrides 必须为对象。")
+    raw = row["raw_row_labels"]
+    original = " / ".join(_clean_text(c) for c in raw if c.strip())
+    mapped = " / ".join(clean_label(overrides.get(c.strip(), c)) for c in raw if c.strip())
+    return {v.casefold() for v in (row["row_label"], original, mapped) if v}
+
+
 def _seed_rows_from_spec(spec: dict[str, Any] | None, shell_rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Map existing spec row_definitions back to shell row_ids (by row_id, or by label + occurrence order)."""
     if not isinstance(spec, dict) or not isinstance(spec.get("row_definitions"), list):
         return {}
     valid_ids = {r["row_id"] for r in shell_rows}
     by_label: dict[str, list[str]] = {}
+    overrides = (spec.get("display") or {}).get("row_label_overrides") or {}
     for sr in shell_rows:
-        by_label.setdefault(sr["row_label"].casefold(), []).append(sr["row_id"])
+        for label in _label_aliases(sr, overrides):
+            by_label.setdefault(label, []).append(sr["row_id"])
 
     used: set[str] = set()
     seeded: dict[str, dict[str, Any]] = {}
@@ -418,19 +434,17 @@ def check_row_coverage(spec: dict[str, Any], task_payload: dict[str, Any], *, re
     else:
         # Legacy label + occurrence matching
         overrides = ((spec.get("display") or {}).get("row_label_overrides") or {})
-        reverse_overrides = {new.casefold(): old.casefold() for old, new in overrides.items() if isinstance(old, str) and isinstance(new, str)}
         available: dict[str, list[dict[str, Any]]] = {}
         for sr in shell_rows:
-            available.setdefault(sr["row_label"].casefold(), []).append(sr)
+            for label in _label_aliases(sr, overrides):
+                available.setdefault(label, []).append(sr)
         matched_ids: set[str] = set()
         for entry in row_defs:
             if not isinstance(entry, dict):
                 continue
             lbl = _clean_text(entry.get("row_label")).casefold()
-            lookup = reverse_overrides.get(lbl, lbl)
-            bucket = available.get(lookup)
-            if bucket:
-                matched = bucket.pop(0)
+            matched = next((r for r in available.get(lbl, ()) if r["row_id"] not in matched_ids), None)
+            if matched:
                 matched_ids.add(matched["row_id"])
         missing = [
             {"row_id": sr["row_id"], "row_label": sr["row_label"], "section": sr["section"]}
@@ -475,8 +489,7 @@ def bind_new_rows(spec, payload):
             if row is None:
                 raise HarnessError("SHELL_ROW_COVERAGE", "请为每一行填写冻结 Shell 中存在的 row_id。")
         label = row["row_label"]
-        if _clean_text(item.get("row_label")).casefold() not in {
-                label.casefold(), _clean_text(overrides.get(label, label)).casefold()}:
+        if clean_label(item.get("row_label")).casefold() not in _label_aliases(row, overrides):
             raise HarnessError("SHELL_ROW_COVERAGE", f"请按冻结行序填写 {row['row_id']} ({label})，或显式提供 row_id。")
         bound.append({**item, "row_id": row["row_id"]})
     if len(definitions) != len(rows):

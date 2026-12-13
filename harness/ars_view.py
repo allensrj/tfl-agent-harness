@@ -12,7 +12,11 @@ import re
 from typing import Any
 
 from .common import canonical, digest
+from .row_definitions import shell_rows_with_ids
+from .specs import shell_for_display
+from .reused.row_labels import label_text
 from .reused.sas_reports import (
+    _multi_stub_entries,
     _conditional_shell_labels,
     _dynamic_annotation_labels,
     _is_shell_placeholder_label,
@@ -380,17 +384,17 @@ def _classify_row(
     dynamic_labels: set[str],
     conditional_labels: set[str],
     required_set: set[str],
+    aliases: set[str],
 ) -> dict[str, Any]:
     norm = _normalize_row_label(label_raw)
-    has_values = any(str(c or "").strip() for c in shell_cells[stub_count:])
+    has_values = any(label_text(c).strip() for c in shell_cells[stub_count:])
     row_kind = (rd or {}).get("row_kind") or ""
     variables = list((rd or {}).get("variables") or [])
     cond_node = (rd or {}).get("condition")
     cond_human = human_condition(cond_node)
-    is_placeholder = _is_shell_placeholder_label(norm)
-    is_dynamic = is_placeholder or norm in dynamic_labels or (row_kind == "category" and not cond_human.startswith("=") and is_placeholder)
-    is_conditional = norm in conditional_labels
-    is_required = bool(norm and norm in required_set)
+    is_dynamic = any(_is_shell_placeholder_label(v) for v in aliases) or bool(aliases & dynamic_labels)
+    is_conditional = bool(aliases & conditional_labels)
+    is_required = bool(aliases & required_set)
 
     if not norm and not has_values:
         kind, badge, css = "spacer", "", "spacer"
@@ -440,66 +444,63 @@ def _classify_row(
     }
 
 
-def _infer_indent_level(row_dict: dict, label_raw: str, min_step: int) -> int:
-    explicit = row_dict.get("indent_level")
-    if isinstance(explicit, int) and explicit >= 0:
-        return explicit
-    first_line = next((line for line in str(label_raw).splitlines() if line.strip()), "")
-    lead = len(first_line) - len(first_line.lstrip(" ")) if first_line else 0
-    return 0 if lead <= 0 else max(1, round(lead / max(2, min_step)))
-
-
 def _build_annotated_rows(shell: dict, annotation: dict, data: dict) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Align Shell body rows 1-to-1 with row_definitions, returning (annotated_rows, extra_row_defs)."""
-    table = shell.get("table") or {}
+    display = annotation.get("display") or {}
+    displayed = shell_for_display(shell, display)
+    table = displayed.get("table") or {}
+    indexed = {row["row_index"]: row for row in shell_rows_with_ids(displayed)}
+    original = {row["row_index"]: row["row_label"] for row in shell_rows_with_ids(shell)} if displayed is not shell else {}
     stub_count = max(1, int(table.get("row_label_columns") or 1))
-    rows = [r for r in (table.get("rows") or []) if not r.get("is_header")]
+    body = [(i, r) for i, r in enumerate(table.get("rows") or []) if not r.get("is_header")]
+    stubs = [[label_text(c) for c in (r.get("cells") or [])[:stub_count]] for _, r in body]
+    _, composites = _multi_stub_entries(stubs)
     row_defs = list(data.get("row_definitions") or [])
-    required_set = {_normalize_row_label(x) for x in ((annotation.get("display") or {}).get("required_row_labels") or [])}
-    raw_shell_labels = [
-        _normalize_row_label((r.get("cells") or [""])[min(stub_count - 1, len(r.get("cells") or [""]) - 1)])
-        for r in rows
-    ]
+    required_set = {_normalize_row_label(x) for x in display.get("required_row_labels") or []}
+    raw_shell_labels = [_normalize_row_label(c) for row in stubs for c in row if c.strip()]
     dynamic_labels = _dynamic_annotation_labels(annotation, required_set)
     conditional_labels = _conditional_shell_labels(shell, annotation, raw_shell_labels, required_set)
 
-    # Queue row_definitions by normalized label so repeated labels (e.g. "Other", "Normal") align in order
+    # Use the frozen row index (including headers and spacers). Only legacy
+    # definitions without IDs may be consumed by label, in occurrence order.
+    by_id = {}
     queues: dict[str, list[tuple[int, dict]]] = {}
     for idx, rd in enumerate(row_defs):
         if not isinstance(rd, dict):
             continue
-        key = _normalize_row_label(rd.get("row_label") or "")
-        queues.setdefault(key, []).append((idx, rd))
-
-    positive_leads = []
-    for r in rows:
-        cells = r.get("cells") or []
-        label_idx = min(stub_count - 1, len(cells) - 1) if cells else 0
-        raw = str(cells[label_idx]) if cells else ""
-        first_line = next((line for line in raw.splitlines() if line.strip()), "")
-        lead = len(first_line) - len(first_line.lstrip(" ")) if first_line else 0
-        if lead > 0:
-            positive_leads.append(lead)
-    min_step = max(2, min(4, min(positive_leads))) if positive_leads else 2
+        if rd.get("row_id"):
+            by_id[rd["row_id"]] = (idx, rd)
+        else:
+            key = _normalize_row_label(rd.get("row_label") or "")
+            queues.setdefault(key, []).append((idx, rd))
 
     used_indices: set[int] = set()
     annotated: list[dict[str, Any]] = []
-    for r in rows:
+    for (idx, r), stub, composite in zip(body, stubs, composites):
         cells = list(r.get("cells") or [])
-        label_idx = min(stub_count - 1, len(cells) - 1) if cells else 0
-        label_raw = str(cells[label_idx]) if cells else ""
-        key = _normalize_row_label(label_raw)
-        rd = None
-        if key and queues.get(key):
-            rd_idx, rd = queues[key].pop(0)
-            used_indices.add(rd_idx)
+        parts = [c for c in stub if c.strip()]
+        leaf = parts[-1] if parts else ""
+        index = r.get("index", idx)
+        row = indexed.get(index, {})
+        label = row.get("row_label", "") if stub_count > 1 else leaf
+        original_label = original.get(index, "")
+        match = by_id.get(row.get("row_id"))
+        if not match:
+            for key in map(_normalize_row_label, (label, original_label, leaf)):
+                if key and queues.get(key):
+                    match = queues[key].pop(0)
+                    break
+        if match:
+            used_indices.add(match[0])
         entry = _classify_row(
-            label_raw, cells, stub_count, rd,
+            leaf, cells, stub_count, match[1] if match else None,
             dynamic_labels=dynamic_labels,
             conditional_labels=conditional_labels,
             required_set=required_set,
+            aliases=set(map(_normalize_row_label, parts)) | set(composite),
         )
-        entry["indent_level"] = _infer_indent_level(r, label_raw, min_step)
+        entry["label"] = label
+        entry["indent_level"] = row.get("indent_level", 0)
         annotated.append(entry)
 
     # Any row_definitions not matching a literal Shell row (e.g. concrete Visits replacing "Visit 1")
