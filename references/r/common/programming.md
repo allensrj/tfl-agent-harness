@@ -29,7 +29,7 @@
   - 必须显式使用 `spanning_header(from = ..., to = ..., label = ..., level = 1)` / `level = 2`（如 `spanning_header(from = K50, to = K125, label = "KarXT", level = 1)`；移位表用 `level = 1` 放 `Placebo\n(N = 8)`、`level = 2` 放 `Baseline`）；
   - 每个数据列的 `define()` **必须填写真实叶子列头**（如 `label = "Low\nn (%)"`、`label = "50/20 mg\n(N = 8)"`），**严禁把数据列写成 `label = ""` 或把子列头塞进 `titles()`**（静态检查与 PDF 验收均会直接判错拦截）。
 - **必须保留左侧行标签缩进层级**：Shell 正文行存在父子缩进时（参见 `body_rows[].indent_level` / `raw_row_label`），在 `final_df` 的行标签列保留对应前导空格（如一级缩进 `"  "` 或 `"    "`，二级缩进 `"    "` 或 `"        "`），不要把所有行拍平。
-- **多列行标签表（`row_label_columns > 1`）**：按 Shell 分列输出每个层级的行标签，前导分组列（如 `Parameter`、`Visit`、`Baseline Category`）仅在每个分组首行输出，后续同组行留空 `""`；严禁把左列标题重复写入右侧列，或把 `" / "` 拼接字符串塞进单个行标签列（后端跨全部行标签列联合校验 `required_row_labels`）。
+- **多列行标签表（`row_label_columns > 1`）**：按 Shell 分列输出每个层级的行标签，前导分组列（如 `Parameter`、`Visit`、`Baseline Category`）仅在每个分组首行输出，后续同组行留空 `""`；严禁把左列标题重复写入右侧列、把右列访视/子标题复制回左侧分组列，或把 `" / "` 拼接字符串塞进单个行标签列（后端跨全部行标签列及列内缩进层级联合校验 `required_row_labels`）。
 - **`sprintf()` 字面百分号**：格式串中显示 `%` 必须双写为 `%%`（例如 `"%s\n(N = %d)\nn (%%) [e]"`）。
 - **防 `left_join` 重名列静默冲突**：`ADCM`/`ADAE`/`ADLB` 等通常已自带 `ARM`/`TRT01P` 列；与 `ADSL` 合并治疗组时请重命名为独立列名（如 `adsl_pop %>% select(USUBJID, TRTGRP = TRT01P)`），避免产生 `ARM.x`/`ARM.y` 导致按组计数归零。
 - **防多基线（`BASETYPE`）双计**：`ADVS`/`ADEG`/`ADLB` 含 `BASETYPE` 时，研究基线与同日给药前基线可能同为 `AVISIT == "Baseline"` 且 `ABLFL == "Y"`；必须按获批标注显式过滤 `BASETYPE == ""`（研究基线）后再去重计数。

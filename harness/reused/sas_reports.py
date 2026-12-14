@@ -837,6 +837,7 @@ def _stub_paths(rows):
 def _multi_stub_entries(rows):
     """Return physical occurrences and composite aliases ending on a populated cell."""
     entries, composites = [], []
+    stack: list[tuple[tuple[int, int], str]] = []
     for i, (raw, (cells, path)) in enumerate(zip(rows, _stub_paths(rows))):
         aliases = {}
         for col, label in enumerate(cells):
@@ -845,11 +846,21 @@ def _multi_stub_entries(rows):
             expanded = raw[col].expandtabs(4)
             depth = (col, len(expanded) - len(expanded.lstrip()))
             entries.append((label, depth, i, col))
-            # A new leaf can refer to its current parent even if the parent cell is blank.
+            while stack and stack[-1][0] >= depth:
+                stack.pop()
+            stack.append((depth, label))
+            # Support both cross-column composites ("Parameter / Visit") and
+            # within-column indentation composites ("Baseline / n", "Parameter / Baseline / n").
+            if len(stack) > 1:
+                stack_parts = [lbl for _, lbl in stack]
+                for start in range(len(stack_parts) - 1):
+                    aliases[" / ".join(stack_parts[start:])] = (col, depth)
+            # Keep direct cross-column lineage ("Parameter / n") even when an
+            # intermediate unindented heading sits in the same column.
             if col:
-                parts = [v for v in path[:col+1] if v]
-                for start in range(len(parts)-1):
-                    aliases[" / ".join(parts[start:])] = (col, depth)
+                parts = [v for v in path[:col + 1] if v]
+                for start in range(len(parts) - 1):
+                    aliases.setdefault(" / ".join(parts[start:]), (col, depth))
         composites.append(aliases)
     return entries, composites
 
@@ -869,6 +880,12 @@ def _validate_stub_layout(rows, shell, annotation, required_norm, has_values):
     def fixed(value):
         return value and value not in dynamic and value not in conditional and not _is_shell_placeholder_label(value)
 
+    fixed_literals = [{v for v in literals[col] if fixed(v)} for col in range(width)]
+    # Shift tables share categories across baseline/post-baseline columns (e.g. Low/Normal/High or Grade 0..5).
+    shared_domain = {
+        (c, r) for c in range(width) for r in range(c + 1, width)
+        if literals[c] & literals[r]
+    }
     # Left-side repetitions are scoped to the enclosing groups. A shift table may
     # legitimately show "Normal" in two different columns on the same data row.
     allowances = Counter(path[:c+1] for cells, path in template
@@ -878,6 +895,8 @@ def _validate_stub_layout(rows, shell, annotation, required_norm, has_values):
                        for k in range(c) if cells[c] and cells[c] == cells[k]}
     previous = [""]*width
     repeats = [0]*width
+    seen_in_group = [Counter() for _ in range(width - 1)]
+    seen_right_headers = [set() for _ in range(width)]
     output = list(_stub_paths(rows))
     for i, (cells, path) in enumerate(output):
         for c, label in enumerate(cells):
@@ -892,11 +911,40 @@ def _validate_stub_layout(rows, shell, annotation, required_norm, has_values):
                 if (not has_values[i] and label == cells[k] and (c, k, label) not in duplicate_pairs
                         and label not in literals[c]):
                     raise ValueError(f"第 {i+1} 行将左列标题重复写入右侧行标签列（{label}）。")
-            if c < width-1 and grouped[c]:
-                repeats[c] = repeats[c]+1 if previous[c] == label else 1
-                if repeats[c] > max(1, allowances[path[:c+1]]):
-                    raise ValueError(f"前导分组列 {c+1} 在第 {i+1} 行重复出现（{label}），同组续行请留空。")
+            if c < width - 1:
+                for r in range(c + 1, width):
+                    if (c, r) in shared_domain or label in literals[c]:
+                        continue
+                    if label in seen_right_headers[r]:
+                        raise ValueError(
+                            f"第 {i+1} 行将第 {r+1} 列标题重复写入第 {c+1} 列（{label}），请按 Shell 分列不要跨列复制。"
+                        )
+                    if label in fixed_literals[r]:
+                        raise ValueError(
+                            f"第 {i+1} 行将属于第 {r+1} 列的行标签写入了第 {c+1} 列（{label}），请按 Shell 分列。"
+                        )
+                changed = label != previous[c]
+                if grouped[c]:
+                    repeats[c] = repeats[c] + 1 if not changed else 1
+                    limit = max(1, allowances[path[:c+1]])
+                    if repeats[c] > limit:
+                        raise ValueError(f"前导分组列 {c+1} 在第 {i+1} 行重复出现（{label}），同组续行请留空。")
+                    is_section_only = not has_values[i] and all(not cells[k] for k in range(c + 1, width))
+                    if is_section_only:
+                        if changed:
+                            seen_in_group[c].clear()
+                    else:
+                        seen_in_group[c][label] += 1
+                        if seen_in_group[c][label] > limit:
+                            raise ValueError(f"前导分组列 {c+1} 在第 {i+1} 行重复出现（{label}），同组续行请留空。")
+                if changed:
+                    for sub in range(c + 1, width - 1):
+                        seen_in_group[sub].clear()
             previous[c:] = [label] + [""]*(width-c-1)
+        if not has_values[i]:
+            for r in range(1, width):
+                if cells[r]:
+                    seen_right_headers[r].add(cells[r])
 
     # A dynamic example may be replaced, but an entire grouping column
     # common to all Shell rows cannot disappear from the display.

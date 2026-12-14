@@ -416,3 +416,169 @@ def test_pdf_continuation_keeps_parameter_and_visit_from_value_row(tmp_path):
     pages = PdfReader(path).pages
     assert len(pages) > 2
     assert all("Score / Baseline (Continued)" in p.extract_text() for p in pages[1:])
+
+
+def test_within_column_indent_composites_pass_clean_two_stub_and_reject_left_copy():
+    """Approved 'Baseline / n' composites must pass a clean 2-stub table and reject copying Visit into col 1."""
+    shell = _layout([
+        ("xxx (xx)", "Baseline", ""),
+        ("", "  n", "xx"),
+        ("", "  Mean (SD)", "xx.x (xx.xx)"),
+        ("", "Week 8", ""),
+        ("", "  n", "xx"),
+        ("", "  Mean (SD)", "xx.x (xx.xx)"),
+        ("", "Week 8 Change from Baseline", ""),
+        ("", "  n", "xx"),
+    ])
+    required = [
+        "Basophils (GI/L) / Baseline",
+        "Baseline / n",
+        "Baseline / Mean (SD)",
+        "Basophils (GI/L) / Week 8",
+        "Week 8 / n",
+        "Week 8 / Mean (SD)",
+        "Basophils (GI/L) / Week 8 Change from Baseline",
+        "Week 8 Change from Baseline / n",
+    ]
+    assert required_row_label_order_errors(shell, required) == []
+
+    # Order inversion on within-column composites must be detected at annotation time
+    inverted = [
+        "Basophils (GI/L) / Week 8",
+        "Week 8 / n",
+        "Basophils (GI/L) / Baseline",
+        "Baseline / n",
+    ]
+    assert required_row_label_order_errors(shell, inverted)
+
+    clean = [
+        ("Basophils (GI/L)", "Baseline", ""),
+        ("", "  n", "85"),
+        ("", "  Mean (SD)", "0.1 (0.04)"),
+        ("", "Week 2", ""),
+        ("", "  n", "83"),
+        ("", "  Mean (SD)", "0.0 (0.02)"),
+        ("", "Week 8", ""),
+        ("", "  n", "70"),
+        ("", "  Mean (SD)", "0.1 (0.03)"),
+        ("", "Week 8 Change from Baseline", ""),
+        ("", "  n", "68"),
+    ]
+    assert _check(clean, shell, required_labels=required) > 0
+    # 3-level composite "Parameter / Visit / Stat" is also recognized
+    assert _check(clean, shell, required_labels=["Basophils (GI/L) / Baseline / n", "Basophils (GI/L) / Week 8 / n"]) > 0
+
+    # Copying col 2 visit header ("Baseline", "Week 2") into col 1 + repeating Parameter must be rejected
+    copied_fixed = [
+        ("Basophils (GI/L)", "Baseline", ""),
+        ("Baseline", "  n", "85"),
+        ("", "  Mean (SD)", "0.1 (0.04)"),
+        ("Basophils (GI/L)", "Week 8", ""),
+        ("Week 8", "  n", "70"),
+        ("", "  Mean (SD)", "0.1 (0.03)"),
+        ("Basophils (GI/L)", "Week 8 Change from Baseline", ""),
+        ("Week 8 Change from Baseline", "  n", "68"),
+    ]
+    with pytest.raises(ValueError, match="重复写入第 1 列|写入了第 1 列"):
+        _check(copied_fixed, shell, required_labels=required)
+
+    # Dynamic col 2 visit header ("Week 2", not in Shell literals) copied into col 1 must also be rejected
+    copied_dynamic = [
+        ("Basophils (GI/L)", "Baseline", ""),
+        ("", "  n", "85"),
+        ("", "  Mean (SD)", "0.1 (0.04)"),
+        ("", "Week 2", ""),
+        ("Week 2", "  n", "83"),
+        ("", "  Mean (SD)", "0.0 (0.02)"),
+        ("", "Week 8", ""),
+        ("", "  n", "70"),
+        ("", "  Mean (SD)", "0.1 (0.03)"),
+        ("", "Week 8 Change from Baseline", ""),
+        ("", "  n", "68"),
+    ]
+    with pytest.raises(ValueError, match="重复写入第 1 列"):
+        _check(copied_dynamic, shell, required_labels=required)
+
+    # Non-consecutive repetition of Parameter in col 1 (interleaved with another col 1 label) must be rejected
+    non_consec = [
+        ("Basophils (GI/L)", "Baseline", ""),
+        ("Observed", "  n", "85"),
+        ("", "  Mean (SD)", "0.1 (0.04)"),
+        ("Basophils (GI/L)", "Week 8", ""),
+        ("", "  n", "70"),
+        ("", "  Mean (SD)", "0.1 (0.03)"),
+        ("", "Week 8 Change from Baseline", ""),
+        ("", "  n", "68"),
+    ]
+    with pytest.raises(ValueError, match="重复出现"):
+        _check(non_consec, shell)
+
+
+def test_non_consecutive_repeat_catches_missing_visit_and_allows_shift_sections():
+    # Missing visit in col 1 causing col 2 parameter to repeat non-consecutively under Baseline
+    threshold_shell = _layout([
+        ("Baseline", "Glucose (mmol/L)", ">ULN", "xx"),
+        ("", "Total Cholesterol (mmol/L)", ">ULN", "xx"),
+        ("Week 8", "Glucose (mmol/L)", ">ULN", "xx"),
+        ("", "", "|Percent Change| >= 10%", "xx"),
+    ])
+    missing_visit = [
+        ("Baseline", "Glucose (mmol/L)", ">ULN", "1"),
+        ("", "Total Cholesterol (mmol/L)", ">ULN", "2"),
+        ("", "Glucose (mmol/L)", ">ULN", "1"),  # missing "Week 2" in col 1
+        ("", "Total Cholesterol (mmol/L)", ">ULN", "2"),
+        ("Week 8", "Glucose (mmol/L)", ">ULN", "1"),
+        ("", "", "|Percent Change| >= 10%", "5"),
+    ]
+    with pytest.raises(ValueError, match="前导分组列 2.*重复出现"):
+        _check(missing_visit, threshold_shell)
+
+    # 3-stub shift table: section-only rows in col 1 legitimately reset col 1 visits across parameters,
+    # and shared shift categories across col 2/3 (e.g. Grade 2..5) remain allowed.
+    shift_shell = _layout([
+        ("Hematology", "", "", ""),
+        ("xxxx (xx)", "", "", ""),
+        ("Worst Post-Baseline [1]", "Low", "Low", "xx"),
+        ("", "", "Normal", "xx"),
+        ("", "Normal", "Low", "xx"),
+        ("", "", "Normal", "xx"),
+    ])
+    valid_shift = [
+        ("Hematology", "", "", ""),
+        ("Hemoglobin (mmol/L)", "", "", ""),
+        ("Worst Post-Baseline [1]", "Low", "Low", "1"),
+        ("", "", "Normal", "2"),
+        ("", "Normal", "Low", "3"),
+        ("", "", "Normal", "4"),
+        ("Hematocrit (1)", "", "", ""),
+        ("Worst Post-Baseline [1]", "Low", "Low", "1"),
+        ("", "", "Normal", "2"),
+        ("", "Normal", "Low", "3"),
+        ("", "", "Normal", "4"),
+    ]
+    assert _check(valid_shift, shift_shell) > 0
+
+    # Stray col 2 shift literal dumped into col 1 at the bottom of a shift table must be rejected
+    stray_shift = valid_shift + [("Low", "", "", "0")]
+    with pytest.raises(ValueError, match="写入了第 1 列"):
+        _check(stray_shift, shift_shell)
+
+    # CTCAE grade shift: Shell truncates col 2 to Grade 0..1 while col 3 shows Grade 0..5, Missing.
+    # Because col 2 and col 3 share domain literals (Grade 0..1), Grade 2 / Missing in col 2 must pass.
+    grade_shell = _layout([
+        ("xxxx (xx)", "Grade 0", "Grade 0", "xx"),
+        ("", "", "Grade 1", "xx"),
+        ("", "", "Grade 2", "xx"),
+        ("", "", "Missing", "xx"),
+        ("", "Grade 1", "Grade 0", "xx"),
+    ])
+    valid_grade = [
+        ("Hemoglobin", "Grade 0", "Grade 0", "1"),
+        ("", "", "Grade 1", "2"),
+        ("", "", "Grade 2", "0"),
+        ("", "", "Missing", "0"),
+        ("", "Grade 1", "Grade 0", "1"),
+        ("", "Grade 2", "Grade 0", "0"),
+        ("", "Missing", "Missing", "0"),
+    ]
+    assert _check(valid_grade, grade_shell) > 0

@@ -67,7 +67,7 @@ No Data 仅在材料规定的触发条件成立时显示。条件型提示记入
 ### 3. 编写与自审程序
 
 - 将草稿保存到 `work/R/<tfl_id>.R` 或 `work/SAS/<tfl_id>.sas`，也可直接把完整代码交给提交工具。
-- 多列行标签表（`row_label_columns > 1`）按 `body_rows[].raw_row_labels` 保留每列原文、缩进与续行空白。组合标签用于标注和验收，PDF 和 XPT 按 Shell 分列展示，禁止把左列标题复制到右列或把多列拼进单列。
+- 多列行标签表（`row_label_columns > 1`）按 `body_rows[].raw_row_labels` 保留每列原文、缩进与续行空白。组合标签用于标注和验收（同时覆盖跨列与列内缩进层级），PDF 和 XPT 按 Shell 分列展示，禁止把左列标题复制到右列、把右列访视/子标题复制回左侧分组列，或把多列拼进单列。
 - R Runner 已加载 I/O helper。使用 `tfl_read_adam()` 读数据，PDF 写到 `tfl_pdf_path()`，最终展示表通过 `tfl_export_xpt()` 导出。不要硬编码机器路径。多层表头或 8 列以上宽表（`has_multilevel_headers=true` / `recommended_pdf_mode="report_spec"`）优先在 `tfl_submit_r` 传入 `report_spec` 自动按 Shell 渲染跨列头；若直写 `reporter`，必须使用 `spanning_header(...)` 并填写每个叶子列的真实 `label`（严禁 `label = ""` 吞表头）。左侧行标签须按 `body_rows[].indent_level` / `raw_row_label` 保留前导空格缩进。
 - SAS 从 `/work/input_file/Dataset` 读取标注批准的数据。XPT 用明确的文件路径及 Schema 的 `sas_member`，SAS7BDAT 可用普通 LIBNAME。兼容性以 OpenSAS 0.9.1 参考为准。需要尚未支持的统计方法时，向用户说明限制并核实任何替代实现。
 - SAS 把展示数据写入 `/work/output/data/final.xpt`。用 `report_spec` 声明标题、脚注及真实 XPT 展示列，页面固定横版。表头 `N = {N}` 通过 `header_n.column` 读取实算分母，可用 `where_column` 与 `where_value` 唯一定位一行。
