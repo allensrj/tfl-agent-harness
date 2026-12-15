@@ -80,7 +80,7 @@ def test_subject_bounds(label, value):
 def test_baseline_footnote_pairs(heading):
     data = {"ROW": [heading, "n", "Mean (SD)", "Day 1", "n", "Mean (SD)",
                     "Change from Baseline", "n", "Mean (SD)"],
-            "P": ["", "2", "1 (2)", "", "4", "1 (2)", "", "4", "1 (2)"]}
+            "P": ["", "2", "1.0 (2.0)", "", "4", "1.0 (2.0)", "", "4", "1.0 (2.0)"]}
     with pytest.raises(ValueError, match="Baseline"):
         validate_summary_blocks_by_columns(data, list(data), {})
     data["P"][-2] = "2"

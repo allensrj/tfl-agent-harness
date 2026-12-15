@@ -191,7 +191,7 @@ def test_docx_vmerge_shift_headers_annotated_shell_and_wide_report_pdf(tmp_path)
         vl = c["validation_label"]
         spec_cols.append({"name": nm, "label": f"{vl} (N={{N}})", "header_n": {"column": f"N{i}"}})
         headers.append(f"{vl} (N={8 if i <= 4 else 24})")
-        data[nm] = ["", "12 (100.0)", "12 (100.0)", "", "10 (100.0)", "10 (100.0)"]
+        data[nm] = ["", "12 (100)", "12 (100)", "", "10 (100)", "10 (100)"]
         data[f"N{i}"] = [8 if i <= 4 else 24] * 6
     pdf_path = tmp_path / "shift_13col.pdf"
     res = render_tfl_pdf(data, ReportSpec(title="ECG Shift", columns=spec_cols, footnotes=[]), headers, pdf_path, shell=shell, study_id="STUDY-1")
@@ -262,12 +262,12 @@ def test_r_static_rejects_blank_data_headers_and_pdf_checks_catch_eaten_headers_
         "",
         "Visit                         Placebo (N = 8)",
         "Worst-Case Post-Baseline [1]",
-        "    Normal                    0 (0.0)    0 (0.0)    0 (0.0)    0 (0.0)",
-        "    Abnormal, NCS             0 (0.0)    0 (0.0)    0 (0.0)    0 (0.0)",
-        "    Total                     0 (0.0)    0 (0.0)    0 (0.0)    0 (0.0)",
+        "    Normal                    0    0    0    0",
+        "    Abnormal, NCS             0    0    0    0",
+        "    Total                     0    0    0    0",
         "Day 7",
-        "    Normal                    4 (100.0)  0 (0.0)    0 (0.0)    4 (100.0)",
-        "    Total                     4 (100.0)  0 (0.0)    0 (0.0)    4 (100.0)",
+        "    Normal                    4 (100)  0    0    4 (100)",
+        "    Total                     4 (100)  0    0    4 (100)",
     ])
     res = verify_pdf(pdf_path, shell)
     by_check = {item["check"]: item for item in res["issues"]}

@@ -49,8 +49,8 @@ def prepare_report_spec(config, task, expectations):
     return errors, reports
 
 
-def prepare(code, config, task, expectations):
-    errors = static_sas(code)
+def prepare(code, config, task, expectations, *, require_header: bool = True):
+    errors = static_sas(code, require_header=require_header, task_id=task.get("id"))
     spec_errors, reports = prepare_report_spec(config, task, expectations)
     issues = [{"check": check, "severity": "error", "message": message}
               for check, messages in (("sas_preflight", errors), ("sas_report_spec", spec_errors))

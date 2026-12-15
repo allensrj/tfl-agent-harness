@@ -10,9 +10,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from harness.common import HarnessError, atomic_json, file_hash, read_json
 from harness.service import dispatch
-from scripts.create_demo import create_demo
+from scripts.create_demo import create_demo, demo_program
 
-PROGRAM = """
+PROGRAM = demo_program("""
 libname src xport '/work/input_file/Dataset/adsl.xpt';
 data work.safety;
   set src.pilot;
@@ -51,7 +51,7 @@ libname first xport '/work/output/data/final.xpt';
 data first.final; set work.display; run;
 libname second xport '/work/output/data/copy.xpt';
 data second.final; set work.display; run;
-""".strip()
+""".strip(), "sas")
 
 
 def run(directory):

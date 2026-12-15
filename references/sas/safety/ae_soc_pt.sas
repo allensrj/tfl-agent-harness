@@ -1,3 +1,20 @@
+/*****************************************************************************
+* Program Name    : ae_soc_pt.sas
+* Author          : GPT-6 (tfl-agent-harness)
+* Create Date     : 2026-12-16
+* Program Purpose : Generate TEAE incidence by SOC and PT (Safety Population).
+* ----------------------------------------------------------------------------
+* Implementation Notes:
+*   1. Input Datasets & Filtering:
+*      - Filter ADSL by SAFFL = 'Y' and join treatment-emergent ADAE records by USUBJID.
+*   2. Column Grouping & Denominators:
+*      - Column header N counts distinct ADSL subjects by TRT01AN codes 1 and 2 plus pooled Overall.
+*   3. Row Variables & Definitions:
+*      - Count distinct subjects independently at total, AESOC and nested AEDECOD levels.
+*   4. Formatting & Output:
+*      - Apply ironclad TFL rounding; export display XPT and render the landscape PDF.
+*****************************************************************************/
+
 /* SAFETY: total -> SOC -> PT, independently deduplicated at each level.
    Example order: Overall subject incidence descending, then full SOC/PT text.
    Replace this order if the current Shell/Tracker specifies another one. */

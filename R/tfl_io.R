@@ -57,3 +57,80 @@ tfl_round_display <- function(x, digits = 1L) {
   value[!is.na(value) & value == 0] <- 0
   value
 }
+
+# Infer d once per parameter from original values pooled across arms and visits.
+tfl_infer_precision <- function(x, max_digits = 3L) {
+  stopifnot(length(max_digits) == 1L, max_digits >= 0, max_digits == trunc(max_digits))
+  cap <- as.integer(min(3L, max_digits))
+  x <- x[is.finite(x)]
+  for (d in 0L:cap) {
+    rounded <- round(x, d)
+    tolerance <- 2 * .Machine$double.eps * pmax(abs(x), abs(rounded))
+    if (all(abs(x - rounded) <= tolerance)) return(d)
+  }
+  cap
+}
+
+tfl_fmt_num <- function(x, digits = 1L, na_str = "NE") {
+  out <- sprintf("%.*f", as.integer(digits), tfl_round_display(as.numeric(x), digits))
+  out[!is.finite(x)] <- na_str
+  out
+}
+
+tfl_fmt_pct <- function(n, N) {
+  len <- max(length(n), length(N))
+  if (len == 0L) return(character(0))
+  n <- rep_len(as.double(n), len)
+  N <- rep_len(as.double(N), len)
+  stopifnot(all(is.finite(n) & n == trunc(n) & n >= 0),
+            all(is.na(N) | (is.finite(N) & N == trunc(N) & (N == 0 | N >= n))))
+  out <- character(len)
+  miss_den <- is.na(N) | N == 0
+  out[miss_den] <- "(NE)"
+  pos <- !miss_den & n > 0
+  out[pos & n == N] <- "(100)"
+  mid <- pos & n < N
+  lt <- mid & (1000 * n < N)
+  gt <- mid & (1000 * (N - n) < N)
+  out[lt] <- "(<0.1)"
+  out[gt] <- "(>99.9)"
+  reg <- mid & !lt & !gt
+  if (any(reg)) {
+    nn <- n[reg]
+    dd <- N[reg]
+    # Use the integer remainder for half-away rounding, before formatting.
+    tenths <- (1000 * nn) %/% dd
+    tenths <- tenths + as.double(2 * ((1000 * nn) %% dd) >= dd)
+    out[reg] <- paste0("(", sprintf("%.1f", tenths / 10), ")")
+  }
+  out
+}
+
+tfl_fmt_npct <- function(n, N, events = NULL) {
+  len <- max(length(n), length(N), if (is.null(events)) 0L else length(events))
+  if (len == 0L) return(character(0))
+  n <- rep_len(as.double(n), len)
+  N <- rep_len(as.double(N), len)
+  pct <- tfl_fmt_pct(n, N)
+  out <- paste0(sprintf("%.0f", n), ifelse(nzchar(pct), " ", ""), pct)
+  if (!is.null(events)) {
+    events <- rep_len(as.double(events), len)
+    stopifnot(all(is.finite(events) & events == trunc(events) & events >= n),
+              all(n != 0 | events == 0))
+    out <- paste0(out, " [", sprintf("%.0f", events), "]")
+  }
+  out
+}
+
+tfl_fmt_pvalue <- function(p, na_str = "NE") {
+  stopifnot(all(is.na(p) | (p >= 0 & p <= 1)))
+  out <- tfl_fmt_num(p, 4L, na_str)
+  out[!is.na(p) & p < 0.0001] <- "<0.0001"
+  out
+}
+
+tfl_fmt_ratio <- function(x, na_str = "NE") tfl_fmt_num(x, 2L, na_str)
+
+tfl_fmt_ci <- function(lower, upper, digits = 1L, sep = ", ", na_str = "NE") {
+  paste0("(", tfl_fmt_num(lower, digits, na_str), sep, tfl_fmt_num(upper, digits, na_str), ")")
+}

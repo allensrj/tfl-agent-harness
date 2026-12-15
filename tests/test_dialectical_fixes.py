@@ -19,7 +19,7 @@ from harness.reused.sas_reports import static_sas
 from harness.runner import _redact_diagnostic, check_outputs
 from harness.service import dispatch
 from harness.store import Store
-from scripts.create_demo import create_demo
+from scripts.create_demo import create_demo, demo_program
 from scripts.extend_attempts import extend
 
 
@@ -123,7 +123,7 @@ def test_direct_r_requires_renderer_for_acceptance_variants(approved, monkeypatc
     path = sas_workflow.acceptance_path(Project(root), version["tfl_id"], language="r")
     atomic_json(path, {"schema_version": 1, "reference": "synthetic QC", "reports": reports})
     monkeypatch.setattr("harness.runner.image_info", lambda *a, **kw: pytest.fail("Direct R reached sandbox"))
-    report = dispatch(str(root), "submit", {**version, "code": "print(25)"})
+    report = dispatch(str(root), "submit", {**version, "code": demo_program("print(25)")})
     assert report["failure_stage"] == "static"
     assert any(issue.get("check") == "r_report_spec" for issue in report["static"]["issues"])
 
@@ -152,7 +152,7 @@ def make_xpt(path, value, label="Event"):
 @pytest.mark.parametrize(("label", "value", "passes"), [
     ("Event", "7 (87.5) [12]", True), ("Screen Failure", "4 (66.7)", True), ("Event", "9 (90.0)", False),
     ("Event", "9 (112.5)", False), ("Event", "-1 (10.0)", False), ("Event", "5 (105.0)", False),
-    ("Number of TEAEs", "12 (100.0)", True), ("Baseline - Mean (SD)", "12 (1.2)", True),
+    ("Number of TEAEs", "12 (100)", True), ("Baseline - Mean (SD)", "12.0 (1.2)", True),
 ])
 def test_subject_bounds_apply_in_both_output_paths(tmp_path, label, value, passes):
     task = report_task(check_subject_counts=True)
@@ -210,7 +210,7 @@ def test_zero_continuation_requires_per_section_opt_in_and_nonzero_table(tmp_pat
     assert not errors
     output = tmp_path / "outputs"
     make_xpt(output / "output.xpt", main)
-    make_xpt(output / "ortho.xpt", "0 (0.0)")
+    make_xpt(output / "ortho.xpt", "0")
     result, sources = sas_workflow.check(tmp_path, task, reports, None, xpt_dir=output, primary_xpt="output.xpt")
     assert (result["status"] == "pass") is passes, result
     if passes:
@@ -265,7 +265,7 @@ def test_snapshot_rollback_restores_manifest_membership_and_resets_approval(appr
     root, version = approved
     task_id = version["tfl_id"]
     initial = dispatch(str(root), "status", {})["tasks"][0]["snapshot"]
-    previous = dispatch(str(root), "submit", {**version, "code": 'system("invalid")'})
+    previous = dispatch(str(root), "submit", {**version, "code": demo_program('system("invalid")')})
     extend(Project(root), task_id, "r", version["spec_hash"], 8)
     docx = root / "shell/shell.docx"
     csv = root / "tracker/tracker.csv"
@@ -395,7 +395,7 @@ def test_sas_critical_warnings_block_checks_and_publication(approved, monkeypatc
 
     monkeypatch.setattr("harness.runner.execute", fake_run)
     monkeypatch.setattr("harness.sas_workflow.check", fake_check)
-    result = dispatch(str(root), "submit", {**version, "language": "sas", "code": "data work.demo; x=1; run;",
+    result = dispatch(str(root), "submit", {**version, "language": "sas", "code": demo_program("data work.demo; x=1; run;", "sas"),
                                           "report_spec": config, "compact": True})
     if critical:
         assert result["failure_stage"] == "sas_warning", result

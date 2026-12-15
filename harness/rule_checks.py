@@ -268,7 +268,7 @@ def _verify_cell(rule, location, counts, data, limits, row, column):
     match = SUBJECT_PERCENT.fullmatch(value)
     if not match or int(match[1]) != n or ((match[3] is not None) != (rule.format == "n_pct_events")):
         raise ValueError(f"{location} 与获批格式或去重人数 {n} 不符。")
-    if match[3] is not None and int(match[3]) != events:
+    if match[3] is not None and (int(match[3]) != events or (n == 0 and events != 0)):
         raise ValueError(f"{location} 事件数与独立核验不符。")
     check_percentage(n, denom, match[2], location)
 

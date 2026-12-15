@@ -54,7 +54,7 @@ def test_report_spec_all_zero_table_is_blocking_unless_approved(tmp_path, r_mode
     output_dir = tmp_path / ("outputs" if r_mode else "outputs/data")
     primary_xpt = "output.xpt" if r_mode else "final.xpt"
     output_dir.mkdir(parents=True)
-    pyreadstat.write_xport(pd.DataFrame({"ROW": ["Event", "Other"], "VALUE": ["0 (0.0)", "0"], "N1": [8, 8]}),
+    pyreadstat.write_xport(pd.DataFrame({"ROW": ["Event", "Other"], "VALUE": ["0", "0"], "N1": [8, 8]}),
                            output_dir / primary_xpt, file_format_version=5)
     kwargs = {"xpt_dir": output_dir, "primary_xpt": primary_xpt} if r_mode else {}
     result, outputs = sas_workflow.check(tmp_path, task, reports, None, **kwargs)
@@ -216,7 +216,7 @@ def test_shift_table_enforces_category_and_arm_conservation(leaves, matrix):
     shell, cols, data = shift_table(leaves, matrix=matrix)
     assert check_statistical_relationships(data, cols, shell, {}) == 7
 
-    data["K3"][0] = "0 (0.0)"
+    data["K3"][0] = "0"
     with pytest.raises(ValueError, match="Normal／KarXT 的 Total 为 0.*应为 4"):
         check_statistical_relationships(data, cols, shell, {"allow_all_zero": True})
 
@@ -240,13 +240,13 @@ def test_all_zero_overall_column_with_nonzero_arm(multi):
         data = {name: values[:2] for name, values in data.items()}
         for name in cols:
             if name.startswith("O"):
-                data[name][0] = "0 (0.0)"
+                data[name][0] = "0"
         # These limits establish an overlapping cohort so additivity does not apply.
         limits = {name: 10 for name in cols[1:]}
     else:
         cols = ["ROW", "P", "K", "O"]
         shell = {"table": {"columns": [{"header": h} for h in ("Statistic", "Placebo", "KarXT", "Overall")]}}
-        data = {"ROW": ["Subjects with IPD", "Rare AE"], "P": ["0 (0.0)", "0"],
+        data = {"ROW": ["Subjects with IPD", "Rare AE"], "P": ["0", "0"],
                 "K": ["2 (5.0)", "1"], "O": ["0.0", ""]}
         limits = None
     with pytest.raises(ValueError, match="all_zero_overall_column"):
@@ -275,7 +275,7 @@ def test_continuous_summary_checks_whole_parameter_and_ignores_inactive_columns(
 
 
 def test_continuous_summary_accepts_top_level_visits_without_parameter_headings():
-    data = {"ROW": ["Day 1", "n", "Median", "Day 7", "n", "Median"], "K": ["", "0", "NE", "", "2", "3"]}
+    data = {"ROW": ["Day 1", "n", "Median", "Day 7", "n", "Median"], "K": ["", "0", "NE", "", "2", "3.0"]}
     assert validate_summary_blocks_by_columns(data, list(data), {}) == 2
 
 
@@ -540,15 +540,15 @@ def test_summary_blocks_rejects_all_zero_baseline_when_other_blocks_nonzero():
             "    Baseline", "        n", "        Mean (SD)",
             "    Day 3 - 2 h", "        Change from Predose [1]", "            n", "            Mean (SD)",
         ],
-        "PBO": ["", "", "0", "NE", "", "", "8", "1.20 (2.100)"],
-        "KRX": ["", "", "0", "NE", "", "", "24", "2.30 (3.100)"],
+        "PBO": ["", "", "0", "NE", "", "", "8", "1.20 (2.10)"],
+        "KRX": ["", "", "0", "NE", "", "", "24", "2.30 (3.10)"],
     }
     with pytest.raises(ValueError, match="Baseline"):
         validate_summary_blocks_by_columns(data, ["LBL", "PBO", "KRX"], shell)
 
     # Non-zero Baseline passes cleanly
-    data["PBO"][2], data["PBO"][3] = "8", "112.00 (7.100)"
-    data["KRX"][2], data["KRX"][3] = "24", "115.00 (8.200)"
+    data["PBO"][2], data["PBO"][3] = "8", "112.00 (7.10)"
+    data["KRX"][2], data["KRX"][3] = "24", "115.00 (8.20)"
     assert validate_summary_blocks_by_columns(data, ["LBL", "PBO", "KRX"], shell) >= 4
 
 

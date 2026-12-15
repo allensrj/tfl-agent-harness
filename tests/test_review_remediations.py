@@ -35,7 +35,7 @@ from harness.runner import _extract_r_errors, _redact_diagnostic, check_outputs,
 from harness.service import dispatch
 from harness.shell_annotation import public_result, review_revision
 from harness.specs import annotation_warnings, flag_coding_errors, validate_spec
-from scripts.create_demo import create_demo
+from scripts.create_demo import create_demo, demo_program
 
 
 # ---- P0-2: Define-XML 2.0 namespace + ValueListDef + CodeList Decode ----
@@ -186,10 +186,10 @@ def test_statistical_checks_continuous_event_counts_and_ci():
     ]}}
     data = {
         "ROW": ["n", "Mean (SD)", "Median", "Any TEAE", "95% CI"],
-        "A": ["4", "55 (12.9)", "55", "2 (50.0%) [3]", "[1.2, 4.5]"],
-        "B": ["4", "45 (12.9)", "45", "1 (25.0%) [1]", "(2.0 to 5.0)"],
-        "T": ["8", "50 (12.9)", "50", "3 (37.5%) [4]", "(1.5, 4.8)"],
-        "P": ["", "0.21", "0.33", "0.50", ""],
+        "A": ["4", "55.0 (12.9)", "55.0", "2 (50.0) [3]", "[1.2, 4.5]"],
+        "B": ["4", "45.0 (12.9)", "45.0", "1 (25.0) [1]", "(2.0 to 5.0)"],
+        "T": ["8", "50.0 (12.9)", "50.0", "3 (37.5) [4]", "(1.5, 4.8)"],
+        "P": ["", "0.2100", "0.3300", "0.5000", ""],
     }
     # Must NOT false-fail on Median (55+45!=50) or Mean (SD) (55+45!=50), and MUST check AE [m] & CI!
     checked = check_statistical_relationships(data, ["ROW", "A", "B", "T", "P"], shell, {"check_group_totals": True})
@@ -202,7 +202,7 @@ def test_statistical_checks_continuous_event_counts_and_ci():
 
     # Invalid AE [m] total must fail
     data["A"][4] = "[1.2, 4.5]"
-    data["T"][3] = "9 (99.0%) [9]"
+    data["T"][3] = "9 (99.0) [9]"
     with pytest.raises(ValueError, match="Overall 人数 9"):
         check_statistical_relationships(data, ["ROW", "A", "B", "T", "P"], shell, {"check_group_totals": True})
 
@@ -387,7 +387,7 @@ def test_r_submit_with_deterministic_report_spec_and_data_cleanup(tmp_path, monk
     monkeypatch.setattr("harness.runner.execute_r", fake_r)
     result = dispatch(str(root), "submit", {
         "tfl_id": "01_14_1_1", "spec_hash": saved["spec_hash"],
-        "code": "library(dplyr)\ntfl_export_xpt(df)",
+        "code": demo_program("library(dplyr)\ntfl_export_xpt(df)"),
         "report_spec": {
             "title": "Demographics - Age",
             "columns": [
@@ -645,7 +645,7 @@ def test_validate_display_row_labels_placeholders_conditionals_and_punctuation()
     }
     xpt_disp = {
         "ROW": ["Number of Screened", "Investigator's Decision", "Treatment Compliance", "Dosing & Administration"],
-        "OVR": ["132", "0 (0.0)", "1 (3.1)", "1 (3.1)"],
+        "OVR": ["132", "0", "1 (3.1)", "1 (3.1)"],
     }
     assert validate_display_row_labels(
         xpt_disp, ["ROW", "OVR"], disp_shell,

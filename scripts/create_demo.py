@@ -8,6 +8,24 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
+def demo_program(code, language="r"):
+    """Attach the methodology record for the synthetic age table used in smoke tests."""
+    from harness.reused.program_header import program_header_contract
+
+    header = program_header_contract("01_14_1_1", language, title="the age table", population="Safety Set",
+                                     host_context={"model": "GPT-6"})
+    details = (
+        "Select ADSL subjects with SAFFL = 'Y', keyed by USUBJID.",
+        "Use distinct ADSL subjects per TRT01A arm (Placebo and Active) for header N.",
+        "Summarize AGE with n, mean (SD), median, minimum and maximum.",
+        "Use ironclad TFL rounding for the display XPT and landscape PDF.",
+    )
+    text = header["template"]
+    for prompt, detail in zip(header["required_notes"].values(), details):
+        text = text.replace(f"<{prompt}>", detail)
+    return text + "\n" + code
+
+
 def create_demo(directory: Path):
     import pandas as pd
     import pyreadstat

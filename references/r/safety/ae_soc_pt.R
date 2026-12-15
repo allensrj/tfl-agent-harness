@@ -1,15 +1,26 @@
+# ============================================================================
+# Program Name    : ae_soc_pt.R
+# Author          : GPT-6 (tfl-agent-harness)
+# Create Date     : 2026-12-16
+# Program Purpose : Generate TEAE incidence by SOC and PT (Safety Set).
+# ----------------------------------------------------------------------------
+# Implementation Notes:
+#   1. Input Datasets & Filtering:
+#      - Filter ADSL by SAFFL = 'Y' and ADAE by SAFFL and TRTEMFL = 'Y'.
+#   2. Column Grouping & Denominators:
+#      - Column header N counts distinct ADSL subjects by TRT01A, plus Overall. Compare event TRTA to each arm.
+#   3. Row Variables & Definitions:
+#      - Count distinct USUBJID separately for any TEAE, each AEBODSYS and nested AEDECOD.
+#   4. Formatting & Output:
+#      - Apply ironclad TFL rounding; export display XPT and render the landscape PDF.
+# ============================================================================
+
 # Prefer tfl_submit_r(report_spec=...) for PDF. The reporter block illustrates direct rendering.
 # Example: Treatment-Emergent Adverse Events by System Organ Class (SOC) and Preferred Term (PT).
 # Aggregate Overall, SOC, and PT levels independently from the full event set before combining.
 library(haven)
 library(dplyr)
 library(reporter)
-
-fmt_npct <- function(n, N) {
-  if (N == 0L) return(sprintf("%d (NE)", n))
-  if (n == 0L) return("0")
-  sprintf("%d (%.1f)", n, round(100 * n / N + 1e-12, 1))
-}
 
 adsl <- tfl_read_adam("ADSL") %>% filter(SAFFL == "Y")
 study_id <- paste(unique(na.omit(adsl$STUDYID)), collapse = ", ")
@@ -27,9 +38,9 @@ n_all <- nrow(adsl)
 
 summarize_level <- function(df_sub, label) {
   vals <- vapply(seq_along(groups), function(i) {
-    fmt_npct(n_distinct(df_sub$USUBJID[df_sub$TRTA == groups[i]]), ns[i])
+    tfl_fmt_npct(n_distinct(df_sub$USUBJID[df_sub$TRTA == groups[i]]), ns[i])
   }, character(1))
-  c(label, vals, fmt_npct(n_distinct(df_sub$USUBJID), n_all))
+  c(label, vals, tfl_fmt_npct(n_distinct(df_sub$USUBJID), n_all))
 }
 
 rows <- list(summarize_level(adae, "Any TEAE"))

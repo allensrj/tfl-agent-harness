@@ -19,7 +19,7 @@ from harness.reused.sas_reports import (ReportSpec, DisplayMismatch, validate_ce
                                          validate_summary_blocks_by_columns, render_report)
 from harness.reused.statistical_checks import check_statistical_relationships
 from harness.service import dispatch, summarize_progress, partial_cover
-from scripts.create_demo import create_demo
+from scripts.create_demo import create_demo, demo_program
 from test_p0_p1_guards import shift_table
 from test_workflow import demo_r_report
 
@@ -56,8 +56,8 @@ def test_count_only_shell_no_synthetic_header(tmp_path):
 def test_paired_n_is_per_parameter_and_arm(baseline, change):
     data = {"ROW": ["BP", "  Baseline", "    n", "    Mean (SD)", "  Day 1", "    n", "    Mean (SD)",
                     "    Change from Baseline", "      n", "      Mean (SD)"],
-            "P": ["", "", str(baseline), "1 (2)" if baseline else "NE", "", "32", "1 (2)", "", str(change), "1 (2)"],
-            "K": ["", "", "32", "1 (2)", "", "32", "1 (2)", "", "32", "1 (2)"]}
+            "P": ["", "", str(baseline), "1.0 (2.0)" if baseline else "NE", "", "32", "1.0 (2.0)", "", str(change), "1.0 (2.0)"],
+            "K": ["", "", "32", "1.0 (2.0)", "", "32", "1.0 (2.0)", "", "32", "1.0 (2.0)"]}
     if baseline < change:
         with pytest.raises(ValueError, match="Baseline"):
             validate_summary_blocks_by_columns(data, list(data), {})
@@ -82,15 +82,15 @@ def test_shift_totals_and_percentages():
     shell["table"]["rows"] = [{"cells": ["Total"]+["xx (xx.x)"]*12}]
     data = {"ROW": ["Day 1", "Low", "Normal", "High", "Total"]}
     for col, n in zip(cols[1:], [1, 1, 1, 3]*2+[2, 2, 2, 6]):
-        data[col] = ["", f"{n} (50.0)", f"{n} (50.0)", "0 (0.0)", f"{2*n} (100.0)"]
+        data[col] = ["", f"{n} (50.0)", f"{n} (50.0)", "0", f"{2*n} (100)"]
     check_statistical_relationships(data, cols, shell, {})
     data["P0"][4] = ""
     with pytest.raises(ValueError, match="Total 缺失"):
         check_statistical_relationships(data, cols, shell, {})
-    data["P0"][4] = "3 (100.0)"
+    data["P0"][4] = "3 (100)"
     with pytest.raises(ValueError, match="分类合计"):
         check_statistical_relationships(data, cols, shell, {})
-    data["P0"][4] = "2 (100.0)"
+    data["P0"][4] = "2 (100)"
     data["P0"][1] = "1 (30.0)"
     with pytest.raises(ValueError, match="百分比"):
         check_statistical_relationships(data, cols, shell, {})
@@ -216,7 +216,7 @@ def pipeline(tmp_path, monkeypatch):
     def send(lang="r", bad=False, report=None, **kwargs):
         name = "bad" if bad else "demo"
         code = f"tfl_export_xpt({name})" if lang == "r" else f"data work.{name}; x=1; run;"
-        return op("submit", language=lang, code=code, report_spec=report or demo_r_report(), **version, **kwargs)
+        return op("submit", language=lang, code=demo_program(code, lang), report_spec=report or demo_r_report(), **version, **kwargs)
     return op, send, calls, tid
 
 
@@ -282,7 +282,7 @@ def test_preflight_and_cache_preserve_execution_budget(pipeline):
 def test_pdf_continuation_repeats_parent(tmp_path):
     from harness.reused.report_pdf import render_tfl_pdf
     rows = ["Blood pressure", "  Day 1"] + ["    Change from Baseline", "      n", "      Mean (SD)"]*35
-    data = {"ROW": rows, "X": ["", ""]+["", "8", "1 (2)"]*35}
+    data = {"ROW": rows, "X": ["", ""]+["", "8", "1.0 (2.0)"]*35}
     path = tmp_path / "continuation.pdf"
     spec = ReportSpec(title="Vitals", columns=[{"name": "ROW", "label": "Parameter"}, {"name": "X", "label": "Arm"}])
     render_tfl_pdf(data, spec, ["Parameter", "Arm"], path)
@@ -382,7 +382,7 @@ def test_reporter_n_aligns_to_merged_or_partial_headers():
 @pytest.mark.parametrize("direct_reporter", [True, False])
 def test_count_only_and_forbidden_zero_have_same_rules_on_both_paths(direct_reporter):
     shell = {"table": {"rows": [{"cells": ["Screened", "", "xx"]}]}}
-    data = {"ROW": ["Screened"], "A": ["0"], "B": ["8 (100.0)"]}
+    data = {"ROW": ["Screened"], "A": ["0"], "B": ["8 (100)"]}
     with pytest.raises(DisplayMismatch) as error:
         validate_cell_patterns(data, list(data), shell, direct_reporter=direct_reporter)
     assert [x["column"] for x in error.value.cells] == ["A", "B"]

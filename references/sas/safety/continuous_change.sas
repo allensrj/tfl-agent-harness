@@ -1,3 +1,20 @@
+/*****************************************************************************
+* Program Name    : continuous_change.sas
+* Author          : GPT-6 (tfl-agent-harness)
+* Create Date     : 2026-12-16
+* Program Purpose : Generate SYSBP observed and change summaries (Safety Population).
+* ----------------------------------------------------------------------------
+* Implementation Notes:
+*   1. Input Datasets & Filtering:
+*      - Join ADVS to SAFFL = 'Y' ADSL subjects by USUBJID; select SYSBP and ANL01FL = 'Y'.
+*   2. Column Grouping & Denominators:
+*      - Column header N counts distinct ADSL subjects by TRT01AN codes 1 and 2, plus pooled Overall.
+*   3. Row Variables & Definitions:
+*      - Summarize AVAL and CHG by AVISITN with n, mean (SD), median, quartiles and extrema.
+*   4. Formatting & Output:
+*      - Apply ironclad TFL rounding; export display XPT and render the landscape PDF.
+*****************************************************************************/
+
 /* SAFETY: continuous value and change from baseline by planned visit.
    ADVS / SYSBP and codes 1,2 are examples. Adapt to ADLB/ADEG/ADFT etc.
    The actual visit list must come from Shell/Tracker/analysis_catalog. */

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 import json
 import re
 from decimal import Decimal, InvalidOperation
@@ -12,6 +13,8 @@ import pyreadstat
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from ..specs import PDF_ORIENTATION
+from .program_header import validate_program_header
+from .rounding_rules import EVENT_PATTERN, decimal_places, validate_cell_by_rounding_rule
 from .row_labels import label_text, normalize_row_label as _normalize_row_label
 from .statistical_checks import check_paired_counts, check_statistical_relationships, is_baseline_heading, summary_headings
 from .statistical_acceptance import ExpectedReport, StatisticalAcceptance, verify_expected_values
@@ -292,10 +295,10 @@ def _strip_sas_comments(code: str) -> str:
     return "".join(out)
 
 
-def static_sas(code: str) -> list[str]:
-    errors = []
+def static_sas(code: str, *, require_header: bool = False, task_id: str | None = None) -> list[str]:
+    errors = [issue["message"] for issue in validate_program_header(code, "sas", task_id=task_id)] if require_header else []
     if not code.strip():
-        return ["SAS 程序为空"]
+        return errors + ["SAS 程序为空"]
     if len(code) > 1_000_000:
         return ["SAS 程序超过大小上限"]
     text = _strip_sas_comments(code)
@@ -596,19 +599,18 @@ class DisplayMismatch(ValueError):
 
 
 def validate_cell_patterns(data, names, shell, *, direct_reporter=False):
-    from .pdf_checks import _EVENT_COUNT_PATTERN, _pattern_to_regex, _shell_value_patterns, _VALUE_LIKE
+    from .pdf_checks import _shell_value_patterns, _VALUE_LIKE
     table = shell.get("table") or {}
     rows = [dict(row, row_id=f"row_{row.get('index', index)}")
             for index, row in enumerate(table.get("rows", []))
             if not row.get("is_header") and any(str(c).strip() for c in row.get("cells", []))]
-    if not rows:
+    if not names:
         return 0
     stub_count = int(table.get("row_label_columns") or 1)
     size = len(data[names[0]])
     normalize = _normalize_row_label
     source_labels = [tuple(normalize(c) for c in row.get("cells", [])[:stub_count]) for row in rows]
     output_labels = [tuple(normalize(data[name][i]) for name in names[:stub_count]) for i in range(size)]
-    from collections import defaultdict, Counter
     groups = defaultdict(list)
     for label, row in zip(source_labels, rows):
         groups[label].append(row)
@@ -616,11 +618,13 @@ def validate_cell_patterns(data, names, shell, *, direct_reporter=False):
     totals = Counter(output_labels)
     cells = []
     global_patterns = _shell_value_patterns(shell)
-    has_event_counts = any(_EVENT_COUNT_PATTERN.fullmatch(pattern) for pattern in global_patterns)
+    headers = [c.get("header") or c.get("validation_label", "") for c in table.get("columns", [])]
+    has_event_counts = any(EVENT_PATTERN.fullmatch(pattern) for pattern in global_patterns)
     failures = []
     checked = 0
     for i in range(size):
         label = output_labels[i]
+        raw_labels = [label_text(data[name][i]) for name in names[:stub_count]]
         matches = groups[label]
         # Ignore purely visual spacers. Occurrences, not a global set of formats,
         # distinguish labels such as Other appearing in multiple sections.
@@ -659,37 +663,13 @@ def validate_cell_patterns(data, names, shell, *, direct_reporter=False):
                 elif direct_reporter and any(re.fullmatch(r"x+\.x+", p, re.I) for p in patterns):
                     # Numeric XPT cells lose the decimal places used by reporter.
                     continue
-            count_row = output_labels[i][-1] in {"n", "number of subjects"} or any(
-                re.fullmatch(r"x+\s*\(\s*x+(?:\.x+)?\s*%?\s*\)", pattern)
-                or _EVENT_COUNT_PATTERN.fullmatch(pattern) for pattern in patterns
+            issue = validate_cell_by_rounding_rule(
+                value, raw_labels, headers[column] if column < len(headers) else "", patterns,
             )
-            allow_ne = any(re.search(r"\bCI\b|\bpercentile", label, re.I) for label in output_labels[i])
-            if value == "--" and "--" in patterns:
+            if issue:
+                fail(f"第 {i+1} 行 {label} / {names[column]}={value!r}: {issue}")
+            elif value and any("x" in pattern for pattern in patterns):
                 checked += 1
-                continue
-            if count_row and re.match(r"-\d", value):
-                fail(f"第 {i+1} 行 {names[column]} 计数不能为负数：{value}")
-                continue
-            percent = re.fullmatch(r"\d+\s*\(\s*(-?\d+(?:\.\d+)?)\s*%?\s*\)(?:\s*\[\s*\d+\s*\])?", value) if count_row else None
-            if percent and not 0 <= float(percent[1]) <= 100:
-                fail(f"第 {i+1} 行 {names[column]} 百分比超出0–100：{value}")
-                continue
-            if value in {"", ".", "--", "-", "NE", "NA", "N/A"}:
-                if count_row and any("x" in pattern for pattern in patterns) and value not in patterns:
-                    fail(f"第 {i+1} 行 {output_labels[i]} / {names[column]} 的计数缺失；无分析记录时 n 必须显示0，不能用空白/NE代替")
-                elif allow_ne and value == "NE" and value not in patterns and any("," in p and "x" in p for p in patterns):
-                    fail(f"第 {i+1} 行 {output_labels[i]} / {names[column]} 缺少区间或分位数组成，分别显示各项 NE")
-                continue
-            patterns = [pattern for pattern in patterns if "x" in pattern]
-            if not patterns:
-                continue
-            checked += 1
-            allow_missing = any(re.search(r"\bmean\s*\(\s*sd\s*\)", label, re.I) for label in output_labels[i])
-            valid = any(_pattern_to_regex(pattern, allow_ne=allow_ne, allow_missing=allow_missing).fullmatch(value) for pattern in patterns)
-            if value == "0" and any(re.match(r"^x+\s*\(", pattern) and not _EVENT_COUNT_PATTERN.fullmatch(pattern) for pattern in patterns):
-                valid = True
-            if not valid:
-                fail(f"第 {i+1} 行 {output_labels[i]} / {names[column]}={value!r}，Shell 格式要求 {patterns}")
     if failures:
         raise DisplayMismatch(failures, cells)
     return checked
@@ -1322,8 +1302,10 @@ def validate_summary_blocks(data: dict, spec: ReportSpec, shell: dict, *, group_
 
 
 _STAT_BLOCK_FOLLOWERS = {
-    "mean (sd)", "mean(sd)", "mean", "sd", "median", "median (q1, q3)",
-    "q1, q3", "p25, p75", "p25", "p75", "min, max", "min - max", "min", "max",
+    "mean (sd)", "mean(sd)", "mean", "sd", "median", "median (q1, q3)", "median (min, max)", "median (iqr)",
+    "minimum", "maximum", "minimum, maximum", "minimum - maximum", "standard deviation", "q1", "q3",
+    "q1, q3", "q1 - q3", "p25, p75", "p25 - p75", "p25", "p75", "25th, 75th percentile",
+    "min, max", "min - max", "min", "max",
 }
 _VISIT_OR_VARIANT_HEADING = re.compile(
     r"^(?:baseline|screening|predose|post[- ]?dose|(?:day|week|month|visit|cycle|timepoint|hour)\s*\d|"
@@ -1373,8 +1355,10 @@ def validate_summary_blocks_by_columns(
                 count_str = str(int(raw_count))
             else:
                 count_str = str(raw_count if raw_count is not None else "").strip()
-            if not re.fullmatch(r"\d+", count_str):
+            if count_str.upper() in missing:
                 continue
+            if not re.fullmatch(r"\d+", count_str):
+                raise ValueError(f"{col_name} 第{i+1}行 n 必须为非负整数。")
             count = int(count_str)
             all_counts.append(count)
             if is_baseline_block:
@@ -1385,11 +1369,16 @@ def validate_summary_blocks_by_columns(
             if limit is not None and count > limit:
                 raise ValueError(f"{col_name} 第{i+1}行受试者 n={count} 超过该列组人数 N={limit}；核对统计块的筛选和去重。")
             checked += 1
+            precision = set()
             for row_idx, stat_label in followers:
                 raw_value = data[col_name][row_idx]
                 val = str(raw_value if raw_value is not None else "").strip()
                 if count == 0 and val.upper() not in missing:
                     raise ValueError(f"{col_name} 第{i+1}行 n=0，却报告了可计算统计值（{stat_label}={val}）；无记录的统计应为NE或空白")
+                if count == 1 and stat_label in {"sd", "standard deviation"}:
+                    if val.upper() not in missing:
+                        raise ValueError(f"{col_name} 第{i+1}行 n=1，样本SD应为NE。")
+                    continue
                 if count > 0 and val.upper() in missing:
                     raise ValueError(f"{col_name} 第{i+1}行 n={count}，但 {stat_label} 缺失；不能省略已可计算的统计")
                 if stat_label in {"mean (sd)", "mean(sd)"} and "(" in val:
@@ -1398,6 +1387,21 @@ def validate_summary_blocks_by_columns(
                         raise ValueError(f"{col_name} 第{i+1}行 n=1 与样本SD的可估计状态不符；n=1必须用mean (NE)或mean (.)")
                     if count > 1 and sd_missing:
                         raise ValueError(f"{col_name} 第{i+1}行 n={count} 与样本SD的可估计状态不符；n>1应计算SD")
+                if count > 0:
+                    issue = validate_cell_by_rounding_rule(val, [stat_label], "", [])
+                    if issue:
+                        raise ValueError(f"{col_name} {stat_label}={val}: {issue}")
+                    if stat_label == "median (min, max)":
+                        dps = decimal_places(val)
+                        if dps:
+                            precision.add(dps[0] - 1)
+                            precision.update(dps[1:])
+                    else:
+                        offset = 0 if stat_label.startswith(("min", "max")) else 1
+                        precision.update(digits - offset for digits in decimal_places(val))
+            if len(precision) > 1:
+                raise ValueError(f"{col_name} 第{i+1}行: inconsistent continuous precision; "
+                                 "use d for Min/Max and d+1 for all other summary statistics.")
     check_paired_counts(data, col_names, stub_count, source=paired_source, coverage=paired_coverage)
     if not allow_all_zero and baseline_counts and any(all_counts) and not any(baseline_counts):
         raise ValueError(

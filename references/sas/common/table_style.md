@@ -4,7 +4,6 @@
 
 写法要优雅、简洁、明朗：重复的频数/百分比与连续统计优先收进 tfl_freq、tfl_stats 一类的宏，只内联当前表实际用到的宏。正文保留明确的人群、变量、筛选、分母和行框架。使用一致而有意义的命名与简短口径注释，不堆砌无关宏、分支、循环、临时数据集或解释材料的大段注释。可以适配宏接口，不要求机械照搬示例。
 
-默认连续精度：d=min(同一原始参数的最大有效小数位数,3)，跨治疗组和访视统一；Min/Max/Median/P25/P75 用 d 位，Mean 用 d+1，样本 SD 用 d+2，n 为整数。精度从原始分析值确定，在派生 CHG 的展示之前统一；不先舍入原始值，统计完成后才 ROUND → PUTN，保留末尾零并消除负零。避免 BEST32 暴露二进制尾差后误判精度。数值数据无法恢复原始录入的尾零，有明确元数据/规范时显式给定 d。当前 Shell/Tracker/已批准决策明确指定另一精度时，适配格式化宏以满足该表要求；不得关闭或绕过现有 Shell 格式校验。n=0 与 n=1 的不可估计统计按当前表规则处理，不能用 SD=0 代替不可估计。
 
 表头大 N 从 ADSL 的相应人群及治疗映射实算，包含无事件或无测量的合格受试者。比例默认用该大 N；有女性子组、访视可评价 N1 等要求时，显式计算并传入该行的分母。按当前表要求区分受试者发生率和事件次数；频数去重宏不能用于事件次数。保留 Shell 要求的零例类别及计划访视。
 
@@ -18,3 +17,42 @@ work.final 的展示列按 col0、col1、...、colX 连续命名，首列为行�
 总体、SOC、PT 等层级应分别从同一份完整事件集聚合。各层级去重输出到自己的数据集，避免在同一中间表上依次覆盖更细的粒度。按计划访视顺序处理连续性，使用经确认的访视配对键和漏访规则。按访视报告或汇总所有符合条件的记录时，分别落实各自的筛选范围。
 
 涉及源派生记录和阈值时，先按任务包核对参数、访视、方法及字段取值，再对照批准标注。对精确边界使用与源数据表示精度相符的比较，保留大于或大于等于的差异。先算统计值和人数，再按报告规范舍入。
+
+### 程序首部注释
+
+R/SAS 程序首部使用任务契约 `program_header` 的英文 ASCII 注释，填入实际文件名、生成模型及 `(tfl-agent-harness)`、创建日期、表目的和人群。Implementation Notes 记录输入、筛选及连接键，治疗组、Overall 与分母来源，行变量及统计定义，以及舍入与 PDF/XPT 导出。宿主未提供模型名时填写当前模型名。 示例中的文件名、日期、模型及方法须替换为本表实际值。
+
+```sas
+/*****************************************************************************
+* Program Name    : 01_14_1_1.sas
+* Author          : GPT-6 (tfl-agent-harness)
+* Create Date     : 2026-12-16
+* Program Purpose : Generate baseline characteristics (Intent-to-Treat Population).
+* ----------------------------------------------------------------------------
+* Implementation Notes:
+*   1. Input Datasets & Filtering:
+*      - Filter ADAM.ADSL by ITTFL = 'Y' and join characteristics by USUBJID.
+*   2. Column Grouping & Denominators:
+*      - Column header N counts distinct ADSL subjects by TRT01PN levels 1 and 2; duplicate each subject into Overall group 3.
+*   3. Row Variables & Definitions:
+*      - Report SEX frequencies and n, mean (SD), median, quartiles and extrema for AGE and BMIBL.
+*   4. Formatting & Output:
+*      - Apply ironclad TFL rounding; export display XPT and render the landscape PDF.
+*****************************************************************************/
+```
+
+### 统计展示与舍入
+
+从同一参数的原始分析值推断小数位数，忽略浮点尾差，在派生 CHG 和统计量前跨组、跨访视统一取最大值，令 `d = min(原始小数位数, 3)`。仅在最终展示时半数远离零舍入，保留尾零，消除负零。
+
+| 统计量 | 展示规则 |
+| --- | --- |
+| n | 非负整数。n=0 时其余统计量显示 NE 或获批缺失标记。n=1 时显示 Mean (NE)。 |
+| Mean、SD、Median、Q1/Q3、P25/P75 | 均用 d+1 位（1–4 位）。 |
+| Min、Max | 均用 d 位（0–3 位）。 |
+| n (%) 和 n (%) [E] | 先按准确人数判界。N=0 显示 `0 (NE)` 或 `0 (NE) [0]`。N>0 时，n=0 显示 `0` 或 `0 [0]`；0<pct<0.1 显示 `(<0.1)`；n=N 显示 `(100)`；99.9<pct<100 显示 `(>99.9)`；其余显示一位小数（含 0.1 和 99.9）。 |
+| p-value | 原值 <0.0001 显示 `<0.0001`，其余固定四位小数。 |
+| OR、HR | 固定两位小数。 |
+| CI | 两个界限与点估计精度一致。均值和中位数用 d+1 位，OR/HR 用两位，百分比用一位。 |
+
+Shell 的单元格示例决定空白格、纯人数格、区间和事件数等结构。示例中的 `xx.x` 与 `xx.xx` 不覆盖上述精度。

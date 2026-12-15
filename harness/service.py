@@ -16,6 +16,8 @@ from .publication import (
     restore_publication, supersede, unchanged,
 )
 from .project import HARNESS_ROOT, Project, doctor, initialize
+from .reused.program_header import program_header_contract
+from .reused.rounding_rules import ROUNDING_RULE_SPEC
 from .row_definitions import clear_row_draft, materialize_row_draft, update_row_draft
 from .shell_annotation import review_revision, validate_review_fields
 from .shell_artifacts import shell_artifacts
@@ -26,7 +28,7 @@ from .work_context import VALID_DETAILS, project_task_package
 
 LANGUAGES = ("r", "sas")
 # Bump when the deterministic output rules change. Missing versions require revalidation.
-VALIDATOR_VERSION = "2.3"
+VALIDATOR_VERSION = "2.4"
 _UI_ONLY_FILES = frozenset({"review.py", "review_page.py", "annotation_archive.py", "mcp_server.py", "launcher.py"})
 
 
@@ -207,7 +209,7 @@ def feedback_summary(report):
             "report_ids": list(check.get("reports", {}))}
 
 
-def _build_task_package(project, store, task_id, targets=None):
+def _build_task_package(project, store, task_id, targets=None, host_context=None):
     from .sas_workflow import acceptance_path, load_acceptance
 
     task = active_task(project, store, task_id, fast_hash=True)
@@ -278,6 +280,10 @@ def _build_task_package(project, store, task_id, targets=None):
                              "section_xpt": "tfl_export_section_xpt(section_df, filename)，文件名匹配 additional_reports[].xpt。",
                              "xpt_column_rule": "展示列放最后并与 Shell 列顺序一致。",
                              "statistical_acceptance_path": str(acceptance_path(project, task_id, language="r")),
+                             "helpers": ["tfl_read_adam", "tfl_export_xpt", "tfl_export_section_xpt",
+                                         "tfl_n_subjects", "tfl_round_display", "tfl_infer_precision",
+                                         "tfl_fmt_num", "tfl_fmt_pct", "tfl_fmt_npct",
+                                         "tfl_fmt_pvalue", "tfl_fmt_ratio", "tfl_fmt_ci"],
                              "note": "Runner 自动加载 R/tfl_io.R；不要 source、安装包或自行调用 Rscript。"},
               "sas_contract": {"engine": "OpenSAS 0.9.1", "data": "/work/input_file/Dataset",
                                "xpt": "/work/output/data/final.xpt", "statistical_acceptance": acceptance,
@@ -285,6 +291,16 @@ def _build_task_package(project, store, task_id, targets=None):
               "annotation_coding_issues": flag_coding_errors(task["spec"], payload["schemas"]) if task["spec"] else [],
               "annotation_warnings": annotation_warnings(task["spec"], payload["schemas"], payload) if task["spec"] else [],
               "next_action": next_action}
+    shell = payload["shell"]
+    title = shell.get("title") or {}
+    for language in LANGUAGES:
+        result[f"{language}_contract"].update(
+            program_header=program_header_contract(
+                task_id, language, title=(task.get("spec") or {}).get("display", {}).get("title") or title.get("text"),
+                population=shell.get("analysis_population") or title.get("population"), host_context=host_context,
+            ),
+            rounding_rule=ROUNDING_RULE_SPEC,
+        )
     progress = {"id": task_id, "state": task["state"], "languages": result["languages"],
                 "requires_revalidation": stale_languages(project, attempts, task)}
     result["target_languages"] = summarize_progress([progress], targets)["target_languages"]
@@ -513,10 +529,10 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
         raise HarnessError("INVALID_REPORT_CONFIG", "报告配置不得超过 1 MiB。", errors=["report_spec / additional_reports 超限"])
     sas_reports = []
     if language == "sas":
-        static, sas_reports = sas_workflow.prepare(code, config, task, expectations)
+        static, sas_reports = sas_workflow.prepare(code, config, task, expectations, require_header=True)
     elif use_report_spec:
         static = run_static_r_checks(
-            code, expected_orientation=PDF_ORIENTATION, report_spec_mode=True, task_payload=task["payload"],
+            code, task_id=task_id, require_header=True, expected_orientation=PDF_ORIENTATION, report_spec_mode=True, task_payload=task["payload"],
         )
         spec_errors, sas_reports = sas_workflow.prepare_report_spec(config, task, expectations)
         if spec_errors:
@@ -526,7 +542,7 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
             static["counts"]["error"] += len(spec_errors)
             static["status"] = "error"
     else:
-        static = run_static_r_checks(code, expected_orientation=PDF_ORIENTATION, task_payload=task["payload"])
+        static = run_static_r_checks(code, task_id=task_id, require_header=True, expected_orientation=PDF_ORIENTATION, task_payload=task["payload"])
         primary = expectations.reports["primary"] if expectations else None
         needs_variants = expectations and (
             set(expectations.reports) != {"primary"} or primary.analysis_method or primary.parameter
@@ -1039,7 +1055,8 @@ def _handle_read_operation(project: Project, store: Store, operation: str, paylo
         detail = payload.get("detail", "summary" if payload.get("compact") else "full")
         if detail not in VALID_DETAILS:
             raise HarnessError("DETAIL_INVALID", f"get-task 的 detail 必须为 {' / '.join(VALID_DETAILS)}。")
-        package, task_record = _build_task_package(project, store, payload["tfl_id"], payload.get("target_languages"))
+        package, task_record = _build_task_package(project, store, payload["tfl_id"], payload.get("target_languages"),
+                                                   payload.get("host_context"))
         return project_task_package(
             package,
             detail,

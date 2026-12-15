@@ -26,7 +26,7 @@ def wrapped_pdf(*, reverse_values=False, next_page=False, padded=False):
     report.drawString(50, 488, "drug withdrawal")
     report.drawString(50, 463, "Serious event")
     report.drawString(390, 463, "1 (10.0) [1]")
-    report.drawString(530, 463, "0 (0.0) [0]")
+    report.drawString(530, 463, "0 [0]")
     report.save()
     return PdfReader(destination)
 
@@ -37,7 +37,7 @@ def test_pdf_display_accepts_wrapped_stub_and_exact_values(padded):
     matches = {
         "ROW": ["Any treatment-emergent event", "Event leading to drug withdrawal", "Serious event"],
         "ARM1": ["7 (70.0) [13]", f"3 ({spaces}30.0) [4]", "1 (10.0) [1]"],
-        "ARM2": ["2 (20.0) [3]", f"1 ({spaces}10.0) [1]", "0 (0.0) [0]"],
+        "ARM2": ["2 (20.0) [3]", f"1 ({spaces}10.0) [1]", "0 [0]"],
     }
     shell = {"table": {"column_count": 3, "row_label_columns": 1}}
     check_display_rows(wrapped_pdf(padded=padded), matches, shell)

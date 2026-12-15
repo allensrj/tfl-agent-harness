@@ -73,6 +73,7 @@ No Data 仅在材料规定的触发条件成立时显示。条件型提示记入
 - SAS 把展示数据写入 `/work/output/data/final.xpt`。用 `report_spec` 声明标题、脚注及真实 XPT 展示列，页面固定横版。表头 `N = {N}` 通过 `header_n.column` 读取实算分母，可用 `where_column` 与 `where_value` 唯一定位一行。
 - Tracker 每行每种语言只能交付一份 PDF 和一份 XPT。OC、LOCF、参数等使用同一对文件的分节，保留每节的标题、访视、分母及统计口径。R 程序直接写出一对文件；SAS 可用 `additional_reports` 声明表内分节，每节有唯一 ID、XPT 文件名与 LIBREF。SAS 各节共享列名与类型，`RPTID` 由 Harness 写入最终 XPT。Shell 或既有标注出现“独立交付”时，按 Tracker 的文件数量规则发布，若分析范围本身仍不明确则提请研究方核实。
 - 程序只处理当前 TFL。按获批条件拆开总体、层级和访视分析；核实去重键、时间顺序、配对键与相应分母。范围不同的汇总独立取数，分母从符合评价资格的人群先算。确认关键边界、无可评价记录和显示舍入的处理。
+- **程序首部注释与铁律舍入（硬性门禁）**：所有 R/SAS 程序开头**必须**包含英文 ASCII Header 注释（`Program Name`、`Author: <Model Name> (tfl-agent-harness)`、`Create Date`、`Program Purpose`，以及详述数据集筛选变量、列分组/分母变量、行变量与定义的 `Implementation Notes`）；统计量呈现**严格遵守**下方「R 与 SAS 程序及展示标准」与任务契约中的 `rounding_rule`（不遵守 Shell 的小数位占位样式）。
 - 展示 XPT 中可保留供独立验收消费的行键和实算分母（如参数、访视、统计项或 SOC/PT 组合），只有展示列进入 `report_spec.columns`。
 - 不直接读取受试者行到对话、不打印原始数据。任务包只提供元数据和受限分类水平。
 
@@ -121,3 +122,9 @@ Pi `/resume` 恢复对话。也可在同一项目启动新会话，读取 TFL �
 - 双语言任务用 `tfl_status(target_languages=["r","sas"])` 查看逐语言缺表。对 `requires_revalidation` 列出的旧版通过记录逐语言调用 `tfl_revalidate` 后再合并。
 - 对比稿基于展示 XPT、报告配置与 Shell 重排，不检查原 PDF 的分页、裁切或版式。核对 `revalidation_required` 和 `skipped`。按子集重跑会替换当前批次。
 - 调用 `tfl_compare` 检查分母、行序、展示值及末位差异。要求双语言一致时用 `tfl_merge_pdf(require_match=true,language=...)`。报告 `coverage`、`excluded` 和 `review_pending`。分别说明 `approved_rule_checks` 覆盖的格数和 `statistical_acceptance` 独立清单状态，勿据对账一致推断统计正确。
+
+### R 与 SAS 程序及展示标准
+
+R/SAS 程序首部使用任务契约 `program_header` 的英文 ASCII 注释，填入实际文件名、生成模型及 `(tfl-agent-harness)`、创建日期、表目的和人群。Implementation Notes 记录输入、筛选及连接键，治疗组、Overall 与分母来源，行变量及统计定义，以及舍入与 PDF/XPT 导出。宿主未提供模型名时填写当前模型名。
+
+遵守两种语言契约中的 `rounding_rule`。原始精度 d 跨组及访视统一且最高为 3；Min/Max 用 d 位，Mean/SD/Median/四分位数用 d+1 位，CI 跟随估计值。百分比一般为一位，零例省略百分比、零分母用 (NE)、两端按准确人数显示 (<0.1)、(100) 或 (>99.9)。p 值用四位或 <0.0001，OR/HR 用两位。半数远离零，保留尾零并消除负零；Shell 仅规定单元格结构。

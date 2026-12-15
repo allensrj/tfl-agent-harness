@@ -169,7 +169,7 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 - 每个队列的 `population_scope` 默认 `table`，须在同一数据集按表级人群变量和相同取值筛选，或用 `within` 继承。额外限制表级标志取值时用 `subset`，有意独立定义人群时用 `independent`。同一数据集的治疗分组应含获批治疗变量，另有分组依据时须显式声明 `treatment_scope="independent"`。审阅页修改人群、治疗变量或受试者键时，请退回更新核验规则，再送审。
 - `filters` 同一字段内取并集，不同字段之间取交集。`nonmissing` 列出必须非缺失的字段。多个治疗变量中任一个命中允许的治疗值即入组。`within` 用 `analysis.subject_key` 限定人群，可跨已声明数据集。各人群分别计算去重人数与命中记录数。事件数等于命中记录数，要求每条命中记录代表一个事件。
 - `section` 默认 `primary`。`column` 从 1 开始，只计展示数据列，排除行标签和辅助列。正文引用冻结的 `row_id`。同名行展开后可附 `preceding_labels` 指定紧邻的前置行标签序列，固定行优先按冻结出现顺序定位，并验证前置标签。路径不唯一或多条规则指向同一展示格会阻止发布。
-- `header_n` 只引用分母。`blank` 检查指定单元格为空。`count_only` 只引用分子并校验去重人数。`n_pct` 与 `n_pct_events` 同时引用分子与分母，后者还校验事件数。百分比按显示精度核对。禁止把主程序输出作为预期值。
+- `header_n` 只引用分母。`blank` 检查指定单元格为空。`count_only` 只引用分子并校验去重人数。`n_pct` 与 `n_pct_events` 同时引用分子与分母，后者还校验事件数。百分比按精确分子、分母及统一舍入规则核对。禁止把主程序输出作为预期值。
 - 核心在程序运行前从已校验的冻结副本独立复算，在发布前核对展示 XPT 和分母。只报告聚合结果。查看 `approved_rule_checks` 的状态和覆盖格数。未配置时为 `not_configured`。框架只覆盖明确声明的核验项，未对自然语言规则作自动推断。研究方提供的独立数值清单的核对格数和表头数见 `acceptance_coverage`，通过状态单独记录在 `statistical_acceptance` 中。
 
 ---
@@ -193,3 +193,9 @@ TFL_TEST_DOCKER=1 .venv/bin/python -m pytest -q tests/test_qc_docker.py
 .venv/bin/python scripts/smoke_test.py /tmp/tfl-r-smoke
 .venv/bin/python scripts/smoke_sas.py /tmp/tfl-sas-smoke
 ```
+
+### R 与 SAS 程序及展示标准
+
+R/SAS 程序首部使用任务契约 `program_header` 的英文 ASCII 注释，填入实际文件名、生成模型及 `(tfl-agent-harness)`、创建日期、表目的和人群。Implementation Notes 记录输入、筛选及连接键，治疗组、Overall 与分母来源，行变量及统计定义，以及舍入与 PDF/XPT 导出。宿主未提供模型名时填写当前模型名。
+
+遵守两种语言契约中的 `rounding_rule`。原始精度 d 跨组及访视统一且最高为 3；Min/Max 用 d 位，Mean/SD/Median/四分位数用 d+1 位，CI 跟随估计值。百分比一般为一位，零例省略百分比、零分母用 (NE)、两端按准确人数显示 (<0.1)、(100) 或 (>99.9)。p 值用四位或 <0.0001，OR/HR 用两位。半数远离零，保留尾零并消除负零；Shell 仅规定单元格结构。

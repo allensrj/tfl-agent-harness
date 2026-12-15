@@ -1,6 +1,6 @@
 # OpenSAS 0.9.1 兼容性
 
-变量、人群、分组、分母、精度和行序必须来自当前材料。
+变量、人群、分组、分母和行序必须来自当前材料。
 
 优先组合 DATA、SORT、FREQ、MEANS 和 TRANSPOSE。避免 PROC SQL SELECT INTO 宏变量、内联子查询和 SELECT UNION 拼接行框架；用 DATA 步生成行框架。ARRAY 声明用花括号，例如 `array counts{4} _temporary_ (4*0);`。
 
@@ -29,13 +29,13 @@ data work.formatted;
   set work.stats;
   length TXT_N TXT_MS TXT_MED TXT_MM $200;
   TXT_N=strip(put(NN,best12.));
-  TXT_MS=strip(put(round(MEAN,.01),8.2)) || ' (' || strip(put(round(SD,.001),8.3)) || ')';
-  TXT_MED=strip(put(round(MED,.1),8.1));
+  TXT_MS=strip(put(round(MEAN,.01),8.2)) || ' (' || strip(put(round(SD,.01),8.2)) || ')';
+  TXT_MED=strip(put(round(MED,.01),8.2));
   TXT_MM=strip(put(round(MIN,.1),8.1)) || ', ' || strip(put(round(MAX,.1),8.1));
 run;
 ```
 
-例中假设原始精度 d=1，具体格式化与 n=0/1 处理采用同目录 table_macros.sas 中的宏；材料明确指定不同精度时适配。`CATS` 会吞掉分隔空格，不能用它拼接 `n (pct)`、`mean (SD)` 或 `min, max`。
+例中假设原始精度 d=1，具体格式化与 n=0/1 处理采用同目录 table_macros.sas 中的宏。`CATS` 会吞掉分隔空格，不能用它拼接 `n (pct)`、`mean (SD)` 或 `min, max`。
 
 转置字符展示值可以使用 `PROC TRANSPOSE ...; BY ORD; ID GRPC; VAR VAL; RUN;`，但不要给转置/MERGE 继承列做 `IF MISSING(P) THEN P=''` 的冗余补缺。本引擎会将该来源列错误推断为长度 1。缺失字符本来就是空白，直接复制；可以在 MERGE 前显式声明输出列长度：
 
@@ -61,8 +61,8 @@ run;
 ARRAY 使用花括号声明和显式变量列表：`array S{3} S01 S02 S03;`。双横线范围 `S01--S03` 在本引擎产生 `expected range end variable`，不要使用。
 SAS 宏变量在单引号内不展开。宏内写 `libname out xport "/work/output/data/&xpt";` 及 `where PARAMCD="&pc";`；不能使用含宏变量的单引号字符串，否则输出文件会真的叫 `&xpt`，筛选也可能为空。固定常量路径可使用单引号。
 同一程序多次调用导出宏时，OpenSAS 的 XPORT LIBREF 重绑定会让写入指向最后一个文件。每个文件必须有唯一的 1–8 位 LIBREF，例如 `%macro save(mem=,xpt=); libname &mem xport "/work/output/data/&xpt"; data &mem..final; set work.display; run; %mend;`。`&mem..final` 的两个点中，第一个结束宏变量名，第二个是 SAS 库/成员分隔符，不能少一个点。用唯一 mem 调用；不要复用常量 dout/outx。
-连续分析某单元格只有1个非缺失值时，样本SD不可估计，仍保留完整 `mean (NE)` 或 `mean (.)` 结构，不能用 SD=0 或仅一个均值冒充完整统计；n=0 必须显示0，其他不可估计统计可用 NE/空白按报告规则处理。区间一端不可估计时允许如 `7.3 (3.9, NE)`，精度和分隔空格仍遵循Shell。
-统计量算完后，展示时先按Shell精度显式 ROUND 再 PUT：如 `put(round(MEAN,0.1),8.1)`、`put(round(SD,0.01),8.2)`；不提前舍入分析原值。实测直接 `put(24.45,8.1)`/`put(0.15,8.1)` 会因二进制边界得到24.4/0.1，而 ROUND后得到24.5/0.2。负数半位同样处理，显示负零归零。
+连续分析某单元格只有1个非缺失值时，样本SD不可估计，仍保留完整 `mean (NE)` 或 `mean (.)` 结构，不能用 SD=0 或仅一个均值冒充完整统计；n=0 必须显示0，其他不可估计统计可用 NE/空白按报告规则处理。区间一端不可估计时允许如 `7.3 (3.9, NE)`，数值界限与点估计精度一致。
+统计量算完后，展示时先按统一精度显式 ROUND 再 PUT：如 `put(round(MEAN,0.1),8.1)`、`put(round(SD,0.1),8.1)`；不提前舍入分析原值。实测直接 `put(24.45,8.1)`/`put(0.15,8.1)` 会因二进制边界得到24.4/0.1，而 ROUND后得到24.5/0.2。负数半位同样处理，显示负零归零。
 构造 TEAE 总计/SOC/PT 的层级记录时，总计的 SOC/PT 和 SOC 小计的 PT 可能故意为空。使用 `PROC SUMMARY/MEANS ... NWAY MISSING; CLASS ...; VAR ONE; OUTPUT ... N=N;` 保留这些缺失 CLASS 组；省略 MISSING 会把总计和 SOC 小计整层丢掉。也可分层分别聚合，不能删除汇总层来绕过问题。最终行必须按 Shell 总计→SOC→其 PT 的层级顺序输出。
 
 
@@ -76,5 +76,44 @@ SAS 宏变量在单引号内不展开。宏内写 `libname out xport "/work/outp
 
 ### 计数、配对及双语言核对
 
-按受试者键去重后统计人数，另按符合条件的记录统计事件。只在最终展示时按获批精度使用 ROUND 并格式化。
+按受试者键去重后统计人数，另按符合条件的记录统计事件。只在最终展示时按统一精度使用 ROUND 并格式化。
 重叠治疗组先按获批期别取并集再去重。配对变化量按同一参数、基线类型、受试者和访视计算。多条候选记录须按获批的分析标记或排序规则选取，不能依赖文件顺序。检查 Shell 的空白格、纯人数格及分母表头，只有动态 N 才用 `header_n` 配对 `N={N}`。先核对 `approved_rule_checks` 与独立清单，再检查 `tfl_compare` 的展示差异。
+
+### 程序首部注释
+
+R/SAS 程序首部使用任务契约 `program_header` 的英文 ASCII 注释，填入实际文件名、生成模型及 `(tfl-agent-harness)`、创建日期、表目的和人群。Implementation Notes 记录输入、筛选及连接键，治疗组、Overall 与分母来源，行变量及统计定义，以及舍入与 PDF/XPT 导出。宿主未提供模型名时填写当前模型名。 示例中的文件名、日期、模型及方法须替换为本表实际值。
+
+```sas
+/*****************************************************************************
+* Program Name    : 01_14_1_1.sas
+* Author          : GPT-6 (tfl-agent-harness)
+* Create Date     : 2026-12-16
+* Program Purpose : Generate baseline characteristics (Intent-to-Treat Population).
+* ----------------------------------------------------------------------------
+* Implementation Notes:
+*   1. Input Datasets & Filtering:
+*      - Filter ADAM.ADSL by ITTFL = 'Y' and join characteristics by USUBJID.
+*   2. Column Grouping & Denominators:
+*      - Column header N counts distinct ADSL subjects by TRT01PN levels 1 and 2; duplicate each subject into Overall group 3.
+*   3. Row Variables & Definitions:
+*      - Report SEX frequencies and n, mean (SD), median, quartiles and extrema for AGE and BMIBL.
+*   4. Formatting & Output:
+*      - Apply ironclad TFL rounding; export display XPT and render the landscape PDF.
+*****************************************************************************/
+```
+
+### 统计展示与舍入
+
+从同一参数的原始分析值推断小数位数，忽略浮点尾差，在派生 CHG 和统计量前跨组、跨访视统一取最大值，令 `d = min(原始小数位数, 3)`。仅在最终展示时半数远离零舍入，保留尾零，消除负零。
+
+| 统计量 | 展示规则 |
+| --- | --- |
+| n | 非负整数。n=0 时其余统计量显示 NE 或获批缺失标记。n=1 时显示 Mean (NE)。 |
+| Mean、SD、Median、Q1/Q3、P25/P75 | 均用 d+1 位（1–4 位）。 |
+| Min、Max | 均用 d 位（0–3 位）。 |
+| n (%) 和 n (%) [E] | 先按准确人数判界。N=0 显示 `0 (NE)` 或 `0 (NE) [0]`。N>0 时，n=0 显示 `0` 或 `0 [0]`；0<pct<0.1 显示 `(<0.1)`；n=N 显示 `(100)`；99.9<pct<100 显示 `(>99.9)`；其余显示一位小数（含 0.1 和 99.9）。 |
+| p-value | 原值 <0.0001 显示 `<0.0001`，其余固定四位小数。 |
+| OR、HR | 固定两位小数。 |
+| CI | 两个界限与点估计精度一致。均值和中位数用 d+1 位，OR/HR 用两位，百分比用一位。 |
+
+Shell 的单元格示例决定空白格、纯人数格、区间和事件数等结构。示例中的 `xx.x` 与 `xx.xx` 不覆盖上述精度。

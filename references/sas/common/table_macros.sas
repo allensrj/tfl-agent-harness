@@ -89,12 +89,37 @@
   end;
 %mend;
 
+/* DATA-step formatters. The output variable must be character. */
+%macro _tfl_pct(n=, dn=, out=);
+  if &dn<=0 then &out='(NE)';
+  else if &n=0 then &out='';
+  else if &n=&dn then &out='(100)';
+  else if 1000*&n<&dn then &out='(<0.1)';
+  else if 1000*&n>999*&dn then &out='(>99.9)';
+  else do;
+    _TF_TENTHS=floor((2000*&n+&dn)/(2*&dn));
+    &out=cats('(',put(_TF_TENTHS/10,5.1),')');
+  end;
+%mend;
+
+%macro _tfl_pval(value=, out=);
+  if missing(&value) then &out='NE';
+  else if &value<0.0001 then &out='<0.0001';
+  else do;
+    %_tfl_num(value=&value,dp=4,out=&out);
+  end;
+%mend;
+
+%macro _tfl_ratio(value=, out=);
+  %_tfl_num(value=&value,dp=2,out=&out);
+%mend;
+
 /* FREQUENCY / PERCENTAGE
    DATA: ROWID GRP USUBJID, one or more records per subject/category.
    CELLS: ROWID GRP DN, a COMPLETE row-by-treatment grid (including zeros).
    DN is supplied explicitly: ADSL N by default, or a specified row-specific
    evaluable N1. This macro never substitutes an event count for a subject N.
-   OUT: ROWID GRP VALUE. Default zero='FULL': 0 (0.0); COUNT prints 0 only.
+   OUT: ROWID GRP VALUE. Legacy PCTDP and ZERO arguments are accepted; ironclad precision always applies.
    A zero denominator prints n (NE), never an invented 0.0 percent. */
 %macro tfl_freq(data=, cells=, out=, pctdp=1, zero=FULL);
   proc sort data=&data out=work._tf_fu nodupkey;
@@ -120,15 +145,8 @@
     length VALUE _TF_FMT _TF_PCT $200;
     set work._tf_fg;
     VALUE=strip(put(NN,best32.));
-    if DN>0 then do;
-      _PCT=100*NN/DN;
-      %_tfl_num(value=_PCT,dp=&pctdp,out=_TF_PCT);
-      VALUE=strip(VALUE)||' ('||strip(_TF_PCT)||')';
-      %if %upcase(&zero)=COUNT %then %do;
-        if NN=0 then VALUE='0';
-      %end;
-    end;
-    else VALUE=strip(VALUE)||' (NE)';
+    %_tfl_pct(n=NN,dn=DN,out=_TF_PCT);
+    VALUE=catx(' ',VALUE,_TF_PCT);
     keep ROWID GRP VALUE;
   run;
 %mend;
@@ -160,6 +178,7 @@
   data &out;
     length VALUE _TF_FMT _TF_MN _TF_SD _TF_LO _TF_HI $200;
     set work._tf_sg;
+    DP=min(3,max(0,DP));
     STAT=1; VALUE=strip(put(NN,best32.)); output;
     STAT=2;
     VALUE='NE';
@@ -167,14 +186,14 @@
       %_tfl_num(value=MN,dp=DP+1,out=_TF_MN);
       _TF_SD='NE';
       if NN>1 then do;
-        %_tfl_num(value=SD,dp=DP+2,out=_TF_SD);
+        %_tfl_num(value=SD,dp=DP+1,out=_TF_SD);
       end;
       VALUE=strip(_TF_MN)||' ('||strip(_TF_SD)||')';
     end;
     output;
-    STAT=3; %_tfl_num(value=MD,dp=DP,out=VALUE); output;
-    STAT=4; %_tfl_num(value=Q1,dp=DP,out=VALUE); output;
-    STAT=5; %_tfl_num(value=Q3,dp=DP,out=VALUE); output;
+    STAT=3; %_tfl_num(value=MD,dp=DP+1,out=VALUE); output;
+    STAT=4; %_tfl_num(value=Q1,dp=DP+1,out=VALUE); output;
+    STAT=5; %_tfl_num(value=Q3,dp=DP+1,out=VALUE); output;
     STAT=6;
     VALUE='NE';
     if NN>0 then do;

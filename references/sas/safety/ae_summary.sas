@@ -1,3 +1,20 @@
+/*****************************************************************************
+* Program Name    : ae_summary.sas
+* Author          : GPT-6 (tfl-agent-harness)
+* Create Date     : 2026-12-16
+* Program Purpose : Generate TEAE category incidence (Safety Population).
+* ----------------------------------------------------------------------------
+* Implementation Notes:
+*   1. Input Datasets & Filtering:
+*      - Filter ADSL by SAFFL = 'Y' and link treatment-emergent ADAE records by USUBJID.
+*   2. Column Grouping & Denominators:
+*      - Column header N counts distinct ADSL subjects by TRT01AN codes 1 and 2 plus pooled Overall.
+*   3. Row Variables & Definitions:
+*      - Count distinct subjects by event category using AEREL, AESER and AEOUT.
+*   4. Formatting & Output:
+*      - Apply ironclad TFL rounding; export display XPT and render the landscape PDF.
+*****************************************************************************/
+
 /* SAFETY: subject incidence of selected TEAE categories.
    Example treatment codes and flags must be adapted to the actual schema. */
 /* 1. Existing uploaded-dataset import. */

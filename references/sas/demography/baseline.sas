@@ -1,3 +1,20 @@
+/*****************************************************************************
+* Program Name    : baseline.sas
+* Author          : GPT-6 (tfl-agent-harness)
+* Create Date     : 2026-12-16
+* Program Purpose : Generate baseline characteristics (Intent-to-Treat Population).
+* ----------------------------------------------------------------------------
+* Implementation Notes:
+*   1. Input Datasets & Filtering:
+*      - Filter ADAM.ADSL by ITTFL = 'Y' and join characteristics by USUBJID.
+*   2. Column Grouping & Denominators:
+*      - Column header N counts distinct ADSL subjects by TRT01PN levels 1 and 2; duplicate each subject into Overall group 3.
+*   3. Row Variables & Definitions:
+*      - Report SEX frequencies and n, mean (SD), median, quartiles and extrema for AGE and BMIBL.
+*   4. Formatting & Output:
+*      - Apply ironclad TFL rounding; export display XPT and render the landscape PDF.
+*****************************************************************************/
+
 /* DEMOGRAPHY: categorical and continuous baseline characteristics.
    Example mapping: source TRT01PN=1/2, with Overall=3. Adapt the mapping,
    population, variables and complete row frame to the current materials. */

@@ -17,7 +17,7 @@ from pypdf import PdfReader
 from harness.common import read_json
 from harness.reused.sas_reports import validate_display_row_labels
 from harness.service import dispatch
-from scripts.create_demo import create_demo
+from scripts.create_demo import create_demo, demo_program
 
 
 def _vital_signs_rows(*, swap_change=False, strip_predose_indent=False, swap_params=False):
@@ -147,7 +147,7 @@ def _dual_pipeline(tmp_path, monkeypatch, *, sas_mean_override=None, sas_n1_over
     }
     for lang in ("r", "sas"):
         code = "tfl_export_xpt(df)" if lang == "r" else "data work.x; run;"
-        res = dispatch(str(root), "submit", {**version, "language": lang, "code": code, "report_spec": report})
+        res = dispatch(str(root), "submit", {**version, "language": lang, "code": demo_program(code, lang), "report_spec": report})
         assert res["status"] == "AUTO_VALIDATED", res
     return root, tid
 

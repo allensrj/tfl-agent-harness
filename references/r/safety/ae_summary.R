@@ -1,16 +1,26 @@
+# ============================================================================
+# Program Name    : ae_summary.R
+# Author          : GPT-6 (tfl-agent-harness)
+# Create Date     : 2026-12-16
+# Program Purpose : Generate the overall adverse event summary (Safety Set).
+# ----------------------------------------------------------------------------
+# Implementation Notes:
+#   1. Input Datasets & Filtering:
+#      - Read ADSL and ADAE where SAFFL = 'Y'; keep TRTEMFL = 'Y' events linked by USUBJID.
+#   2. Column Grouping & Denominators:
+#      - Column header N counts distinct ADSL subjects by TRT01A and across arms for Overall. Match TRTA to each arm.
+#   3. Row Variables & Definitions:
+#      - Count unique subjects with any TEAE, AESER = 'Y' or severe AESEV.
+#   4. Formatting & Output:
+#      - Apply ironclad TFL rounding; export display XPT and render the landscape PDF.
+# ============================================================================
+
 # Prefer tfl_submit_r(report_spec=...) for PDF. The reporter block illustrates direct rendering.
 # Example: Overall Summary of Treatment-Emergent Adverse Events (TEAE).
 # Adapt population flag, treatment mapping, category flags, and zero formatting to shell_annotation.
 library(haven)
 library(dplyr)
 library(reporter)
-
-fmt_npct <- function(n, N, zero = "0 (0.0)") {
-  if (N == 0L) return(sprintf("%d (NE)", n))
-  if (n == 0L) return(zero)
-  pct <- round(100 * n / N + 1e-12, 1)
-  sprintf("%d (%.1f)", n, pct)
-}
 
 adsl <- tfl_read_adam("ADSL") %>% filter(SAFFL == "Y")
 study_id <- paste(unique(na.omit(adsl$STUDYID)), collapse = ", ")
@@ -29,9 +39,9 @@ n_all <- nrow(adsl)
 count_cat <- function(df_sub) {
   vals <- vapply(seq_along(groups), function(i) {
     n <- n_distinct(df_sub$USUBJID[df_sub$TRTA == groups[i]])
-    fmt_npct(n, ns[i])
+    tfl_fmt_npct(n, ns[i])
   }, character(1))
-  c(vals, fmt_npct(n_distinct(df_sub$USUBJID), n_all))
+  c(vals, tfl_fmt_npct(n_distinct(df_sub$USUBJID), n_all))
 }
 
 rows <- list(

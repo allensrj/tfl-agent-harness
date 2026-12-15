@@ -7,7 +7,7 @@ from urllib.parse import urlencode, urlsplit
 import pytest
 
 from test_mcp_server import _McpClient
-from scripts.create_demo import create_demo
+from scripts.create_demo import create_demo, demo_program
 from scripts.smoke_sas import PROGRAM
 
 
@@ -81,7 +81,7 @@ def test_real_dual_language_qc(tmp_path, multi_stub):
             {"name": "ROW", "label": "Statistic"},
             {"name": "A", "label": "Placebo (N={N})", "header_n": {"column": "NA"}},
             {"name": "B", "label": "Active (N={N})", "header_n": {"column": "NB"}}]}
-        r = """
+        r = demo_program("""
 d <- tfl_read_adam("ADSL")
 d <- d[d$SAFFL == "Y",]
 f <- function(g) {
@@ -93,7 +93,7 @@ out <- data.frame(ROW=c("n","Mean (SD)","Median","Min, Max"), A=f("Placebo"), B=
 out[["NA"]] <- tfl_n_subjects(d$USUBJID, d$TRT01A=="Placebo")
 out[["NB"]] <- tfl_n_subjects(d$USUBJID, d$TRT01A=="Active")
 tfl_export_xpt(out)
-"""
+""")
         sas = PROGRAM.replace("src.pilot", "src.adsl").split("libname second")[0]
         if multi_stub:
             report["columns"].insert(0, {"name": "PARAM", "label": "Parameter"})

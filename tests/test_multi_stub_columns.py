@@ -454,13 +454,13 @@ def test_within_column_indent_composites_pass_clean_two_stub_and_reject_left_cop
     clean = [
         ("Basophils (GI/L)", "Baseline", ""),
         ("", "  n", "85"),
-        ("", "  Mean (SD)", "0.1 (0.04)"),
+        ("", "  Mean (SD)", "0.10 (0.04)"),
         ("", "Week 2", ""),
         ("", "  n", "83"),
-        ("", "  Mean (SD)", "0.0 (0.02)"),
+        ("", "  Mean (SD)", "0.00 (0.02)"),
         ("", "Week 8", ""),
         ("", "  n", "70"),
-        ("", "  Mean (SD)", "0.1 (0.03)"),
+        ("", "  Mean (SD)", "0.10 (0.03)"),
         ("", "Week 8 Change from Baseline", ""),
         ("", "  n", "68"),
     ]
@@ -472,10 +472,10 @@ def test_within_column_indent_composites_pass_clean_two_stub_and_reject_left_cop
     copied_fixed = [
         ("Basophils (GI/L)", "Baseline", ""),
         ("Baseline", "  n", "85"),
-        ("", "  Mean (SD)", "0.1 (0.04)"),
+        ("", "  Mean (SD)", "0.10 (0.04)"),
         ("Basophils (GI/L)", "Week 8", ""),
         ("Week 8", "  n", "70"),
-        ("", "  Mean (SD)", "0.1 (0.03)"),
+        ("", "  Mean (SD)", "0.10 (0.03)"),
         ("Basophils (GI/L)", "Week 8 Change from Baseline", ""),
         ("Week 8 Change from Baseline", "  n", "68"),
     ]
@@ -486,13 +486,13 @@ def test_within_column_indent_composites_pass_clean_two_stub_and_reject_left_cop
     copied_dynamic = [
         ("Basophils (GI/L)", "Baseline", ""),
         ("", "  n", "85"),
-        ("", "  Mean (SD)", "0.1 (0.04)"),
+        ("", "  Mean (SD)", "0.10 (0.04)"),
         ("", "Week 2", ""),
         ("Week 2", "  n", "83"),
-        ("", "  Mean (SD)", "0.0 (0.02)"),
+        ("", "  Mean (SD)", "0.00 (0.02)"),
         ("", "Week 8", ""),
         ("", "  n", "70"),
-        ("", "  Mean (SD)", "0.1 (0.03)"),
+        ("", "  Mean (SD)", "0.10 (0.03)"),
         ("", "Week 8 Change from Baseline", ""),
         ("", "  n", "68"),
     ]
@@ -503,10 +503,10 @@ def test_within_column_indent_composites_pass_clean_two_stub_and_reject_left_cop
     non_consec = [
         ("Basophils (GI/L)", "Baseline", ""),
         ("Observed", "  n", "85"),
-        ("", "  Mean (SD)", "0.1 (0.04)"),
+        ("", "  Mean (SD)", "0.10 (0.04)"),
         ("Basophils (GI/L)", "Week 8", ""),
         ("", "  n", "70"),
-        ("", "  Mean (SD)", "0.1 (0.03)"),
+        ("", "  Mean (SD)", "0.10 (0.03)"),
         ("", "Week 8 Change from Baseline", ""),
         ("", "  n", "68"),
     ]

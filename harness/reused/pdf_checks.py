@@ -52,19 +52,32 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
+from .rounding_rules import EVENT_PATTERN, validate_cell_by_rounding_rule
 
 
 
-# 正文数值单元格预筛：兼容事件表在 n (%) 后附方括号事件数。
-_VALUE_LIKE = re.compile(r"^-?\d[\d.,()%/\- ]*(?:\[\s*-?\d+\s*\])?$")
-# 负零：-0.0 / -0.00 …（含 '(-0.0' 与 '-0.0, ' 等复合形态）
+
+# 正文数值单元格预筛：兼容事件表在 n (%) 后附方括号事件数、(<0.1)/(>99.9) 百分比及 <0.0001 p 值，
+# 同时避免将 <25、25-<30、>=30、65-80 等分类行标签误判为数值格。
+_VALUE_LIKE = re.compile(
+    r"^(?:"
+    r"<\s*0\.\d+"
+    r"|[\(\[]\s*(?:-?\d+(?:\.\d+)?|NE)\s*(?:,|to)\s*(?:-?\d+(?:\.\d+)?|NE)\s*[\)\]]"
+    r"|-?\d+(?:\.\d+)?"
+    r"(?:\s*/\s*\d+)?"
+    r"(?:\s*(?:,|to|\s+-\s+)\s*(?:-?\d+(?:\.\d+)?|NE))?"
+    r"(?:\s*[\(\[]\s*(?:[<>]?\s*-?\d+(?:\.\d+)?%?|NE)(?:\s*(?:,|to)\s*(?:-?\d+(?:\.\d+)?%?|NE))?\s*[\)\]])?"
+    r"(?:\s*\[\s*-?\d+\s*\])?"
+    r")$",
+    re.I,
+)
 _NEGATIVE_ZERO = re.compile(r"-0\.0+\b")
-# 所有组成量均为零，包括可选的百分比和方括号事件数。
-_ZERO_VALUE = re.compile(r"^-?0+(?:\.0+)?(?:\s*\(\s*-?0+(?:\.0+)?\s*%?\s*\))?(?:\s*\[\s*0+\s*\])?$")
-_ZERO_RATIO = re.compile(r"0+\s*/\s*\d+\s*\(\s*[-+]?0+(?:\.0+)?\s*%?\s*\)")
-_EVENT_COUNT_PATTERN = re.compile(r"x+\s*\(\s*x+(\.x+)?\s*(%)?\s*\)\s*\[\s*x+\s*\]", re.I)
-# In layout text, absorb padding inside a cell without joining across 2+ space column gaps.
-_EVENT_CELL_LAYOUT = re.compile(r"(-?\d+) ?\([ \t]*(-?\d+(?:\.\d+)?)[ \t]*(%?)[ \t]*\) ?\[[ \t]*(-?\d+)[ \t]*\]")
+_ZERO_VALUE = re.compile(r"^-?0+(?:\.0+)?(?:\s*\(\s*(?:-?0+(?:\.0+)?\s*%?|NE)\s*\))?(?:\s*\[\s*0+\s*\])?$")
+_ZERO_RATIO = re.compile(r"0+\s*/\s*\d+(?:\s*\(\s*(?:0+(?:\.0+)?|NE)\s*\))?")
+_EVENT_COUNT_PATTERN = EVENT_PATTERN
+# Absorb padding inside a cell without joining across column gaps.
+_EVENT_CELL_LAYOUT = re.compile(r"(-?\d+)(?: ?\([ \t]*(NE|[<>]?-?\d+(?:\.\d+)?%?)[ \t]*\))?"
+                                r" ?\[[ \t]*(-?\d+)[ \t]*\]")
 _NO_DATA_DISPLAY = re.compile(r"no data(?: available)?", re.I)
 
 
@@ -74,7 +87,7 @@ def has_nonzero_display_value(values):
     for value in values:
         value = str(value if value is not None else "").strip()
         if ratio := RATIO.fullmatch(value):
-            if int(ratio[1]) or float(ratio[3]):
+            if int(ratio[1]) or (ratio[3] and ratio[3] != "NE" and re.search(r"[1-9]", ratio[3])):
                 return True
         elif _VALUE_LIKE.fullmatch(value) and re.search(r"[1-9]", value):
             return True
@@ -120,11 +133,9 @@ def _pattern_to_regex(pattern: str, *, allow_ne: bool = False, allow_missing: bo
     shell 写 'xx (xx.x)' 时 '83 (100.0%)' 会因多出 % 而不匹配。
     小数位数由占位串实际长度决定：'xx.xxx' → 三位小数。
     """
-    event_pattern = _EVENT_COUNT_PATTERN.fullmatch(pattern)
-    if event_pattern:
-        decimals = rf"\.\d{{{len(event_pattern[1]) - 1}}}" if event_pattern[1] else ""
-        percent = event_pattern[2] or ""
-        return re.compile(rf"^\d+\s*\(\s*\d+{decimals}\s*{percent}\s*\)\s*\[\s*\d+\s*\]$")
+    if EVENT_PATTERN.fullmatch(pattern):
+        return re.compile(r"(?:0(?:\s*\(NE\))?|[1-9]\d*\s*\(\s*(?:<0\.1|>99\.9|100|(?:[1-9]\d?\.\d|0\.[1-9]))\s*\))"
+                          r"\s*\[\s*\d+\s*\]")
     out: list[str] = []
     for part in re.split(r"(x+\.x+|x+)", pattern):
         if re.fullmatch(r"x+\.x+", part):
@@ -384,7 +395,7 @@ def _shell_has_shift_categories(shell: dict) -> bool:
 
 def _split_cells(line: str) -> list[str]:
     """layout 模式文本按 2+ 空格切列；保持单元格内单空格（如 '0.1 (0.04)'）。"""
-    line = _EVENT_CELL_LAYOUT.sub(r"\1 (\2\3) [\4]", line)
+    line = _EVENT_CELL_LAYOUT.sub(lambda m: m[1] + (f" ({m[2]})" if m[2] else "") + f" [{m[3]}]", line)
     return [chunk.strip() for chunk in re.split(r"\s{2,}", line.strip()) if chunk.strip()]
 
 
@@ -508,11 +519,7 @@ def verify_pdf(pdf_path: str | Path, shell: dict, *, direct_reporter: bool = Fal
         re.sub(r"\s+", "", str(fn)) for fn in (shell.get("footnotes") or []) if str(fn).strip()
     ]
     value_patterns = _shell_value_patterns(shell)
-    allowed_regexes = [_pattern_to_regex(p) for p in value_patterns]
-    # 项目既定惯例（与 SAS 参考程序一致）：计数为 0 的单元格直接显示 '0'，
-    # 而非 '0 (0.0)'；当 shell 含 'xx (xx.x)' 这类计数+百分比模式时放行裸 '0'
-    if any("(" in p and ")" in p and not _EVENT_COUNT_PATTERN.fullmatch(p) for p in value_patterns):
-        allowed_regexes.append(re.compile(r"^0$"))
+    headers = [c.get("header") or c.get("validation_label", "") for c in (shell.get("table") or {}).get("columns", [])]
     is_shift_table = _shell_has_shift_categories(shell)
     # 页面方向 ground truth：shell DOCX 分节设置（旧 shell_json 无该字段时跳过校验）
     expected_orientation = str(shell.get("page_orientation") or "").strip().lower()
@@ -597,7 +604,7 @@ def verify_pdf(pdf_path: str | Path, shell: dict, *, direct_reporter: bool = Fal
                 stub_label_rows += 1  # 数值列之外还有标签单元格 → 正常页
             elif cells and all(value_like):
                 value_only_rows += 1  # 整行纯数值 → 列续页特征
-            for cell in cells:
+            for index, cell in enumerate(cells):
                 if not _VALUE_LIKE.match(cell):
                     continue
                 value_cell_count += 1
@@ -614,7 +621,9 @@ def verify_pdf(pdf_path: str | Path, shell: dict, *, direct_reporter: bool = Fal
                     zero_cell_count += 1
                 if re.match(r"^\d+ \(", cell):
                     pct_cell_count += 1
-                if allowed_regexes and not any(rx.match(cell) for rx in allowed_regexes):
+                header = headers[index] if len(headers) == len(cells) else ""
+                labels = [part for part in cells[:index] if not _VALUE_LIKE.fullmatch(part)]
+                if value_patterns and validate_cell_by_rounding_rule(cell, labels, header, value_patterns):
                     if len(format_examples) < _MAX_EXAMPLES:
                         format_examples.append({"page": page_no, "cell": cell})
 
@@ -776,7 +785,7 @@ def verify_pdf(pdf_path: str | Path, shell: dict, *, direct_reporter: bool = Fal
         issues.append({
             "check": "format_pattern_mismatch",
             "severity": "warning",
-            "message": "正文单元格格式与 shell 占位模式不符（小数位/百分号/千分位等），请人工确认",
+            "message": "正文单元格与统计舍入规则或 Shell 结构不符，请人工确认",
             "examples": format_examples,
         })
     if negative_zero_count:

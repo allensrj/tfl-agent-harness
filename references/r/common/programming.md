@@ -38,5 +38,46 @@
 
 ### 计数、配对及双语言核对
 
-用 `tfl_n_subjects(id, include)` 按获批条件去重。批准的展示规则要求半数远离零时，在最后一步使用 `tfl_round_display(x, digits)` 再格式化，保留原始精度用于计算。
+用 `tfl_n_subjects(id, include)` 按获批条件去重。在最后一步使用 `tfl_round_display(x, digits)` 再格式化，保留原始精度用于计算。
 重叠治疗组先按获批期别取并集再去重。配对变化量按同一参数、基线类型、受试者和访视计算。多条候选记录须按获批的分析标记或排序规则选取，不能依赖文件顺序。检查 Shell 的空白格、纯人数格及分母表头，只有动态 N 才用 `header_n` 配对 `N={N}`。先核对 `approved_rule_checks` 与独立清单，再检查 `tfl_compare` 的展示差异。
+
+### 程序首部注释
+
+R/SAS 程序首部使用任务契约 `program_header` 的英文 ASCII 注释，填入实际文件名、生成模型及 `(tfl-agent-harness)`、创建日期、表目的和人群。Implementation Notes 记录输入、筛选及连接键，治疗组、Overall 与分母来源，行变量及统计定义，以及舍入与 PDF/XPT 导出。宿主未提供模型名时填写当前模型名。 示例中的文件名、日期、模型及方法须替换为本表实际值。
+
+```r
+# ============================================================================
+# Program Name    : 01_14_1_1.R
+# Author          : GPT-6 (tfl-agent-harness)
+# Create Date     : 2026-12-16
+# Program Purpose : Generate age demographics (Safety Set).
+# ----------------------------------------------------------------------------
+# Implementation Notes:
+#   1. Input Datasets & Filtering:
+#      - Read ADSL where SAFFL = 'Y' and require one record per USUBJID.
+#   2. Column Grouping & Denominators:
+#      - Column header N counts distinct ADSL subjects by TRT01A for the two observed arms.
+#   3. Row Variables & Definitions:
+#      - Summarize AGE with n, mean (sample SD), median, minimum and maximum.
+#   4. Formatting & Output:
+#      - Apply ironclad TFL rounding; export display XPT and render the landscape PDF.
+# ============================================================================
+```
+
+### 统计展示与舍入
+
+从同一参数的原始分析值推断小数位数，忽略浮点尾差，在派生 CHG 和统计量前跨组、跨访视统一取最大值，令 `d = min(原始小数位数, 3)`。仅在最终展示时半数远离零舍入，保留尾零，消除负零。
+
+| 统计量 | 展示规则 |
+| --- | --- |
+| n | 非负整数。n=0 时其余统计量显示 NE 或获批缺失标记。n=1 时显示 Mean (NE)。 |
+| Mean、SD、Median、Q1/Q3、P25/P75 | 均用 d+1 位（1–4 位）。 |
+| Min、Max | 均用 d 位（0–3 位）。 |
+| n (%) 和 n (%) [E] | 先按准确人数判界。N=0 显示 `0 (NE)` 或 `0 (NE) [0]`。N>0 时，n=0 显示 `0` 或 `0 [0]`；0<pct<0.1 显示 `(<0.1)`；n=N 显示 `(100)`；99.9<pct<100 显示 `(>99.9)`；其余显示一位小数（含 0.1 和 99.9）。 |
+| p-value | 原值 <0.0001 显示 `<0.0001`，其余固定四位小数。 |
+| OR、HR | 固定两位小数。 |
+| CI | 两个界限与点估计精度一致。均值和中位数用 d+1 位，OR/HR 用两位，百分比用一位。 |
+
+Shell 的单元格示例决定空白格、纯人数格、区间和事件数等结构。示例中的 `xx.x` 与 `xx.xx` 不覆盖上述精度。
+
+Runner 自动提供 `tfl_infer_precision(x)` 推断原始精度，`tfl_fmt_num(x, digits)` 格式化数字，`tfl_fmt_pct(n, N)` 返回带括号的百分比或空字符串，`tfl_fmt_npct(n, N, events = NULL)` 生成完整计数格。`tfl_fmt_pvalue(p)` 与 `tfl_fmt_ratio(x)` 分别处理 p 值及 OR/HR。`tfl_fmt_ci(lower, upper, digits)` 返回带括号的区间，digits 与点估计一致。

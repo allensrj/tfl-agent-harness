@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.create_demo import create_demo
+from scripts.create_demo import create_demo, demo_program
 from harness.common import read_json
 from harness.project import HARNESS_ROOT
 from harness.service import dispatch
@@ -21,9 +21,9 @@ def run(directory):
     saved = dispatch(str(root), "save-spec", {"tfl_id": "01_14_1_1", "spec": spec})
     confirmed = {"tfl_id": "01_14_1_1", "spec_hash": saved["spec_hash"], "actor": "synthetic-regression-fixture"}
     dispatch(str(root), "approve-spec", confirmed)
-    failed = dispatch(str(root), "submit", {**confirmed, "code": 'stop("Intentional regression failure")'})
+    failed = dispatch(str(root), "submit", {**confirmed, "code": demo_program('stop("Intentional regression failure")')})
     assert failed["status"] == "AUTO_CHECK_FAILED" and failed["failure_stage"] == "r_execution", failed
-    code = (HARNESS_ROOT / "references/r/demography/baseline.R").read_text()
+    code = (HARNESS_ROOT / "references/r/demography/baseline.R").read_text().replace("baseline.R", "01_14_1_1.R", 1)
     passed = dispatch(str(root), "submit", {**confirmed, "code": code})
     assert passed["status"] == "AUTO_VALIDATED", passed
     data, _ = pyreadstat.read_xport(passed["artifacts"]["xpt"]["path"], output_format="dict")

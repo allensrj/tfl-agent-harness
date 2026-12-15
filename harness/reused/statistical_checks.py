@@ -5,6 +5,7 @@ from decimal import Decimal
 from itertools import groupby
 from numbers import Real
 
+from .rounding_rules import PERCENT, validate_ironclad_percentage
 from .row_labels import label_text, normalize_row_label
 from .shell_parser import column_header_parts
 
@@ -13,9 +14,11 @@ CI_PATTERNS = (
     re.compile(rf"(?:{NUM}\s*)?\(\s*({NUM})\s*(?:,|to)\s*({NUM})\s*\)", re.I),
     re.compile(rf"(?:{NUM}\s*)?\[\s*({NUM})\s*(?:,|to)\s*({NUM})\s*\]", re.I),
 )
-RATIO = re.compile(rf"(\d+)\s*/\s*(\d+)\s*\(\s*({NUM})\s*%?\s*\)")
-COUNT = re.compile(r"(\d+)(?:\s*\(\s*[-+]?\d+(?:\.\d+)?\s*%?\s*\))?(?:\s*\[\s*\d+\s*\])?")
-SUBJECT_PERCENT = re.compile(rf"([-+]?\d+)\s*\(\s*({NUM})\s*%?\s*\)(?:\s*\[\s*([-+]?\d+)\s*\])?")
+RATIO = re.compile(rf"(\d+)\s*/\s*(\d+)(?:\s*\(\s*({PERCENT}%?)\s*\))?")
+COUNT = re.compile(rf"(\d+)(?:\s*\(\s*{PERCENT}\s*%?\s*\))?(?:\s*\[\s*\d+\s*\])?")
+# A bare positive integer is a count-only cell. Zero can also mean an omitted percentage.
+SUBJECT_PERCENT = re.compile(rf"(?=0$|.*[\[(])([-+]?\d+)(?:\s*\(\s*({PERCENT}%?)\s*\))?"
+                             r"(?:\s*\[\s*([-+]?\d+)\s*\])?")
 _NON_SUBJECT_SUMMARY = re.compile(
     r"(?:^|[:/]|\s[-–—])\s*(?:(?:arithmetic |geometric |ls |least squares )?mean|"
     r"median|sd|se|min(?:imum)?|max(?:imum)?|q1|q3|(?:\d+th )?percentile|"
@@ -30,7 +33,7 @@ _EVENT_ONLY_LABEL = re.compile(
 
 def subject_percent_cell(value, labels):
     label = next((str(label).strip() for label in reversed(labels) if str(label or "").strip()), "")
-    if _NON_SUBJECT_SUMMARY.search(label):
+    if _NON_SUBJECT_SUMMARY.search(label) or (value == "0" and label.casefold() in {"n", "number of subjects"}):
         return None
     match = SUBJECT_PERCENT.fullmatch(value)
     if match and match[3] is None and _EVENT_ONLY_LABEL.fullmatch(label):
@@ -196,7 +199,7 @@ def check_statistical_relationships(data, columns, shell, display, *, group_limi
                 n = int(count[1])
                 if n < 0 or (limit is not None and n > limit):
                     raise ValueError(f"{column} 第 {line} 行受试者人数 n={n} 必须在 0–N={limit} 内。")
-                if not 0 <= Decimal(count[2]) <= 100:
+                if percentage_out_of_range(count[2]):
                     raise ValueError(f"{column} 第 {line} 行百分比超出 0–100：{value}")
                 if count[3] is not None and int(count[3]) < n:
                     raise ValueError(f"{column} 第 {line} 行事件数不能小于命中受试者人数：{value}")
@@ -216,12 +219,7 @@ def check_statistical_relationships(data, columns, shell, display, *, group_limi
             if match := RATIO.fullmatch(value):
                 checked += 1
                 numerator, denominator = map(int, match.groups()[:2])
-                printed = Decimal(match[3])
-                if numerator > denominator or not denominator:
-                    raise ValueError(f"第 {line} 行 n/N 无效，请区分零事件与无可评价分母：{value}")
-                tolerance = Decimal(5).scaleb(printed.as_tuple().exponent - 1)
-                if abs(printed - Decimal(100) * numerator / denominator) > tolerance:
-                    raise ValueError(f"第 {line} 行百分比不能从所示 n/N 推得：{value}")
+                check_percentage(numerator, denominator, match[3], f"第 {line} 行")
         is_n = any(str(label or "").strip().casefold() == "n" for label in row[:stubs])
         is_non_additive = not is_n and bool(NON_ADDITIVE_LABEL.search(labels))
         if blocks and not is_non_additive and (has_category_total or shift_partition):
@@ -358,7 +356,7 @@ def check_shift_totals(data, columns, stubs, table):
                     raise ValueError(f"第{i+1}行 {col} Total={total}，分类合计应为 {sum(counts)}。")
                 # Other shift tables use a row or population denominator.
                 total_pct = SUBJECT_PERCENT.fullmatch(str(data[col][i]).strip())
-                if total and total_pct and Decimal(total_pct[2]) == 100:
+                if total and total_pct and total_pct[2] == "100":
                     for k in range(start, i+1):
                         pct = SUBJECT_PERCENT.fullmatch(str(data[col][k]).strip())
                         if pct:
@@ -367,8 +365,8 @@ def check_shift_totals(data, columns, stubs, table):
 
 
 def check_percentage(n, denominator, printed, location):
-    pct = Decimal(printed)
-    tolerance = Decimal(5).scaleb(pct.as_tuple().exponent - 1)
-    if n > denominator or (not denominator and (n or pct)) or (
-            denominator and abs(pct - Decimal(100)*n/denominator) > tolerance):
-        raise ValueError(f"{location} 百分比 {printed} 与 {n}/{denominator} 不符。")
+    validate_ironclad_percentage(n, denominator, printed, location)
+
+
+def percentage_out_of_range(token):
+    return token not in {None, "NE", "<0.1", ">99.9"} and not 0 <= Decimal(token.rstrip("%")) <= 100

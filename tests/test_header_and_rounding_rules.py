@@ -1,0 +1,312 @@
+"""End-to-end contracts and numerical boundaries for the clinical programming standards."""
+from datetime import date
+from pathlib import Path
+import shutil
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+from reportlab.lib.pagesizes import landscape, letter
+from reportlab.pdfgen.canvas import Canvas
+
+from harness.mcp_server import TflMcpServer
+from harness.reused.pdf_checks import verify_pdf
+from harness.reused.program_header import (
+    extract_leading_header_comment, program_header_contract, resolve_author_model, validate_program_header,
+)
+from harness.reused.rounding_rules import ROUNDING_RULE_SPEC
+from harness.reused.sas_reports import DisplayMismatch, validate_cell_patterns, validate_summary_blocks_by_columns
+from harness.reused.statistical_checks import check_percentage, check_statistical_relationships
+from harness.rule_checks import _verify_cell
+from harness.runner import _check_r_xpt_value_sanity
+from harness.service import dispatch
+from scripts.create_demo import demo_program
+from test_workflow import approved, demo_r_report, prepared, study
+
+ROOT = Path(__file__).resolve().parents[1]
+MODELS = ("TFL_MODEL", "OPENAI_MODEL", "CODEX_MODEL", "ANTHROPIC_MODEL", "DEEPSEEK_MODEL")
+
+
+def test_model_precedence_and_unset_contract(monkeypatch):
+    for key in MODELS:
+        monkeypatch.delenv(key, raising=False)
+    assert resolve_author_model() is None
+    contract = program_header_contract("age", "sas", title="Age", population="Safety")
+    assert contract["author"] == "<Current Model Name> (tfl-agent-harness)"
+    assert contract["create_date"] == date.today().isoformat()
+    assert "Age" in contract["program_purpose"] and "Safety" in contract["template"]
+    for key in reversed(MODELS):
+        monkeypatch.setenv(key, key)
+        assert resolve_author_model() == TflMcpServer()._host_context()["model"] == key
+    assert resolve_author_model({"model": "Host Model"}) == "Host Model"
+
+
+@pytest.mark.parametrize("lang", ["r", "sas"])
+def test_leading_header(lang):
+    code = demo_program("print(1)" if lang == "r" else "run;", lang)
+    prefix = "\ufeff\n" + ("#!/usr/bin/env Rscript\n\n" if lang == "r" else "")
+    header = extract_leading_header_comment(prefix + code, lang)
+    assert header and header.isascii()
+    assert extract_leading_header_comment("x=1;\n" + code, lang) is None
+    for section in ("Implementation Notes", "Methodology", "Approach", "Program Logic", "Design Notes"):
+        assert not validate_program_header(prefix + code.replace("Implementation Notes", section), lang)
+    for field in ("Program Name", "Author", "Create Date", "Program Purpose"):
+        assert validate_program_header(code.replace(field, "Missing"), lang)
+    for replacement in ["TODO", "TBD", "unknown", "<Model Name>", "<Your Model Name>",
+                        "<Current Model Name>", "Reference Template", ""]:
+        assert validate_program_header(code.replace("GPT-6", replacement), lang)
+    for old, new in [
+        ("01_14_1_1", "<tfl_id>"), ("01_14_1_1.", "bad/file."), ("tfl-agent-harness", "other"),
+        ("01_14_1_1." + ("R" if lang == "r" else "sas"), "table.txt"),
+        ("Generate the age table (Safety Set).", "Age"),
+        ("Generate", "Générer"), ("AGE", "年龄"),
+        (date.today().isoformat(), "2025-02-29"), (date.today().isoformat(), "xxxx-xx-xx"),
+        (date.today().isoformat(), "20260101"), ("Implementation Notes:", "Comments:"),
+    ]:
+        assert validate_program_header(code.replace(old, new), lang), (old, new)
+    for prefix in ("Select ADSL", "Use distinct ADSL", "Summarize AGE"):
+        assert validate_program_header("\n".join(line for line in code.splitlines() if prefix not in line), lang)
+    assert validate_program_header("x=1;\n" + code, lang)
+    assert validate_program_header("", lang)
+
+
+def test_active_reference_headers():
+    for lang, glob in (("r", "*.R"), ("sas", "*.sas")):
+        files = [p for p in (ROOT / "references" / lang).rglob(glob)
+                 if not set(p.parts) & {"archive", "algorithms"} and not (lang == "sas" and p.parent.name == "common")]
+        assert len(files) >= 5
+        for path in files:
+            assert validate_program_header(path.read_text(), lang, task_id=path.stem) == [], path
+
+
+@pytest.mark.parametrize("lang", ["r", "sas"])
+def test_preflight_and_generation_contract(approved, monkeypatch, lang):
+    root, spec_hash = approved
+    tid = "01_14_1_1"
+    monkeypatch.setenv("TFL_MODEL", "Clinical Model")
+    package = dispatch(str(root), "get-task", {"tfl_id": tid, "detail": "full"})
+    contract = package[f"{lang}_contract"]
+    assert contract["program_header"]["author"] == "Clinical Model (tfl-agent-harness)"
+    assert contract["program_header"]["program_name"] == tid + (".R" if lang == "r" else ".sas")
+    assert contract["rounding_rule"] == ROUNDING_RULE_SPEC
+    body = "tfl_export_xpt(df)" if lang == "r" else "data work.final; run;"
+    def preflight(code):
+        return dispatch(str(root), "submit", {"tfl_id": tid, "spec_hash": spec_hash, "language": lang,
+                        "code": code, "report_spec": demo_r_report(), "preflight_only": True})
+    assert preflight(body)["status"] == "PREFLIGHT_FAILED"
+    code = demo_program(body, lang)
+    assert preflight(code)["status"] == "PREFLIGHT_PASSED"
+    assert preflight(code.replace(tid, "other"))["status"] == "PREFLIGHT_FAILED"
+    assert dispatch(str(root), "attempts", {"tfl_id": tid})["attempts"] == []
+
+
+def shell(label, header, pattern):
+    return {"table": {"row_label_columns": 1, "columns": [{"header": "Statistic"}, {"header": header}],
+                      "rows": [{"is_header": True, "cells": ["Statistic", header]}, {"cells": [label, pattern]}]}}
+
+
+@pytest.mark.parametrize("n,N,token", [
+    (0, 0, "NE"), (0, 2000, ""), (1, 1001, "<0.1"), (1, 1000, "0.1"), (1, 999, "0.1"),
+    (1, 16, "6.3"), (12, 48, "25.0"), (998, 999, "99.9"), (999, 1000, "99.9"),
+    (1000, 1001, ">99.9"), (1999, 2000, ">99.9"), (50, 50, "100"),
+    (10**40 - 1, 10**40, ">99.9"),
+])
+def test_exact_percentages_across_validators(n, N, token):
+    cell = str(n) + (f" ({token})" if token else "")
+    check_percentage(n, N, token, "column A")
+    with pytest.raises(ValueError):
+        check_percentage(n, N, "0.0" if n == 0 else "100.0", "column A")
+    for events in (False, True):
+        printed = cell + (f" [{n}]" if events else "")
+        data = {"ROW": ["Headache"], "A": [printed]}
+        sh = shell("Headache", "Treatment", "xx (xx.xx)" + (" [xx]" if events else ""))
+        assert validate_cell_patterns(data, list(data), sh) == 1
+        _check_r_xpt_value_sanity(data, list(data), 1)
+        display = {"check_subject_counts": True, "percentage_denominator": "header_n"}
+        assert check_statistical_relationships(data, list(data), sh, display, group_limits={"A": N}) == 1
+        rule = SimpleNamespace(format="n_pct_events" if events else "n_pct", numerator="hits", denominator_ref="pop")
+        _verify_cell(rule, "A", {"hits": (n, n), "pop": (N, N)}, data, {}, 0, "A")
+    ratio = {"ROW": ["Event"], "A": [f"{n}/{N}" + (f" ({token})" if token else "")]}
+    assert check_statistical_relationships(ratio, list(ratio), {}, {}) == 1
+
+
+@pytest.mark.parametrize("value,n,N,events", [
+    ("0 (0)", 0, 2, None), ("0 (0.0)", 0, 2, None), ("0 (NE)", 0, 2, None), ("0", 0, 0, None),
+    ("0 (0.0) [0]", 0, 4, 0), ("0 [0]", 0, 0, 0), ("0 [1]", 0, 4, 1),
+    ("2 (100.0)", 2, 2, None), ("1 (0.0)", 1, 4000, None), ("1 (99.9)", 1, 1000, None),
+    ("1 (6.2)", 1, 16, None), ("1 (3.10)", 1, 32, None), ("1 (3.1%)", 1, 32, None),
+])
+def test_independent_cell_rejects_invalid_percentage(value, n, N, events):
+    rule = SimpleNamespace(format="n_pct" if events is None else "n_pct_events", numerator="hit", denominator_ref="N")
+    with pytest.raises(ValueError):
+        _verify_cell(rule, "A", {"hit": (n, events), "N": (N, N)}, {"A": [value]}, {}, 0, "A")
+
+
+@pytest.mark.parametrize("label,header,pattern,valid,invalid", [
+    ("Headache", "Overall", "xx (xx.xx)", ["0", "1 (<0.1)", "50 (100)", "999 (99.9)"],
+     ["0 (0)", "0 (0.0)", "1 (0.0)", "1 (3.10)", "1 (3.1%)", "2 (100.0)", "-1 (0.1)", "1 (101.0)", "NA"]),
+    ("HISPANIC OR LATINO", "Overall", "xx (xx.x)", ["0", "12 (25.0)", "50 (100)"], ["0 (0.0)", "50 (100.0)"]),
+    ("Heart Rate (HR)", "Active", "xx (xx.x)", ["0", "5 (12.5)"], ["0 (0.0)"]),
+    ("Headache", "Arm", "xx (xx.xx) [xx]", ["0 [0]", "0 (NE) [0]", "1 (<0.1) [1]", "1999 (>99.9) [2500]"],
+     ["0", "0 [1]", "1 (33.3)", "0 (0.0) [0]", "2 (99.9) [-1]"]),
+    ("n", "Overall", "xx", ["0", "2"], ["", "NE", "-1", "2.0", "0 [0]"]),
+    ("p-value", "OR", "xx.xx", ["", "<0.0001", "0.0001", "0.0423", "1.0000", "NE", "NA", "--", "-"],
+     ["0.0000", "<0.001", "1.0001", "0.04", "0.042", "1.0"]),
+    ("Difference", "P Value", "xx.xxx", ["", "0.1000", "<0.0001"], ["0.100", "0.0000"]),
+    ("Odds Ratio", "Overall", "xx.x", ["1.25", "0.30", "1.25 (0.84, 1.86)"], ["1.2", "1.25 (0.8, 1.86)"]),
+    ("95% CI", "HR", "xx.x, xx.x", ["[0.84, 1.86]", "1.25 [0.84, 1.86]"], ["(0.8, 1.8)", "1.2 [0.84, 1.86]"]),
+    ("OR", "Arm", "xx.x", ["1.00"], ["1.0"]),
+    ("Hazard Ratio", "Active", "xx.x", ["0.80"], ["0.800"]),
+    ("95% CI", "Arm", "xx.xx, xx.xx", ["(0, 1)", "1.2000 (1.1000, 1.3000)", "NE (NE, NE)", "7.3 (3.9, NE)"],
+     ["(0.1, 1.20)", "0.20 [0.1, 0.3]"]),
+    ("Median (95% CI)", "Arm", "xx.x (xx.x, xx.x)", ["7.3 (3.9, NE)", "NE (NE, NE)", "12.34 (10.10, 14.58)"],
+     ["7.3 (3.90, 10.10)", "7 (3, 10)"]),
+    ("Proportion (95% CI)", "Arm", "xx.x", ["2.5 (0.0, 5.0)"], ["2.50 (0.00, 5.00)"]),
+    ("Min, Max", "Arm", "xx.xx, xx.xx", ["-2, 1", "0.123, 1.025"], ["1.0, 2", "0.0000, 1.0000", "-0.00, 1.00"]),
+    ("Mean (SD)", "Arm", "xx.x (xx.xx)", ["1.5 (1.0)", "1.5678 (0.0123)", "1.00 (NE)"],
+     ["1 (2)", "1.0 (2.00)", "1.0", "1.00000 (2.00000)", "-0.00 (1.00)"]),
+    ("Median (Q1, Q3)", "Arm", "xx (xx, xx)", ["1.0 (0.1, 2.0)"], ["1 (0, 2)", "1.00 (0.1, 2.0)"]),
+    ("Median (Min, Max)", "Arm", "xx (xx, xx)", ["55.0 (40, 70)", "55.00 (40.1, 70.2)"],
+     ["55.0 (40.0, 70.0)", "55 (40, 70)"]),
+    ("25th, 75th Percentile", "Arm", "xx.x, xx.x", ["3.1, 7.2", "3.10, 7.20"], ["3, 7", "3.1, 7.20"]),
+    ("Q1, Q3", "Arm", "xx, xx", ["1.00, 3.00"], ["1, 3", "1.00, 3.0"]),
+    ("P25, P75", "Arm", "xx, xx", ["1.00, 3.00"], ["1, 3", "1.00, 3.0"]),
+])
+def test_display_formats(label, header, pattern, valid, invalid):
+    sh = shell(label, header, pattern)
+    for value in valid:
+        assert validate_cell_patterns({"ROW": [label], "A": [value]}, ["ROW", "A"], sh) == (1 if value else 0)
+    for value in invalid:
+        with pytest.raises(DisplayMismatch) as error:
+            validate_cell_patterns({"ROW": [label], "A": [value]}, ["ROW", "A"], sh)
+        assert error.value.cells[0]["actual"] == value
+
+
+@pytest.mark.parametrize("d", range(4))
+def test_continuous_block_precision(d):
+    rows = ["n", "Min", "Maximum", "Mean", "SD", "Median", "Q1", "Q3", "P25", "P75"]
+    minimum, statistic = f"{2:.{d}f}", f"{2:.{d+1}f}"
+    data = {"ROW": rows, "A": ["2", minimum, minimum] + [statistic] * 7}
+    assert validate_summary_blocks_by_columns(data, list(data), {}) == 1
+    for idx in range(1, len(rows)):
+        bad = list(data["A"])
+        bad[idx] = bad[idx] + "0" if "." in bad[idx] else "2.0"
+        with pytest.raises(ValueError):
+            validate_summary_blocks_by_columns({**data, "A": bad}, list(data), {})
+    opposite = {"ROW": ["n", "Min", "Mean"], "A": ["4", "1.2", "2.1"]}
+    with pytest.raises(ValueError):
+        validate_summary_blocks_by_columns(opposite, list(opposite), {})
+
+
+def test_missing_statistics():
+    for n, good, bad in [("0", "NE", "0.0 (0.0)"), ("1", "5.0 (NE)", "5.0 (0.0)")]:
+        data = {"ROW": ["n", "Mean (SD)"], "A": [n, good]}
+        assert validate_summary_blocks_by_columns(data, list(data), {}, allow_all_zero=True) == 1
+        with pytest.raises(ValueError):
+            validate_summary_blocks_by_columns({**data, "A": [n, bad]}, list(data), {}, allow_all_zero=True)
+
+
+@pytest.mark.parametrize("label,header,pattern,cell", [
+    ("Event", "Arm", "xx (xx.xx)", "50 (100)"), ("Event", "Arm", "xx (xx.xx)", "1 (<0.1)"),
+    ("Event", "Arm", "xx (xx.xx)", "1999 (>99.9)"), ("Event", "Arm", "xx (xx.x)", "0"),
+    ("Event", "Arm", "xx (xx.xx) [xx]", "0 [0]"), ("Event", "Arm", "xx (xx) [xx]", "1 (<0.1) [1]"),
+    ("Event", "Arm", "xx (xx) [xx]", "1999 (>99.9) [2500]"), ("p-value", "Arm", "xx.xx", "<0.0001"),
+    ("Statistic", "p-value", "xx.x", "0.0423"), ("Odds Ratio", "Arm", "xx.x", "1.25 (0.84, 1.86)"),
+    ("Mean (SD)", "Arm", "xx.x (xx.xx)", "1.000 (2.000)"),
+])
+def test_rendered_pdf_precision(tmp_path, label, header, pattern, cell):
+    path = tmp_path / "table.pdf"
+    pdf = Canvas(str(path), pagesize=landscape(letter))
+    for y, left, right in [(550, "Statistic", header), (520, label, cell)]:
+        pdf.drawString(40, y, left)
+        pdf.drawString(350, y, right)
+    pdf.save()
+    checked = verify_pdf(path, shell(label, header, pattern))
+    assert checked["stats"]["value_cells"] == 1
+    assert not any(i["check"] == "format_pattern_mismatch" for i in checked["issues"])
+
+
+def test_pdf_category_range_labels_not_misclassified_as_values(tmp_path):
+    path = tmp_path / "bmi.pdf"
+    pdf = Canvas(str(path), pagesize=landscape(letter))
+    rows = [
+        ("Category", "Placebo (N=10)", "Active (N=10)"),
+        ("<25", "4 (40.0)", "5 (50.0)"),
+        ("25-<30", "4 (40.0)", "0"),
+        (">=30", "2 (20.0)", "5 (50.0)"),
+        ("65-80", "10 (100)", "0"),
+    ]
+    for idx, (lbl, c1, c2) in enumerate(rows):
+        y = 550 - idx * 24
+        pdf.drawString(40, y, lbl)
+        pdf.drawString(260, y, c1)
+        pdf.drawString(420, y, c2)
+    pdf.save()
+    sh = {
+        "table": {
+            "row_label_columns": 1,
+            "columns": [{"header": "Category"}, {"header": "Placebo (N=xx)"}, {"header": "Active (N=xx)"}],
+            "rows": [
+                {"is_header": True, "cells": ["Category", "Placebo (N=xx)", "Active (N=xx)"]},
+                {"cells": ["<25", "xx (xx.x)", "xx (xx.x)"]},
+                {"cells": ["25-<30", "xx (xx.x)", "xx (xx.x)"]},
+                {"cells": [">=30", "xx (xx.x)", "xx (xx.x)"]},
+                {"cells": ["65-80", "xx (xx.x)", "xx (xx.x)"]},
+            ],
+        }
+    }
+    checked = verify_pdf(path, sh)
+    assert checked["stats"]["value_cells"] == 8
+    assert not any(i["check"] in {"format_pattern_mismatch", "column_split"} for i in checked["issues"]), checked
+
+
+def test_header_allows_varied_subheadings_but_blocks_empty_canonical_section():
+    varied = """# ============================================================================
+# Program Name    : 01_14_1_1.R
+# Author          : GPT-6.2 (tfl-agent-harness)
+# Create Date     : 2026-12-16
+# Program Purpose : Generate demographics summary (Safety Set).
+# ----------------------------------------------------------------------------
+# Implementation Notes:
+#   1. Input Datasets & Filtering:
+#      - Read ADSL filtered by SAFFL == 'Y'.
+#   2. Columns & Treatment Arms:
+#      - Grouped by TRT01A (Placebo, Active) with header N from ADSL.
+#   3. Rows & Statistics:
+#      - AGE summarized with n, Mean (SD), Median, Min, Max.
+# ============================================================================
+print(1)
+"""
+    assert validate_program_header(varied, "r", task_id="01_14_1_1") == []
+    empty_sec = varied.replace(
+        "#   2. Columns & Treatment Arms:\n#      - Grouped by TRT01A (Placebo, Active) with header N from ADSL.",
+        "#   2. Column Grouping & Denominators:",
+    )
+    assert validate_program_header(empty_sec, "r", task_id="01_14_1_1")
+
+
+@pytest.mark.skipif(not shutil.which("Rscript"), reason="Rscript unavailable")
+def test_r_display_helpers():
+    code = """
+    options(warn = 2)
+    source("R/tfl_io.R")
+    stopifnot(tfl_infer_precision(c(3, NA)) == 0, tfl_infer_precision(c(.1 + .2, 1)) == 1,
+              tfl_infer_precision(12.34) == 2, tfl_infer_precision(.00001, 6) == 3,
+              tfl_infer_precision(c(NA_real_, NaN)) == 0, tfl_infer_precision(numeric(0)) == 0)
+    stopifnot(identical(tfl_fmt_num(c(-4.125, 4.125, -.0001, NA), 2),
+                        c("-4.13", "4.13", "0.00", "NE")))
+    n <- c(0, 0, 0, 1, 1, 1, 12, 999, 1999, 50)
+    N <- c(0, NA, 2, 1001, 1000, 16, 48, 1000, 2000, 50)
+    expected <- c("(NE)", "(NE)", "", "(<0.1)", "(0.1)", "(6.3)", "(25.0)", "(99.9)", "(>99.9)", "(100)")
+    stopifnot(identical(tfl_fmt_pct(n, N), expected),
+              identical(tfl_fmt_npct(n, N), trimws(paste(n, expected))),
+              identical(tfl_fmt_npct(n, N, n), paste(trimws(paste(n, expected)), sprintf("[%d]", n))),
+              identical(tfl_fmt_npct(c(0,1), 0), c("0 (NE)","1 (NE)")),
+              identical(tfl_fmt_npct(0, c(10, 20)), c("0", "0")),
+              identical(tfl_fmt_npct(numeric(0), numeric(0)), character(0)))
+    stopifnot(identical(tfl_fmt_pvalue(c(0, .00008, .0001, .04225, 1, NA)),
+                        c("<0.0001", "<0.0001", "0.0001", "0.0423", "1.0000", "NE")),
+              identical(tfl_fmt_ratio(c(1.245, NA)), c("1.25", "NE")),
+              identical(tfl_fmt_ci(.84, 1.86, 2), "(0.84, 1.86)"))
+    """
+    subprocess.run(["Rscript", "--vanilla", "-e", code], cwd=ROOT, check=True)

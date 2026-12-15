@@ -1,3 +1,20 @@
+/*****************************************************************************
+* Program Name    : continuous_change.sas
+* Author          : GPT-6 (tfl-agent-harness)
+* Create Date     : 2026-12-16
+* Program Purpose : Generate ACTOT observed and change summaries (Efficacy Population).
+* ----------------------------------------------------------------------------
+* Implementation Notes:
+*   1. Input Datasets & Filtering:
+*      - Join ADADAS to EFFFL = 'Y' ADSL subjects by USUBJID; select ACTOT and ANL01FL = 'Y'.
+*   2. Column Grouping & Denominators:
+*      - Column header N counts distinct ADSL subjects by TRT01PN codes 1 and 2, plus pooled Overall.
+*   3. Row Variables & Definitions:
+*      - Summarize AVAL and CHG by AVISITN with n, mean (SD), median, quartiles and extrema.
+*   4. Formatting & Output:
+*      - Apply ironclad TFL rounding; export display XPT and render the landscape PDF.
+*****************************************************************************/
+
 /* EFFICACY: independent Observed Case and LOCF descriptive tables.
    ACTOT and codes 1,2 are examples, not fixed requirements for other studies.
    SHAREDBase=Y implements the current approved common-baseline decision;

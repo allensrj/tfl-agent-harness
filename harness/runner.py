@@ -452,7 +452,7 @@ def check_display_rows(reader, data, shell, *, required_labels=(), annotation=No
 
 def _check_r_xpt_value_sanity(data: dict, display_cols: list[str], stub_count: int) -> None:
     """Reject leaked subject ID columns, negative counts, and out-of-range percentages (SAS parity)."""
-    from .reused.statistical_checks import subject_percent_cell
+    from .reused.statistical_checks import percentage_out_of_range, subject_percent_cell
 
     hidden_ids = {
         name for name in data
@@ -476,7 +476,7 @@ def _check_r_xpt_value_sanity(data: dict, display_cols: list[str], stub_count: i
             if pct:
                 if int(pct[1]) < 0 or (pct[3] is not None and int(pct[3]) < 0):
                     raise ValueError(f"第 {i + 1} 行 {col} 计数/事件数不能为负数：{val}")
-                if not 0.0 <= float(pct[2]) <= 100.0:
+                if percentage_out_of_range(pct[2]):
                     raise ValueError(f"第 {i + 1} 行 {col} 百分比超出 0–100：{val}")
 
 

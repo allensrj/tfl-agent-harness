@@ -39,7 +39,7 @@ def test_pdf_zero_check_recognizes_all_three_event_components(tmp_path: Path):
         pdf.save()
         return verify_pdf(path, SHELL)
 
-    zeros = check("0 (   0.0  ) [    0 ]")
+    zeros = check("0 [    0 ]")
     assert zeros["stats"]["value_cells"] == zeros["stats"]["zero_value_cells"] == 1
     assert any(issue["check"] == "all_zero_table" for issue in zeros["issues"])
     nonzero = check("1 (3.1) [8]")
@@ -57,7 +57,7 @@ def test_sas_validates_dynamic_event_cells_and_requires_brackets():
         return validate_display_data({"row": ["Headache"], "overall": [value]}, spec, SHELL)
 
     assert validate("1 (3.1) [8]") == 1
-    assert validate("0 (  0.0) [ 0]") == 1
+    assert validate("0 [ 0]") == 1
     for invalid in ("0", "1 (3.1)", "1 (3.10) [8]", "1 (3.1) [garbled]", "1 (103.1) [8]", "-1 (3.1) [8]"):
         with pytest.raises(ValueError, match="Shell 格式"):
             validate(invalid)

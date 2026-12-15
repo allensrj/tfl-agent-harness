@@ -26,6 +26,7 @@ from .cli import handle as cli_handle
 from .common import HarnessError, file_hash, safe_id
 from .project import Project, discover
 from .reused.annotation_schema import coerce_json_value
+from .reused.program_header import resolve_author_model
 from .reused.sas_reports import ADDITIONAL_REPORTS, ReportSpec
 from .review import start_review_server
 
@@ -416,9 +417,11 @@ class TflMcpServer:
         session = os.environ.get("TFL_HOST_SESSION_ID") or (os.environ.get(variable) if variable else None)
         if session:
             ctx["host_session_id"] = session
-        for field in ("agent_id", "parent_session_id", "model"):
+        for field in ("agent_id", "parent_session_id"):
             if value := os.environ.get("TFL_" + field.upper()):
                 ctx[field] = value
+        if model := resolve_author_model():
+            ctx["model"] = model
         return ctx
 
     def _call_core(self, project_root: str, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -482,6 +485,7 @@ class TflMcpServer:
                 detail = args.get("detail", "annotation")
                 payload = {k: v for k, v in args.items() if k not in {"action", "include_image"}}
                 payload["detail"] = detail
+                payload["host_context"] = self._host_context()
                 resp = self._call_core(project_root, "get-task", payload)
                 extra: list[dict[str, Any]] = []
                 if resp.get("ok") and include_image is not False and detail != "repair":

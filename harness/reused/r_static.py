@@ -11,6 +11,8 @@ import re
 from typing import Any
 
 
+from .program_header import validate_program_header
+
 Issue = dict[str, Any]
 
 
@@ -950,15 +952,15 @@ def _check_sas_char_is_na(code_no_comments: str, task_payload: dict | None) -> l
 
 def run_static_r_checks(
     code: str, expected_orientation: str | None = None, *, report_spec_mode: bool = False,
-    task_payload: dict | None = None,
+    task_payload: dict | None = None, require_header: bool = False, task_id: str | None = None,
 ) -> dict[str, Any]:
     """Return deterministic R issues and a conservative summary status."""
-    issues: list[Issue] = []
+    issues = validate_program_header(code, "r", task_id=task_id) if require_header else []
     if not code.strip():
         issues.append(
             _issue("error", "content", 1, "R 程序为空。", "提供待检查的 R 代码。")
         )
-        return {"status": "error", "issues": issues, "counts": {"error": 1, "warning": 0}}
+        return {"status": "error", "issues": issues, "counts": {"error": len(issues), "warning": 0}}
 
     for match in re.finditer(r"```", code):
         issues.append(

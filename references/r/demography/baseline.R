@@ -1,3 +1,20 @@
+# ============================================================================
+# Program Name    : baseline.R
+# Author          : GPT-6 (tfl-agent-harness)
+# Create Date     : 2026-12-16
+# Program Purpose : Generate age demographics (Safety Set).
+# ----------------------------------------------------------------------------
+# Implementation Notes:
+#   1. Input Datasets & Filtering:
+#      - Read ADSL where SAFFL = 'Y' and require one record per USUBJID.
+#   2. Column Grouping & Denominators:
+#      - Column header N counts distinct ADSL subjects by TRT01A for the two observed arms.
+#   3. Row Variables & Definitions:
+#      - Summarize AGE with n, mean (sample SD), median, minimum and maximum.
+#   4. Formatting & Output:
+#      - Apply ironclad TFL rounding; export display XPT and render the landscape PDF.
+# ============================================================================
+
 # Prefer tfl_submit_r(report_spec=...) for PDF. The reporter block illustrates direct rendering.
 # Example: AGE summary in the safety population by actual treatment.
 # Adapt filters, treatment ordering, statistics, precision, and labels to the confirmed shell_annotation.
@@ -6,29 +23,17 @@ library(dplyr)
 library(reporter)
 
 # Clinical half-away-from-zero rounding & negative-zero suppression.
-tfl_round <- function(x, digits = 0L) {
-  posneg <- sign(x)
-  z <- abs(x) * 10^digits + 0.5 + sqrt(.Machine$double.eps)
-  res <- trunc(z) / 10^digits * posneg
-  ifelse(res == 0, 0, res)
-}
-
-fmt_num <- function(x, digits = 1L) {
-  if (length(x) == 0L || is.na(x)) return("NE")
-  sprintf(paste0("%.", digits, "f"), tfl_round(x, digits))
-}
-
 summarize_continuous <- function(x, d = 0L) {
   x <- x[!is.na(x)]
   n <- length(x)
   if (n == 0L) return(c("0", "NE", "NE", "NE"))
-  mean_txt <- fmt_num(mean(x), d + 1L)
-  sd_txt <- if (n > 1L) fmt_num(sd(x), d + 1L) else "NE"
+  mean_txt <- tfl_fmt_num(mean(x), d + 1L)
+  sd_txt <- if (n > 1L) tfl_fmt_num(sd(x), d + 1L) else "NE"
   c(
     as.character(n),
     paste0(mean_txt, " (", sd_txt, ")"),
-    fmt_num(median(x), d + 1L),
-    paste0(fmt_num(min(x), d), ", ", fmt_num(max(x), d))
+    tfl_fmt_num(median(x), d + 1L),
+    paste0(tfl_fmt_num(min(x), d), ", ", tfl_fmt_num(max(x), d))
   )
 }
 
@@ -51,10 +56,11 @@ n1 <- sum(adsl$TRT01A == groups[1], na.rm = TRUE)
 n2 <- sum(adsl$TRT01A == groups[2], na.rm = TRUE)
 
 # Display columns MUST be placed last in XPT and match the Shell column order.
+d <- tfl_infer_precision(adsl$AGE)
 final_df <- data.frame(
   ROW = c("n", "Mean (SD)", "Median", "Min, Max"),
-  GROUP1 = summarize_continuous(adsl$AGE[adsl$TRT01A == groups[1]], d = 0L),
-  GROUP2 = summarize_continuous(adsl$AGE[adsl$TRT01A == groups[2]], d = 0L),
+  GROUP1 = summarize_continuous(adsl$AGE[adsl$TRT01A == groups[1]], d = d),
+  GROUP2 = summarize_continuous(adsl$AGE[adsl$TRT01A == groups[2]], d = d),
   check.names = FALSE,
   stringsAsFactors = FALSE
 )

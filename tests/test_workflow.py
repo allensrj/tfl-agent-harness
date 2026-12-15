@@ -16,7 +16,7 @@ from harness.common import HarnessError, ProjectLock, read_json
 from harness.project import HARNESS_ROOT, Project, initialize
 from harness.runner import check_outputs, sandbox_command
 from harness.service import dispatch
-from scripts.create_demo import create_demo
+from scripts.create_demo import create_demo, demo_program
 
 
 @pytest.fixture
@@ -40,6 +40,8 @@ def approved(prepared):
 
 
 def submit(root, spec_hash, **kwargs):
+    if "code" in kwargs:
+        kwargs["code"] = demo_program(kwargs["code"], kwargs.get("language", "r"))
     return dispatch(str(root), "submit", {"tfl_id": "01_14_1_1", "spec_hash": spec_hash, **kwargs})
 
 
@@ -436,7 +438,7 @@ def test_interrupted_publication_restores_previous_output(approved, monkeypatch)
     finally:
         store.close()
     dispatch(str(root), "get-task", {"tfl_id": tfl_id})
-    assert Path(passed["artifacts"]["r"]["path"]).read_text() == "print(1)"
+    assert Path(passed["artifacts"]["r"]["path"]).read_text() == demo_program("print(1)")
     assert dispatch(str(root), "merge", {})["entries"][0]["attempt_id"] == passed["attempt_id"]
 
 
@@ -721,7 +723,7 @@ def test_dynamic_report_rows_and_subject_count_limit(tmp_path):
     xpt = tmp_path / "final.xpt"
     pdf = tmp_path / "final.pdf"
     rows = ["Day 1", "n", "Mean (SD)", "Median", "Min, Max", "Da"]
-    values = ["", "15", "4 (1)", "4", "1, 8", ""]
+    values = ["", "15", "4.0 (1.0)", "4.0", "1, 8", ""]
     pyreadstat.write_xport(pd.DataFrame({"ROW": rows, "DATA": values, "N1": [10] * 6}), xpt, file_format_version=5)
     spec = ReportSpec(title="Example", columns=[{"name": "ROW", "label": "Statistic"},
                      {"name": "DATA", "label": "Active (N={N})", "header_n": {"column": "N1"}}])
@@ -762,7 +764,7 @@ def test_relationship_checks_only_require_additivity_when_enabled():
         {"header": label} for label in ("Statistic", "Control", "Active", "Overall")
     ]}}
     data = {"ROW": ["n", "Median (95% CI)", "Event"],
-            "CONTROL": [10, "7.3 (6.3, 10.0)", "1/6 (16.7%)"],
+            "CONTROL": [10, "7.3 (6.3, 10.0)", "1/6 (16.7)"],
             "ACTIVE": [12.0, "", ""], "TOTAL": [22, "", "1 (4.5)"]}
     display = {"check_subject_counts": True}
     assert check_statistical_relationships(data, columns, shell, display) == 3
@@ -779,7 +781,7 @@ def test_relationship_checks_only_require_additivity_when_enabled():
     with pytest.raises(ValueError, match="置信区间下限大于上限"):
         check_statistical_relationships(data, columns, shell, {})
     data["CONTROL"][1] = "7.3 (6.3, 10.0)"
-    data["CONTROL"][2] = "1/6 (17.7%)"
+    data["CONTROL"][2] = "1/6 (17.7)"
     with pytest.raises(ValueError, match="百分比不能"):
         check_statistical_relationships(data, columns, shell, {})
 

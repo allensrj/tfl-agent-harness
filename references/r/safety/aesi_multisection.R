@@ -1,3 +1,20 @@
+# ============================================================================
+# Program Name    : aesi_multisection.R
+# Author          : GPT-6 (tfl-agent-harness)
+# Create Date     : 2026-12-16
+# Program Purpose : Generate AESI incidence sections (Safety Set).
+# ----------------------------------------------------------------------------
+# Implementation Notes:
+#   1. Input Datasets & Filtering:
+#      - Use the supplied ADAE subset after approved safety and TEAE filters by subject.
+#   2. Column Grouping & Denominators:
+#      - Reuse the caller's ADSL safety denominators and treatment columns across all sections.
+#   3. Row Variables & Definitions:
+#      - Split on AESICAT; the supplied display function summarizes incidence by SOC and PT.
+#   4. Formatting & Output:
+#      - Apply ironclad TFL rounding; export display XPT and render the landscape PDF.
+# ============================================================================
+
 # Table 14.3.1.8: export one display XPT per AESI category for report_spec rendering.
 # Use the approved AESI/TEAE filter to build adae_aesi. build_display() summarizes
 # SOC/PT using the same safety denominators and the same columns for every section.

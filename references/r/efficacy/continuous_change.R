@@ -1,3 +1,20 @@
+# ============================================================================
+# Program Name    : continuous_change.R
+# Author          : GPT-6 (tfl-agent-harness)
+# Create Date     : 2026-12-16
+# Program Purpose : Generate observed-case and LOCF endpoint summaries (Efficacy Set).
+# ----------------------------------------------------------------------------
+# Implementation Notes:
+#   1. Input Datasets & Filtering:
+#      - Read ADSL and ADCIBC where EFFFL = 'Y'; select PARAMCD = 'CIBICVAL'.
+#   2. Column Grouping & Denominators:
+#      - Column header N counts distinct ADSL subjects by TRT01P plus the pooled efficacy population; summarize by TRTP.
+#   3. Row Variables & Definitions:
+#      - Report n, mean (SD), median and extrema of AVAL by AVISIT for observed and LOCF records.
+#   4. Formatting & Output:
+#      - Apply ironclad TFL rounding; export display XPT and render the landscape PDF.
+# ============================================================================
+
 # Prefer tfl_submit_r(report_spec=...) for PDF. The reporter block illustrates direct rendering.
 # Example: Longitudinal Continuous Endpoint (Observed Case & LOCF sections in one PDF/XPT).
 # Adapt dataset, PARAMCD, AVISITN/AVISIT, population flag, treatment variable, and precision to shell_annotation.
@@ -5,26 +22,15 @@ library(haven)
 library(dplyr)
 library(reporter)
 
-tfl_round <- function(x, digits = 0L) {
-  posneg <- sign(x)
-  res <- trunc(abs(x) * 10^digits + 0.5 + sqrt(.Machine$double.eps)) / 10^digits * posneg
-  ifelse(res == 0, 0, res)
-}
-
-fmt_num <- function(x, digits = 1L) {
-  if (length(x) == 0L || is.na(x)) return("NE")
-  sprintf(paste0("%.", digits, "f"), tfl_round(x, digits))
-}
-
 summarize_vec <- function(x, d = 1L) {
   x <- x[!is.na(x)]
   n <- length(x)
   if (n == 0L) return(c("0", "NE", "NE", "NE"))
   c(
     as.character(n),
-    paste0(fmt_num(mean(x), d + 1L), " (", if (n > 1L) fmt_num(sd(x), d + 2L) else "NE", ")"),
-    fmt_num(median(x), d),
-    paste0(fmt_num(min(x), d), ", ", fmt_num(max(x), d))
+    paste0(tfl_fmt_num(mean(x), d + 1L), " (", if (n > 1L) tfl_fmt_num(sd(x), d + 1L) else "NE", ")"),
+    tfl_fmt_num(median(x), d + 1L),
+    paste0(tfl_fmt_num(min(x), d), ", ", tfl_fmt_num(max(x), d))
   )
 }
 
@@ -55,8 +61,9 @@ ns <- sapply(groups, function(g) sum(adsl$TRT01P == g, na.rm = TRUE))
 n_all <- nrow(adsl)
 visits <- bds %>% distinct(AVISITN, AVISIT) %>% arrange(AVISITN) %>% pull(AVISIT)
 
-oc_df <- build_section(filter(bds, ANL01FL == "Y", is.na(DTYPE) | trimws(DTYPE) == ""), visits, groups, d = 1L)
-locf_df <- build_section(filter(bds, toupper(DTYPE) == "LOCF"), visits, groups, d = 1L)
+d <- tfl_infer_precision(bds$AVAL[is.na(bds$DTYPE) | trimws(bds$DTYPE) == ""])
+oc_df <- build_section(filter(bds, ANL01FL == "Y", is.na(DTYPE) | trimws(DTYPE) == ""), visits, groups, d = d)
+locf_df <- build_section(filter(bds, toupper(DTYPE) == "LOCF"), visits, groups, d = d)
 
 make_table <- function(df, subtitle) {
   tbl <- create_table(df, borders = c("top", "bottom")) %>%
