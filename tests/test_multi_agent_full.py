@@ -6,6 +6,7 @@ Covers all 12 full-level supported coding agents (+ generic fallback):
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,7 @@ from harness.launcher import (
     DEFAULT_MCP_TIMEOUT_MS,
     KIMI_BLOCK_END,
     KIMI_BLOCK_START,
+    WORKBUDDY_STUDY_PLACEHOLDER,
     _sync_kimi_config,
     prepare_for_agent,
 )
@@ -242,8 +244,13 @@ def test_workbuddy_and_codebuddy_are_distinct_full_hosts(tmp_path):
     assert wb_mcp["mcpServers"]["tfl-harness"]["type"] == "stdio"
     _mcp_handshake_from_entry(wb_mcp["mcpServers"]["tfl-harness"], expect_study=s_wb)
     wb_global_data = json.loads(wb_global_mcp.read_text(encoding="utf-8"))
-    assert wb_global_data["mcpServers"]["tfl-harness"]["type"] == "stdio"
-    _mcp_handshake_from_entry(wb_global_data["mcpServers"]["tfl-harness"], expect_study=s_wb)
+    wb_global_entry = wb_global_data["mcpServers"]["tfl-harness"]
+    assert wb_global_entry["type"] == "stdio"
+    assert wb_global_entry["timeout"] == DEFAULT_MCP_TIMEOUT_MS
+    assert "cwd" not in wb_global_entry
+    assert WORKBUDDY_STUDY_PLACEHOLDER in wb_global_entry["args"]
+    assert wb_global_entry["env"]["TFL_OPEN_BROWSER"] == "0"
+    _mcp_handshake_from_entry(wb_global_entry, expect_study=s_wb)
 
     s_cb = create_demo(tmp_path / "study_cb")
     info_cb = prepare_for_agent("codebuddy", s_cb, open_browser=False)
@@ -530,7 +537,19 @@ def test_start_sh_cli_lists_and_prepares_all_canonical_agents(tmp_path):
         assert info["agent"] == agent
 
 
-def test_workbuddy_global_mcp_sync_preserves_other_servers_and_unregisters(tmp_path):
+def _workbuddy_trust_hash(entry: dict) -> str:
+    """Replicate WorkBuddy 5.13+ McpTrustStore.computeTrustConfigHash(stdio)."""
+    parts = [
+        entry["command"],
+        ",".join(sorted(str(a) for a in (entry.get("args") or []))),
+        ",".join(sorted((entry.get("env") or {}).keys())),
+    ]
+    if entry.get("cwd"):
+        parts.append(entry["cwd"])
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
+
+
+def test_workbuddy_global_mcp_sync_preserves_other_servers_and_unregisters(tmp_path, monkeypatch):
     from harness.launcher import unregister_workbuddy_mcp
 
     study_a = create_demo(tmp_path / "wb_study_a")
@@ -542,28 +561,45 @@ def test_workbuddy_global_mcp_sync_preserves_other_servers_and_unregisters(tmp_p
         encoding="utf-8",
     )
 
-    # 1. Default prepare syncs ~/.workbuddy/mcp.json for study_a while preserving custom-other
+    # 1. Default prepare syncs ~/.workbuddy/mcp.json with stable ${CODEBUDDY_PROJECT_DIR} template
+    monkeypatch.delenv("TFL_MODEL", raising=False)
     info_a = prepare_for_agent("workbuddy", study_a, open_browser=False, workbuddy_mcp_path=wb_mcp)
     assert info_a["workbuddy_global_mcp_json"] == str(wb_mcp.resolve())
-    data = json.loads(wb_mcp.read_text(encoding="utf-8"))
-    assert "custom-other" in data["mcpServers"]
-    assert data["mcpServers"]["tfl-harness"]["type"] == "stdio"
-    assert str(study_a.resolve()) in data["mcpServers"]["tfl-harness"]["args"]
+    assert info_a["workbuddy_study_placeholder"] == WORKBUDDY_STUDY_PLACEHOLDER
+    data_a = json.loads(wb_mcp.read_text(encoding="utf-8"))
+    assert "custom-other" in data_a["mcpServers"]
+    entry_a = data_a["mcpServers"]["tfl-harness"]
+    assert entry_a["type"] == "stdio"
+    assert entry_a["timeout"] == DEFAULT_MCP_TIMEOUT_MS
+    assert "cwd" not in entry_a
+    assert WORKBUDDY_STUDY_PLACEHOLDER in entry_a["args"]
+    assert str(study_a.resolve()) not in entry_a["args"]
+    assert entry_a["env"]["TFL_OPEN_BROWSER"] == "0"
+    hash_a = _workbuddy_trust_hash(entry_a)
 
-    # 2. Switching to study_b updates tfl-harness atomically and still keeps custom-other
-    prepare_for_agent("workbuddy", study_b, open_browser=False, workbuddy_mcp_path=wb_mcp)
-    data = json.loads(wb_mcp.read_text(encoding="utf-8"))
-    assert "custom-other" in data["mcpServers"]
-    assert str(study_b.resolve()) in data["mcpServers"]["tfl-harness"]["args"]
-    assert str(study_a.resolve()) not in data["mcpServers"]["tfl-harness"]["args"]
+    # 2. Switching to study_b AND toggling open_browser=True & TFL_MODEL keeps the EXACT SAME WorkBuddy trust hash!
+    monkeypatch.setenv("TFL_MODEL", "deepseek-chat")
+    prepare_for_agent("workbuddy", study_b, open_browser=True, workbuddy_mcp_path=wb_mcp)
+    data_b = json.loads(wb_mcp.read_text(encoding="utf-8"))
+    assert "custom-other" in data_b["mcpServers"]
+    entry_b = data_b["mcpServers"]["tfl-harness"]
+    assert WORKBUDDY_STUDY_PLACEHOLDER in entry_b["args"]
+    assert "--open-browser" not in entry_b["args"]
+    assert entry_b["env"]["TFL_OPEN_BROWSER"] == "1"
+    assert entry_b["env"]["TFL_MODEL"] == "deepseek-chat"
+    assert _workbuddy_trust_hash(entry_b) == hash_a
+
+    # Project-level .workbuddy/mcp.json still locks directly to concrete study_b
+    proj_b = json.loads((study_b / ".workbuddy" / "mcp.json").read_text(encoding="utf-8"))
+    assert str(study_b.resolve()) in proj_b["mcpServers"]["tfl-harness"]["args"]
 
     # 3. sync_workbuddy_mcp=False leaves global mcp.json untouched
+    before_text = wb_mcp.read_text(encoding="utf-8")
     info_no_sync = prepare_for_agent(
         "workbuddy", study_a, open_browser=False, sync_workbuddy_mcp=False, workbuddy_mcp_path=wb_mcp
     )
     assert info_no_sync["workbuddy_global_mcp_json"] is None
-    data = json.loads(wb_mcp.read_text(encoding="utf-8"))
-    assert str(study_b.resolve()) in data["mcpServers"]["tfl-harness"]["args"]
+    assert wb_mcp.read_text(encoding="utf-8") == before_text
 
     # 4. unregister_workbuddy_mcp removes only tfl-harness (idempotent)
     unreg = unregister_workbuddy_mcp(wb_mcp)

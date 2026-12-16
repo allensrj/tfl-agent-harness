@@ -45,7 +45,9 @@ AGENT_TARGETS = {
     "workbuddy": {
         "format": "json",
         "top_key": "mcpServers",
-        "config_hint": ".workbuddy/mcp.json + .mcp.json（推荐 ./start.sh workbuddy <study> 同时生成 .workbuddy/settings.json 硬护栏与 CODEBUDDY.md）",
+        "include_cwd": False,
+        "extra_fields": {"type": "stdio", "timeout": 660000},
+        "config_hint": "~/.workbuddy/mcp.json（推荐 ./start.sh workbuddy <study> 自动写入 ${CODEBUDDY_PROJECT_DIR} 稳定模板，并生成项目级硬护栏与 CODEBUDDY.md）",
         "default_skill_dir": "~/.workbuddy/skills",
     },
     "codebuddy": {

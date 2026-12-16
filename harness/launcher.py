@@ -47,6 +47,7 @@ HOST_GUARD_SCRIPT = HARNESS_ROOT / "harness" / "host_guard.py"
 
 DEFAULT_MCP_TIMEOUT_MS = 660_000
 DEFAULT_HOOK_TIMEOUT_SEC = 15
+WORKBUDDY_STUDY_PLACEHOLDER = "${CODEBUDDY_PROJECT_DIR}"
 
 DSH_BLOCK_START = "# >>> tfl-agent-harness dsh-desktop managed block >>>"
 DSH_BLOCK_END = "# <<< tfl-agent-harness dsh-desktop managed block <<<"
@@ -234,6 +235,42 @@ def _mcp_server_entry(
     return entry
 
 
+def _workbuddy_global_mcp_entry(*, open_browser: bool) -> dict[str, Any]:
+    """Build a trust-hash-stable global MCP entry for WorkBuddy ``~/.workbuddy/mcp.json``.
+
+    WorkBuddy 5.13+ enforces ``McpTrustStore`` approvals keyed by::
+
+        sha256(command | sorted(args) | sorted(env_keys) [| cwd])
+
+    and natively expands ``${CODEBUDDY_PROJECT_DIR}`` in ``args`` to the active workspace
+    ``cwd`` at session projection time (``projectStdio``), while also injecting
+    ``CODEBUDDY_PROJECT_DIR`` into ``env``. Keeping ``args``, ``env`` keys, and omitted
+    ``cwd`` completely invariant ensures the user approves ``tfl-harness`` once in
+    WorkBuddy UI and switching studies or ``--open-browser`` never invalidates the hash.
+    """
+    return {
+        "type": "stdio",
+        "command": _harness_python(),
+        "args": [
+            "-m",
+            "harness.mcp_server",
+            "--host",
+            "workbuddy",
+            "--study",
+            WORKBUDDY_STUDY_PLACEHOLDER,
+        ],
+        "env": {
+            "PYTHONUTF8": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": str(HARNESS_ROOT),
+            "PATH": os.environ.get("PATH", os.defpath),
+            "TFL_OPEN_BROWSER": "1" if open_browser else "0",
+            "TFL_MODEL": os.environ.get("TFL_MODEL", ""),
+        },
+        "timeout": DEFAULT_MCP_TIMEOUT_MS,
+    }
+
+
 def _merge_mcp_json(
     path: Path,
     server_name: str,
@@ -245,6 +282,8 @@ def _merge_mcp_json(
     servers = existing.setdefault(top_key, {})
     if not isinstance(servers, dict):
         raise ValueError(f"{path} 中的 {top_key} 必须是对象。")
+    if path.is_file() and servers.get(server_name) == entry:
+        return
     servers[server_name] = entry
     _atomic_write_text(path, json.dumps(existing, ensure_ascii=False, indent=2) + "\n")
 
@@ -947,7 +986,7 @@ def prepare_for_agent(
 
     if canonical in {"workbuddy", "codebuddy"}:
         dotdir = ".workbuddy" if canonical == "workbuddy" else ".codebuddy"
-        wb_extra = {"type": "stdio"} if canonical == "workbuddy" else None
+        wb_extra = {"type": "stdio", "timeout": DEFAULT_MCP_TIMEOUT_MS} if canonical == "workbuddy" else None
         project_entry = _mcp_server_entry(
             host=canonical,
             study=study,
@@ -988,16 +1027,12 @@ def prepare_for_agent(
         global_mcp = None
         global_skill = None
         if canonical == "workbuddy":
-            # WorkBuddy 5.x desktop launches its embedded engine with --strict-mcp-config built from
-            # ~/.workbuddy/mcp.json (ignoring project-level .mcp.json), so sync ~/.workbuddy/mcp.json by default.
+            # WorkBuddy 5.x desktop enforces strict MCP mode backed by ~/.workbuddy/mcp.json
+            # (skipping project-level .mcp.json), and 5.13+ gates external entries via
+            # McpTrustStore hash. Write a stable ${CODEBUDDY_PROJECT_DIR} template so
+            # users approve tfl-harness ONCE and switching studies never invalidates trust.
             if sync_workbuddy_mcp or install_global:
-                global_entry = _mcp_server_entry(
-                    host="workbuddy",
-                    study=study,
-                    open_browser=open_browser,
-                    locked=True,
-                    extra_fields={"type": "stdio"},
-                )
+                global_entry = _workbuddy_global_mcp_entry(open_browser=open_browser)
                 global_mcp_path = (workbuddy_mcp_path or (Path.home() / ".workbuddy" / "mcp.json")).expanduser().resolve()
                 _merge_mcp_json(global_mcp_path, "tfl-harness", global_entry)
                 global_mcp = str(global_mcp_path)
@@ -1021,12 +1056,14 @@ def prepare_for_agent(
                 "workbuddy_app": wb_app,
                 "engine_settings_json": str(engine_settings_file) if engine_settings_file else None,
                 "workbuddy_global_mcp_json": global_mcp,
+                "workbuddy_study_placeholder": WORKBUDDY_STUDY_PLACEHOLDER if global_mcp else None,
             }
             if global_mcp:
                 next_step = (
-                    f"在 WorkBuddy 中打开研究目录 {study}（已自动同步 {global_mcp} 以适配 WorkBuddy 桌面端 strict MCP 模式，"
+                    f"在 WorkBuddy 中打开研究目录 {study}（已同步稳定模板 {global_mcp}，使用 {WORKBUDDY_STUDY_PLACEHOLDER} 动态锁定当前打开的研究目录，"
                     f"并配置 {dotdir}/settings.json 与 .codebuddy/settings.json PreToolUse 硬护栏、CODEBUDDY.md；"
-                    "若 WorkBuddy 已处于打开状态请新建会话或重载 MCP；完成后可用 ./start.sh workbuddy --unregister-workbuddy-mcp 移除全局注册），"
+                    "首次配置或升级 WorkBuddy 5.13+ 后，请完全退出（Cmd+Q）并重开 WorkBuddy，在设置 -> MCP 中一次性批准启用 tfl-harness，"
+                    "此后切换研究目录不会变动审批哈希；完成后可用 ./start.sh workbuddy --unregister-workbuddy-mcp 移除全局注册），"
                     "输入：使用 tfl-workflow 读取当前研究状态。"
                 )
             else:

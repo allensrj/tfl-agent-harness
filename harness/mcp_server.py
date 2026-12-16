@@ -15,6 +15,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from threading import Event, Lock
@@ -340,6 +341,78 @@ def _verified_shell_png(project_root: str, task_result: dict[str, Any]) -> bytes
     return pic_path.read_bytes()
 
 
+_STUDY_PLACEHOLDER_RE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
+_HARNESS_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    val = raw.strip().lower()
+    if val in {"1", "true", "yes", "on"}:
+        return True
+    if val in {"0", "false", "no", "off", ""}:
+        return False
+    return default
+
+
+def _looks_like_prepared_study(directory: Path) -> bool:
+    """Conservative fallback check when a host passes an unexpanded workspace placeholder
+    (e.g. ``--study ${CODEBUDDY_PROJECT_DIR}``) and spawns stdio MCP inside the study folder."""
+    try:
+        resolved = directory.resolve()
+    except OSError:
+        return False
+    if not resolved.is_dir():
+        return False
+    if resolved in {_HARNESS_ROOT.resolve(), Path.home().resolve(), Path(resolved.anchor)}:
+        return False
+    if (resolved / ".tfl").is_dir():
+        return True
+    if (resolved / ".workbuddy" / "mcp.json").is_file() or (resolved / ".codebuddy" / "mcp.json").is_file():
+        return True
+    return all((resolved / sub).is_dir() for sub in ("data", "define", "shell", "tracker"))
+
+
+def _resolve_locked_study_spec(raw: str | None) -> tuple[str | None, str | None]:
+    """Resolve ``--study`` into ``(locked_path, unresolved_placeholder)``.
+
+    Supports host workspace placeholders such as ``${CODEBUDDY_PROJECT_DIR}`` and
+    ``${CLAUDE_PROJECT_DIR}`` so global MCP configs keep an invariant trust-approval
+    hash across studies while preserving strict single-study confinement.
+    """
+    if raw is None:
+        return None, None
+    text = raw.strip()
+    if not text:
+        for env_key in ("CODEBUDDY_PROJECT_DIR", "CLAUDE_PROJECT_DIR", "TFL_PROJECT_ROOT"):
+            val = os.environ.get(env_key, "").strip()
+            if val and not _STUDY_PLACEHOLDER_RE.match(val):
+                return str(Path(val).expanduser().resolve()), None
+        cwd = Path.cwd()
+        if _looks_like_prepared_study(cwd):
+            return str(cwd.resolve()), None
+        return None, "<empty --study>"
+    match = _STUDY_PLACEHOLDER_RE.match(text)
+    if not match:
+        return str(Path(text).expanduser().resolve()), None
+    var_name = match.group(1)
+    candidates = [var_name]
+    if var_name in {"CODEBUDDY_PROJECT_DIR", "CLAUDE_PROJECT_DIR"}:
+        for alias in ("CODEBUDDY_PROJECT_DIR", "CLAUDE_PROJECT_DIR", "TFL_PROJECT_ROOT"):
+            if alias not in candidates:
+                candidates.append(alias)
+    for cand in candidates:
+        val = os.environ.get(cand, "").strip()
+        if val and not _STUDY_PLACEHOLDER_RE.match(val):
+            return str(Path(val).expanduser().resolve()), None
+    cwd = Path.cwd()
+    if _looks_like_prepared_study(cwd):
+        return str(cwd.resolve()), None
+    return None, text
+
+
 class TflMcpServer:
     """In-process MCP JSON-RPC 2.0 server backed directly by ``harness.service``."""
 
@@ -352,11 +425,15 @@ class TflMcpServer:
         open_browser: bool = False,
         draft_only: bool = False,
     ) -> None:
-        self.locked_study = str(Path(locked_study).expanduser().resolve()) if locked_study else None
+        resolved_locked, unresolved_placeholder = _resolve_locked_study_spec(locked_study)
+        self.locked_study = resolved_locked
+        self._unresolved_study_placeholder = unresolved_placeholder
         self.active_study: str | None = (
             self.locked_study
-            or (str(Path(default_study).expanduser().resolve()) if default_study else None)
-            or (str(Path(os.environ["TFL_PROJECT_ROOT"]).expanduser().resolve()) if os.environ.get("TFL_PROJECT_ROOT") else None)
+            or (None if self._unresolved_study_placeholder is not None else (
+                (str(Path(default_study).expanduser().resolve()) if default_study else None)
+                or (str(Path(os.environ["TFL_PROJECT_ROOT"]).expanduser().resolve()) if os.environ.get("TFL_PROJECT_ROOT") else None)
+            ))
         )
         self.host_name = host_name
         self.open_browser = open_browser
@@ -365,7 +442,9 @@ class TflMcpServer:
         self._batches = {}
         self._review_lock = Lock()
         self._review_server = None
-        self._tools = _annotated_tool_definitions(include_project_root=self.locked_study is None)
+        self._tools = _annotated_tool_definitions(
+            include_project_root=(self.locked_study is None and self._unresolved_study_placeholder is None)
+        )
 
         if draft_only:
             self._tools = [tool for tool in self._tools if tool["name"] in _READ_ONLY_TOOLS | {"tfl_project", "tfl_task"}]
@@ -395,6 +474,12 @@ class TflMcpServer:
                 pass
 
     def _resolve_project_root(self, args: dict[str, Any]) -> str:
+        if self._unresolved_study_placeholder is not None:
+            raise HarnessError(
+                "PROJECT_SCOPE",
+                f"当前 MCP 实例处于单研究锁定模式，但宿主尚未展开工作区变量 {self._unresolved_study_placeholder}。"
+                "请在宿主中打开目标研究目录并新建会话后重试。",
+            )
         requested = args.get("project_root")
         if self.locked_study is not None:
             if requested is not None:
@@ -777,8 +862,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--study", help="锁定单个研究目录（如 Codex Desktop 单研究模式）")
     parser.add_argument("--default-study", help="多研究模式下的默认研究目录")
     parser.add_argument("--host", default=os.environ.get("TFL_MCP_HOST", "mcp"), help="宿主标识（写入 host_context）")
-    parser.add_argument("--open-browser", action="store_true", default=os.environ.get("TFL_OPEN_BROWSER") == "1",
-                        help="启动审阅页时自动尝试打开系统浏览器")
+    parser.add_argument("--open-browser", action="store_true", default=_env_flag("TFL_OPEN_BROWSER", False),
+                        help="启动审阅页时自动尝试打开系统浏览器（亦可通过环境变量 TFL_OPEN_BROWSER=1/0 控制）")
     parser.add_argument("--draft-only", action="store_true", help="子 Agent 仅可查询，不可提交、审批或合并")
     args = parser.parse_args(argv)
     server = TflMcpServer(

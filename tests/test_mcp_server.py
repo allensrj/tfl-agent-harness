@@ -25,15 +25,23 @@ HARNESS_ROOT = Path(__file__).resolve().parents[1]
 
 
 class _McpClient:
-    def __init__(self, args: list[str], *, framed: bool = False, extra_env: dict[str, str] | None = None):
+    def __init__(
+        self,
+        args: list[str],
+        *,
+        framed: bool = False,
+        extra_env: dict[str, str] | None = None,
+        cwd: Path | str | None = None,
+    ):
         self.framed = framed
         self._id = 0
         env = dict(os.environ)
+        env.setdefault("PYTHONPATH", str(HARNESS_ROOT))
         if extra_env:
             env.update(extra_env)
         self.proc = subprocess.Popen(
             [sys.executable, "-m", "harness.mcp_server", *args],
-            cwd=str(HARNESS_ROOT),
+            cwd=str(cwd or HARNESS_ROOT),
             env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -485,3 +493,88 @@ def test_detached_review_server_replaces_prior_instance_and_stops_cleanly(tmp_pa
         assert stop_detached_review_server(project) is False
     finally:
         stop_detached_review_server(project)
+
+
+def test_mcp_workbuddy_study_placeholder_probe_env_and_cwd_confinement(tmp_path):
+    """Verify --study '${CODEBUDDY_PROJECT_DIR}' works across all 3 WorkBuddy launch modes
+    without ever degrading single-study confinement."""
+    from harness.mcp_server import _env_flag
+
+    study_a = create_demo(tmp_path / "study_wb_a")
+    study_b = create_demo(tmp_path / "study_wb_b")
+    empty_dir = tmp_path / "non_study_probe"
+    empty_dir.mkdir()
+
+    # 1. Global host health probe (unexpanded placeholder, no env var, non-study cwd):
+    #    initialize + tools/list MUST succeed with 14 locked-schema tools;
+    #    actual tool calls MUST fail with PROJECT_SCOPE (never unlock multi-study).
+    probe = _McpClient(
+        ["--host", "workbuddy", "--study", "${CODEBUDDY_PROJECT_DIR}"],
+        cwd=empty_dir,
+        extra_env={"CODEBUDDY_PROJECT_DIR": "", "CLAUDE_PROJECT_DIR": "", "TFL_PROJECT_ROOT": ""},
+    )
+    try:
+        init = probe.request("initialize", {"protocolVersion": "2025-03-26"})
+        assert "result" in init
+        tools = probe.request("tools/list")["result"]["tools"]
+        assert len(tools) >= 14
+        proj_tool = next(t for t in tools if t["name"] == "tfl_project")
+        assert "project_root" not in proj_tool["inputSchema"]["properties"]
+
+        blocked, _ = probe.call_tool("tfl_project", {"action": "status", "project_root": str(study_a)})
+        assert blocked["ok"] is False
+        assert blocked["error"]["code"] == "PROJECT_SCOPE"
+    finally:
+        assert probe.close() == 0
+
+    # 2. Env-expanded mode (placeholder in args, CODEBUDDY_PROJECT_DIR in env, unrelated cwd):
+    #    strictly locks to study_a and blocks study_b.
+    env_client = _McpClient(
+        ["--host", "workbuddy", "--study", "${CODEBUDDY_PROJECT_DIR}"],
+        cwd=empty_dir,
+        extra_env={"CODEBUDDY_PROJECT_DIR": str(study_a)},
+    )
+    try:
+        env_client.request("initialize", {"protocolVersion": "2025-03-26"})
+        st, _ = env_client.call_tool("tfl_project", {"action": "status"})
+        assert st["ok"] is True
+        assert Path(st["result"]["locked_study"]) == study_a.resolve()
+
+        foreign, _ = env_client.call_tool(
+            "tfl_project", {"action": "status", "project_root": str(study_b)}
+        )
+        assert foreign["ok"] is False and foreign["error"]["code"] == "PROJECT_SCOPE"
+    finally:
+        assert env_client.close() == 0
+
+    # 3. Legacy cwd-fallback mode (placeholder in args, no env var, cwd == study_a):
+    #    strictly locks to study_a and blocks study_b.
+    cwd_client = _McpClient(
+        ["--host", "workbuddy", "--study", "${CODEBUDDY_PROJECT_DIR}"],
+        cwd=study_a,
+        extra_env={"CODEBUDDY_PROJECT_DIR": "", "CLAUDE_PROJECT_DIR": "", "TFL_PROJECT_ROOT": ""},
+    )
+    try:
+        cwd_client.request("initialize", {"protocolVersion": "2025-03-26"})
+        st, _ = cwd_client.call_tool("tfl_project", {"action": "status"})
+        assert st["ok"] is True
+        assert Path(st["result"]["locked_study"]) == study_a.resolve()
+
+        foreign, _ = cwd_client.call_tool(
+            "tfl_project", {"action": "status", "project_root": str(study_b)}
+        )
+        assert foreign["ok"] is False and foreign["error"]["code"] == "PROJECT_SCOPE"
+    finally:
+        assert cwd_client.close() == 0
+
+    # 4. TFL_OPEN_BROWSER env flag parser
+    old = os.environ.get("TFL_OPEN_BROWSER")
+    try:
+        for val, expected in [("1", True), ("true", True), ("YES", True), ("0", False), ("false", False), ("", False)]:
+            os.environ["TFL_OPEN_BROWSER"] = val
+            assert _env_flag("TFL_OPEN_BROWSER") is expected
+    finally:
+        if old is None:
+            os.environ.pop("TFL_OPEN_BROWSER", None)
+        else:
+            os.environ["TFL_OPEN_BROWSER"] = old
