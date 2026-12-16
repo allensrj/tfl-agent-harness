@@ -1,6 +1,6 @@
 # TFL Agent Harness
 
-**一套统一临床领域 Core，通吃多个 Coding Agent 宿主**（Pi、Codex Desktop / CLI、Claude Code、Antigravity、Kimi Code、Cursor、DeepSeek CLI 等）。
+**一套统一临床领域 Core，全栈完整级支持 12 款主流 Coding Agent 宿主**（Pi、Codex Desktop/CLI、DeepSeek Harness (`dsh`)、OpenCode、Claude Code、Kimi Code、Antigravity、WorkBuddy、CodeBuddy、Cursor、VS Code Copilot、Gemini CLI，及通用 MCP 宿主）。
 
 由**当前 Coding Agent 宿主**负责临床理解、歧义澄清、标注起草、R 或 SAS 编程、自审与失败修复；由本仓库的 **Python 领域引擎（`harness/`）** 提供确定性材料解析、CDISC ARS v1.0 元数据与批注式表壳审阅页、Docker 沙箱执行、PDF/XPT 自动验收与 SQLite 持久化状态。
 
@@ -60,22 +60,30 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 
 ## 各 Coding Agent 统一启动方式
 
-所有 Agent 使用**完全一致的启动命令** `./start.sh <agent> <研究目录> [选项]`（重点测试并支持以下 4 个宿主，同时兼容 Claude Code / Antigravity / Cursor / Kimi）：
+所有 Agent 使用**完全一致的启动命令** `./start.sh <agent> <研究目录> [选项]`，全部 12 款目标宿主均提供**完整级适配**（原生 MCP 配置 + 长超时 + 本地受管 Skill + 宿主原生指令文件 + 跨宿主单研究/防直读 `data/` 硬护栏）：
 
-| Coding Agent | 统一启动命令 | 权限与输入隔离机制 |
-|---|---|---|
-| **Pi 1.4+** | `./start.sh pi <研究目录> [-- --resume]` | 原生 `tool_call` Hook 拦截 + 后端 SHA-256 冻结 |
-| **Codex Desktop** | `./start.sh codex <研究目录> [--prepare-only]` | `[permissions.tfl-study.filesystem]`（`:root="read"`，仅 `work/{R,SAS}` 可写）+ `default_tools_approval_mode="approve"` + `check_permissions.py` |
-| **DeepSeek Harness (`dsh`)** | `./start.sh dsh <研究目录> [--dsh-profile web] [--prepare-only]` | Cordis `--patch` 挂载 `@deepseek-ai/dsh-mcp-client` + `.dsh/skills` 软链 + 后端 SHA-256 冻结 |
-| **WorkBuddy** | `./start.sh workbuddy <研究目录> [--install-global] [--prepare-only]` | `.workbuddy/mcp.json`（可选 `--install-global` 同步 `~/.workbuddy/`）+ `.workbuddy/skills` + 后端 SHA-256 冻结 |
-| **Claude Code / Antigravity / Cursor / Kimi** | `./start.sh claude-code\|antigravity\|cursor\|kimi <研究目录> [--prepare-only]` | 自动写入项目 MCP JSON + `.agents/skills` 软链 + 推荐外部只读输入目录 |
+| Coding Agent | 统一启动命令 | MCP 配置与超时 | 原生硬护栏与隔离机制 |
+|---|---|---|---|
+| **Pi 1.4+** | `./start.sh pi <研究目录> [-- --resume]` | 原生扩展 RPC（660s） | 原生 `tool_call` Hook 拦截 + 后端 SHA-256 冻结 |
+| **Codex Desktop / CLI** | `./start.sh codex <研究目录> [--prepare-only]` | `.codex/config.toml`（14400s + 免审批） | Seatbelt `[permissions.tfl-study.filesystem]`（`:root="read"`，禁 `data/`、`.tfl/`、父目录，仅 `work/{R,SAS}` 可写） |
+| **DeepSeek Harness (`dsh`)** | `./start.sh dsh <研究目录> [--dsh-profile web] [--prepare-only]` | `.dsh/tfl-harness.patch.yml` + 桌面端受管 `cordis.patch.yml`（660s） | 锁定 `--study` MCP + 本地受管 `.dsh/skills` + 后端 SHA-256 冻结 |
+| **OpenCode** | `./start.sh opencode <研究目录> [--prepare-only]` | `opencode.json`（`mcp.servers.tfl_harness`） | 锁定 `--study` MCP + 本地受管 `.opencode/skills` + `AGENTS.md` |
+| **Claude Code** | `./start.sh claude-code <研究目录> [--install-global] [--prepare-only]` | `.mcp.json` + `.claude/settings.local.json` + `MCP_TOOL_TIMEOUT=660000` | `.claude/settings.json` `PreToolUse` 硬护栏（`harness/host_guard.py`）+ `permissions.allow/deny` + `CLAUDE.md` + `.claude/skills` |
+| **Kimi Code** | `./start.sh kimi <研究目录> [--no-sync-kimi-config] [--install-global] [--prepare-only]` | `.kimi/mcp.json` + `~/.kimi/config.toml` `tool_call_timeout_ms=660000` | `~/.kimi/config.toml` 受管 `[[hooks]] PreToolUse`（`--auto-study` 仅在 TFL 研究目录生效）+ `.kimi/skills` + `AGENTS.md` |
+| **Antigravity (`agy`)** | `./start.sh antigravity <研究目录> [--install-global] [--prepare-only]` | 原生插件 `.agents/plugins/tfl-agent-harness/mcp_config.json`（通过 `agy plugin validate --strict`） | 插件根 `hooks.json` `PreToolUse` 硬护栏（protojson `decision: deny`）+ `rules/AGENTS.md` + 插件内置 Skill |
+| **WorkBuddy** | `./start.sh workbuddy <研究目录> [--install-global] [--prepare-only]` | `.workbuddy/mcp.json` + `.mcp.json` + `MCP_TOOL_TIMEOUT=660000` | `.workbuddy/settings*.json` 与内置引擎 `.codebuddy/settings*.json` `PreToolUse` 硬护栏 + `CODEBUDDY.md` + `.workbuddy/skills` |
+| **CodeBuddy** | `./start.sh codebuddy <研究目录> [--install-global] [--prepare-only]` | `.codebuddy/mcp.json` + `.mcp.json` + `MCP_TOOL_TIMEOUT=660000` | `.codebuddy/settings*.json` `PreToolUse` 硬护栏 + `permissions.allow/deny` + `CODEBUDDY.md` + `.codebuddy/skills` |
+| **Cursor** | `./start.sh cursor <研究目录> [--install-global] [--prepare-only]` | `.cursor/mcp.json` | `.cursor/hooks.json`（`beforeShellExecution` / `beforeReadFile` / `preToolUse`，`failClosed: true`）+ `.cursor/rules/tfl-study.mdc` + `.cursor/skills` |
+| **VS Code Copilot** | `./start.sh vscode-copilot <研究目录> [--install-global] [--prepare-only]` | `.vscode/mcp.json`（顶层 `"servers"` + `"type": "stdio"`） | `.github/hooks/tfl-study-guard.json` `preToolUse` 硬护栏 + `.github/copilot-instructions.md` + `.github/skills` |
+| **Gemini CLI** | `./start.sh gemini-cli <研究目录> [--install-global] [--prepare-only]` | `.gemini/settings.json`（`timeout: 660000` + `trust: true`） | `.gemini/settings.json` `hooks.BeforeTool` 硬护栏（ms 超时）+ `GEMINI.md` + `.gemini/skills` |
+| **Generic MCP** | `./start.sh generic <研究目录> [--prepare-only]` | `.mcp.json` | 锁定 `--study` MCP + `.agents/skills` + `AGENTS.md` |
 
 详细说明见：
 - [Pi Adapter 说明](adapters/pi/README.md)
 - [Codex Adapter 说明](adapters/codex/README.md)
 - [DeepSeek Harness (`dsh`) Adapter 说明](adapters/dsh/README.md)
-- [WorkBuddy Adapter 说明](adapters/workbuddy/README.md)
-- [通用 MCP 配置生成器说明](adapters/universal-mcp/README.md)
+- [WorkBuddy & CodeBuddy Adapter 说明](adapters/workbuddy/README.md)
+- [通用多宿主 MCP 与硬护栏说明](adapters/universal-mcp/README.md)
 
 ---
 
@@ -83,10 +91,10 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 
 | 路径 | 用途 |
 |---|---|
-| `harness/` | **统一核心领域引擎**（`service.py`, `materials.py`, `row_definitions.py`, `treatment.py`, `work_context.py`, `ars_view.py`, `review.py`, `review_page.py`, `runner.py`, `sas_workflow.py`, `mcp_server.py`, `cli.py`, `reused/`） |
+| `harness/` | **统一核心领域引擎**（`service.py`, `materials.py`, `row_definitions.py`, `treatment.py`, `work_context.py`, `ars_view.py`, `review.py`, `review_page.py`, `runner.py`, `sas_workflow.py`, `mcp_server.py`, `launcher.py`, `host_guard.py`, `cli.py`, `reused/`） |
 | `skills/tfl-workflow/` | **统一通用工作流 Skill**（`SKILL.md`、`check_permissions.py`） |
 | `adapters/codex/` | Codex Desktop / CLI 准备脚本、启动器与研究说明模板 |
-| `adapters/universal-mcp/` | Claude Code / Antigravity / Kimi / Cursor / DeepSeek MCP 配置生成器与指引 |
+| `adapters/universal-mcp/` | Claude Code / Antigravity / Kimi / WorkBuddy / CodeBuddy / Cursor / VS Code Copilot / Gemini CLI / OpenCode 配置生成器与指引 |
 | `adapters/pi/` & `.pi/` | Pi 1.4+ 原生扩展、子 Agent 并行草稿与 `start-pi.sh` |
 | `R/` & `sandbox/` | R I/O helper 与 R / OpenSAS Docker 沙箱构建文件 |
 | `references/` | R 与 SAS（OpenSAS 0.9.1）编程规范与分表模板索引 |

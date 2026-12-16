@@ -411,9 +411,21 @@ class TflMcpServer:
     def _host_context(self) -> dict[str, Any]:
         ctx: dict[str, Any] = {"host": self.host_name, "adapter_version": SERVER_VERSION, "transport": "mcp-stdio"}
         host = self.host_name.lower()
-        variable = {"opencode": "OPENCODE_SESSION_ID", "codex": "CODEX_THREAD_ID",
-                    "codex-cli": "CODEX_THREAD_ID", "codex-desktop": "CODEX_THREAD_ID",
-                    "claude": "CLAUDE_CODE_SESSION_ID"}.get(host)
+        variable = {
+            "opencode": "OPENCODE_SESSION_ID",
+            "codex": "CODEX_THREAD_ID",
+            "codex-cli": "CODEX_THREAD_ID",
+            "codex-desktop": "CODEX_THREAD_ID",
+            "claude": "CLAUDE_CODE_SESSION_ID",
+            "claude-code": "CLAUDE_CODE_SESSION_ID",
+            "kimi": "KIMI_SESSION_ID",
+            "gemini-cli": "GEMINI_SESSION_ID",
+            "antigravity": "ANTIGRAVITY_CONVERSATION_ID",
+            "workbuddy": "WORKBUDDY_SESSION_ID",
+            "codebuddy": "CODEBUDDY_SESSION_ID",
+            "cursor": "CURSOR_SESSION_ID",
+            "vscode-copilot": "COPILOT_SESSION_ID",
+        }.get(host)
         session = os.environ.get("TFL_HOST_SESSION_ID") or (os.environ.get(variable) if variable else None)
         if session:
             ctx["host_session_id"] = session

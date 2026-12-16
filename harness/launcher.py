@@ -3,14 +3,22 @@
 Usage:
     ./start.sh <agent> <study_dir> [--prepare-only] [--no-open-browser] [--install-global] [-- <extra-args...>]
 
-Priority supported hosts:
-    pi         - Pi 1.4+ (native extension + strict tool_call single-study guard)
-    codex      - Codex Desktop / Codex CLI (Seatbelt kernel confinement + auto-approved MCP)
-    dsh        - DeepSeek Harness Desktop & Web (managed mcp-manager / Cordis --patch + local skill copy)
-    workbuddy  - WorkBuddy / CodeBuddy (.workbuddy/mcp.json + local skill copy)
+Full-level supported hosts:
+    pi             - Pi 1.4+ (native extension + strict tool_call single-study guard)
+    codex          - Codex Desktop / Codex CLI (Seatbelt kernel confinement + auto-approved MCP)
+    dsh            - DeepSeek Harness Desktop & Web (managed mcp-manager / Cordis --patch + local skill copy)
+    opencode       - OpenCode CLI / Server (opencode.json + managed skills + AGENTS.md)
+    claude-code    - Claude Code (.mcp.json + .claude/settings.json PreToolUse guard & permissions + CLAUDE.md + skills)
+    kimi           - Kimi Code (.kimi/mcp.json + managed ~/.kimi/config.toml PreToolUse guard & 660s timeout + skills)
+    antigravity    - Antigravity (native workspace plugin .agents/plugins/tfl-agent-harness with mcp_config.json + hooks.json + rules + skills)
+    workbuddy      - WorkBuddy (.workbuddy/mcp.json + .mcp.json + .workbuddy/settings.json PreToolUse guard + CODEBUDDY.md + skills)
+    codebuddy      - CodeBuddy (.codebuddy/mcp.json + .mcp.json + .codebuddy/settings.json PreToolUse guard + CODEBUDDY.md + skills)
+    cursor         - Cursor (.cursor/mcp.json + .cursor/hooks.json failClosed guard + .cursor/rules/tfl-study.mdc + skills)
+    vscode-copilot - VS Code / GitHub Copilot (.vscode/mcp.json `servers` + .github/hooks PreToolUse guard + copilot-instructions.md + skills)
+    gemini-cli     - Gemini CLI (.gemini/settings.json mcpServers + BeforeTool guard + GEMINI.md + skills)
 
-Additional MCP hosts:
-    claude-code | antigravity | cursor | kimi | generic
+Fallback MCP host:
+    generic        - Standard MCP stdio client (.mcp.json + .agents/skills/ + AGENTS.md)
 """
 from __future__ import annotations
 
@@ -19,10 +27,12 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from typing import Any
 import yaml
 
@@ -33,11 +43,22 @@ CANONICAL_SKILL = HARNESS_ROOT / "skills" / "tfl-workflow"
 PI_EXTENSION = HARNESS_ROOT / ".pi" / "extensions" / "tfl.ts"
 PI_SKILL = HARNESS_ROOT / ".pi" / "skills" / "tfl-workflow"
 STUDY_AGENTS_TEMPLATE = HARNESS_ROOT / "adapters" / "codex" / "study-AGENTS.md"
+HOST_GUARD_SCRIPT = HARNESS_ROOT / "harness" / "host_guard.py"
+
+DEFAULT_MCP_TIMEOUT_MS = 660_000
+DEFAULT_HOOK_TIMEOUT_SEC = 15
 
 DSH_BLOCK_START = "# >>> tfl-agent-harness dsh-desktop managed block >>>"
 DSH_BLOCK_END = "# <<< tfl-agent-harness dsh-desktop managed block <<<"
 _DSH_BLOCK_RE = re.compile(
     r"^" + re.escape(DSH_BLOCK_START) + r"\n.*?^" + re.escape(DSH_BLOCK_END) + r"\n?",
+    re.S | re.M,
+)
+
+KIMI_BLOCK_START = "# >>> tfl-agent-harness kimi managed block >>>"
+KIMI_BLOCK_END = "# <<< tfl-agent-harness kimi managed block <<<"
+_KIMI_BLOCK_RE = re.compile(
+    r"^" + re.escape(KIMI_BLOCK_START) + r"\n.*?^" + re.escape(KIMI_BLOCK_END) + r"\n?",
     re.S | re.M,
 )
 
@@ -49,19 +70,66 @@ AGENT_ALIASES: dict[str, str] = {
     "dsh": "dsh",
     "deepseek": "dsh",
     "deepseek-harness": "dsh",
-    "workbuddy": "workbuddy",
-    "codebuddy": "workbuddy",
+    "opencode": "opencode",
     "claude": "claude-code",
     "claude-code": "claude-code",
-    "antigravity": "antigravity",
-    "cursor": "cursor",
     "kimi": "kimi",
-    "opencode": "opencode",
+    "kimi-code": "kimi",
+    "kimi-cli": "kimi",
+    "antigravity": "antigravity",
+    "agy": "antigravity",
+    "workbuddy": "workbuddy",
+    "codebuddy": "codebuddy",
+    "cursor": "cursor",
+    "vscode": "vscode-copilot",
+    "vscode-copilot": "vscode-copilot",
+    "copilot": "vscode-copilot",
+    "github-copilot": "vscode-copilot",
+    "copilot-cli": "vscode-copilot",
+    "gemini": "gemini-cli",
+    "gemini-cli": "gemini-cli",
     "generic": "generic",
 }
 
-PRIMARY_AGENTS = ("pi", "codex", "dsh", "workbuddy")
-ALL_CANONICAL_AGENTS = ("pi", "codex", "dsh", "workbuddy", "claude-code", "antigravity", "cursor", "kimi", "opencode", "generic")
+PRIMARY_AGENTS = (
+    "pi",
+    "codex",
+    "dsh",
+    "opencode",
+    "claude-code",
+    "kimi",
+    "antigravity",
+    "workbuddy",
+    "codebuddy",
+    "cursor",
+    "vscode-copilot",
+    "gemini-cli",
+)
+ALL_CANONICAL_AGENTS = (*PRIMARY_AGENTS, "generic")
+
+_CLAUDE_STATIC_ALLOW_RULES = [
+    "mcp__tfl-harness__*",
+    "mcp__tfl_harness__*",
+]
+
+_CLAUDE_STATIC_DENY_RULES = [
+    "Read(./data/**)",
+    "Read(./.tfl/**)",
+    "Edit(./data/**)",
+    "Edit(./define/**)",
+    "Edit(./shell/**)",
+    "Edit(./tracker/**)",
+    "Edit(./.tfl/**)",
+    "Edit(./output/**)",
+    "Write(./data/**)",
+    "Write(./define/**)",
+    "Write(./shell/**)",
+    "Write(./tracker/**)",
+    "Write(./.tfl/**)",
+    "Write(./output/**)",
+]
+
+_CLAUDE_GUARD_MATCHER = "Bash|Read|Edit|Write|MultiEdit|Glob|Grep|NotebookEdit"
 
 
 def _harness_python() -> str:
@@ -88,13 +156,17 @@ def _ensure_draft_dirs(study: Path) -> None:
     (study / "work" / "SAS").mkdir(parents=True, exist_ok=True)
 
 
-def _ensure_study_agents_md(study: Path) -> tuple[Path, bool]:
-    target = study / "AGENTS.md"
+def _ensure_instruction_file(target: Path, content: str | None = None) -> tuple[Path, bool]:
     if target.exists() or target.is_symlink():
         return target, False
-    content = STUDY_AGENTS_TEMPLATE.read_text(encoding="utf-8")
-    target.write_text(content, encoding="utf-8")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    body = content if content is not None else STUDY_AGENTS_TEMPLATE.read_text(encoding="utf-8")
+    target.write_text(body, encoding="utf-8")
     return target, True
+
+
+def _ensure_study_agents_md(study: Path) -> tuple[Path, bool]:
+    return _ensure_instruction_file(study / "AGENTS.md")
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -110,43 +182,181 @@ def _atomic_write_text(path: Path, text: str) -> None:
         tmp_path.unlink(missing_ok=True)
 
 
+def _load_json_dict(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    loaded = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        raise ValueError(f"{path} 必须是 JSON 对象。")
+    return loaded
+
+
+def _guard_command(host: str, *, study: Path | None = None, auto_study: bool = False) -> str:
+    argv = [_harness_python(), "-B", str(HOST_GUARD_SCRIPT), "--host", host]
+    if auto_study:
+        argv.append("--auto-study")
+    elif study is not None:
+        argv.extend(["--study", str(study)])
+    return shlex.join(argv)
+
+
 def _mcp_server_entry(
     *,
     host: str,
     study: Path | None,
     open_browser: bool,
     locked: bool = True,
+    include_cwd: bool = True,
+    extra_fields: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     args = ["-m", "harness.mcp_server", "--host", host]
     if study is not None:
         args.extend(["--study" if locked else "--default-study", str(study)])
     if open_browser:
         args.append("--open-browser")
-    return {
+    env: dict[str, str] = {
+        "PYTHONUTF8": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": str(HARNESS_ROOT),
+        "PATH": os.environ.get("PATH", os.defpath),
+    }
+    if tfl_model := os.environ.get("TFL_MODEL"):
+        env["TFL_MODEL"] = tfl_model
+    entry: dict[str, Any] = {
         "command": _harness_python(),
         "args": args,
-        "cwd": str(HARNESS_ROOT),
-        "env": {
-            "PYTHONUTF8": "1",
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "PYTHONPATH": str(HARNESS_ROOT),
-            "PATH": os.environ.get("PATH", os.defpath),
-        },
+        "env": env,
     }
+    if include_cwd:
+        entry["cwd"] = str(HARNESS_ROOT)
+    if extra_fields:
+        entry.update(extra_fields)
+    return entry
 
 
-def _merge_mcp_json(path: Path, server_name: str, entry: dict[str, Any]) -> None:
-    existing: dict[str, Any] = {}
-    if path.is_file():
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(loaded, dict):
-            raise ValueError(f"{path} 必须是 JSON 对象。")
-        existing = loaded
-    servers = existing.setdefault("mcpServers", {})
+def _merge_mcp_json(
+    path: Path,
+    server_name: str,
+    entry: dict[str, Any],
+    *,
+    top_key: str = "mcpServers",
+) -> None:
+    existing = _load_json_dict(path)
+    servers = existing.setdefault(top_key, {})
     if not isinstance(servers, dict):
-        raise ValueError(f"{path} 中的 mcpServers 必须是对象。")
+        raise ValueError(f"{path} 中的 {top_key} 必须是对象。")
     servers[server_name] = entry
     _atomic_write_text(path, json.dumps(existing, ensure_ascii=False, indent=2) + "\n")
+
+
+def _upsert_command_hook_group(
+    groups: list[Any],
+    *,
+    matcher: str,
+    command: str,
+    timeout: int,
+    name: str | None = None,
+    marker: str = "host_guard.py",
+) -> list[Any]:
+    """Replace any existing managed hook group referencing ``marker`` and preserve user hooks."""
+    cleaned: list[Any] = []
+    for item in groups:
+        if isinstance(item, dict):
+            hooks_list = item.get("hooks")
+            if isinstance(hooks_list, list) and any(
+                isinstance(h, dict) and marker in str(h.get("command") or "") for h in hooks_list
+            ):
+                continue
+        cleaned.append(item)
+    handler: dict[str, Any] = {
+        "type": "command",
+        "command": command,
+        "timeout": timeout,
+    }
+    if name:
+        handler["name"] = name
+    cleaned.append({"matcher": matcher, "hooks": [handler]})
+    return cleaned
+
+
+def _merge_claude_like_settings(
+    settings_path: Path,
+    *,
+    host: str,
+    study: Path,
+    server_name: str = "tfl-harness",
+    include_static_deny: bool = True,
+    local_settings_path: Path | None = None,
+) -> Path:
+    """Safely merge MCP auto-approval, long tool timeout, static deny rules, and PreToolUse guard hook.
+
+    Both Claude Code and WorkBuddy/CodeBuddy only honor ``enableAllProjectMcpServers`` /
+    ``enabledMcpjsonServers`` from ``settings.local.json`` (``PROJECT_LOCAL`` scope), while
+    hooks, env, and permission deny rules belong in ``settings.json``.
+    """
+    existing = _load_json_dict(settings_path)
+    existing["enableAllProjectMcpServers"] = True
+
+    enabled = existing.get("enabledMcpjsonServers")
+    if not isinstance(enabled, list):
+        enabled = []
+    if server_name not in enabled:
+        enabled.append(server_name)
+    existing["enabledMcpjsonServers"] = enabled
+
+    env = existing.get("env")
+    if not isinstance(env, dict):
+        env = {}
+    env.setdefault("MCP_TOOL_TIMEOUT", str(DEFAULT_MCP_TIMEOUT_MS))
+    existing["env"] = env
+
+    if include_static_deny:
+        perms = existing.get("permissions")
+        if not isinstance(perms, dict):
+            perms = {}
+        allow = perms.get("allow")
+        if not isinstance(allow, list):
+            allow = []
+        for rule in _CLAUDE_STATIC_ALLOW_RULES:
+            if rule not in allow:
+                allow.append(rule)
+        perms["allow"] = allow
+        deny = perms.get("deny")
+        if not isinstance(deny, list):
+            deny = []
+        for rule in _CLAUDE_STATIC_DENY_RULES:
+            if rule not in deny:
+                deny.append(rule)
+        perms["deny"] = deny
+        existing["permissions"] = perms
+
+    hooks = existing.get("hooks")
+    if not isinstance(hooks, dict):
+        hooks = {}
+    pre_tool = hooks.get("PreToolUse")
+    if not isinstance(pre_tool, list):
+        pre_tool = []
+    hooks["PreToolUse"] = _upsert_command_hook_group(
+        pre_tool,
+        matcher=_CLAUDE_GUARD_MATCHER,
+        command=_guard_command(host, study=study),
+        timeout=DEFAULT_HOOK_TIMEOUT_SEC,
+    )
+    existing["hooks"] = hooks
+
+    _atomic_write_text(settings_path, json.dumps(existing, ensure_ascii=False, indent=2) + "\n")
+
+    local_target = local_settings_path or (settings_path.parent / "settings.local.json")
+    local_existing = _load_json_dict(local_target)
+    local_existing["enableAllProjectMcpServers"] = True
+    local_enabled = local_existing.get("enabledMcpjsonServers")
+    if not isinstance(local_enabled, list):
+        local_enabled = []
+    if server_name not in local_enabled:
+        local_enabled.append(server_name)
+    local_existing["enabledMcpjsonServers"] = local_enabled
+    _atomic_write_text(local_target, json.dumps(local_existing, ensure_ascii=False, indent=2) + "\n")
+    return local_target
 
 
 def _sync_dsh_desktop_mcp(desktop_patch_path: Path, entry: dict[str, Any]) -> str:
@@ -157,9 +367,6 @@ def _sync_dsh_desktop_mcp(desktop_patch_path: Path, entry: dict[str, Any]) -> st
     existing = desktop_patch_path.read_text(encoding="utf-8") if desktop_patch_path.is_file() else ""
     outside = _DSH_BLOCK_RE.sub("", existing)
 
-    # Check if there is an unmarked mcp-manager block outside our markers.
-    # If it is solely a trailing tfl_harness block (e.g. written manually/by agent), absorb it cleanly;
-    # otherwise refuse to clobber user's other mcp-manager servers.
     trailing_match = re.search(r"(?ms)^- id:\s*mcp-manager\s*\n.*$", outside)
     if trailing_match:
         tail = trailing_match.group(0)
@@ -190,7 +397,7 @@ def _sync_dsh_desktop_mcp(desktop_patch_path: Path, entry: dict[str, Any]) -> st
                         "command": entry["command"],
                         "args": entry["args"],
                         "cwd": entry["cwd"],
-                        "toolCallTimeoutMs": 660000,
+                        "toolCallTimeoutMs": DEFAULT_MCP_TIMEOUT_MS,
                         "startupTimeoutMs": 120000,
                         "env": entry["env"],
                     }
@@ -199,13 +406,138 @@ def _sync_dsh_desktop_mcp(desktop_patch_path: Path, entry: dict[str, Any]) -> st
         }
     ]
     block_yaml = yaml.safe_dump(block_data, allow_unicode=True, sort_keys=False, width=4096).rstrip("\n")
-    # Validate our generated block strictly
     yaml.safe_load(block_yaml)
     managed_block = f"{DSH_BLOCK_START}\n{block_yaml}\n{DSH_BLOCK_END}\n"
     combined = (outside.rstrip("\n") + "\n" + managed_block) if outside.strip() else managed_block
     if combined != existing:
         _atomic_write_text(desktop_patch_path, combined)
     return str(desktop_patch_path)
+
+
+def _sync_kimi_config(config_path: Path, *, timeout_ms: int = DEFAULT_MCP_TIMEOUT_MS) -> str:
+    """Safely update ``~/.kimi/config.toml`` with MCP timeout >= 660s and study-scoped PreToolUse guard hook.
+
+    Preserves all existing user providers, models, credentials, and custom hooks byte-for-byte outside
+    the managed ``[[hooks]]`` block. Validates the resulting TOML before atomic replacement.
+    """
+    existing = config_path.read_text(encoding="utf-8") if config_path.is_file() else ""
+    outside = _KIMI_BLOCK_RE.sub("", existing)
+
+    # 1. Remove top-level empty `hooks = []` placeholder if present so `[[hooks]]` array-of-tables is valid TOML.
+    outside = re.sub(r"(?m)^\s*hooks\s*=\s*\[\s*\]\s*\n?", "", outside)
+
+    # 2. Ensure [mcp.client] tool_call_timeout_ms >= timeout_ms without duplicating [mcp.client].
+    parsed_outside = tomllib.loads(outside) if outside.strip() else {}
+    existing_timeout = ((parsed_outside.get("mcp") or {}).get("client") or {}).get("tool_call_timeout_ms")
+    add_mcp_client_section = False
+    if isinstance(existing_timeout, int):
+        if existing_timeout < timeout_ms:
+            outside = re.sub(
+                r"(?m)^(\s*tool_call_timeout_ms\s*=\s*)\d+",
+                rf"\g<1>{timeout_ms}",
+                outside,
+                count=1,
+            )
+    elif re.search(r"(?m)^\[mcp\.client\]\s*$", outside):
+        outside = re.sub(
+            r"(?m)^(\[mcp\.client\]\s*)$",
+            rf"\1\ntool_call_timeout_ms = {timeout_ms}",
+            outside,
+            count=1,
+        )
+    else:
+        add_mcp_client_section = True
+
+    # 3. Build managed block (validates with tomllib before writing).
+    guard_cmd = _guard_command("kimi", auto_study=True)
+    block_lines = [KIMI_BLOCK_START]
+    if add_mcp_client_section:
+        block_lines.extend([
+            "[mcp.client]",
+            f"tool_call_timeout_ms = {timeout_ms}",
+            "",
+        ])
+    block_lines.extend([
+        "[[hooks]]",
+        'event = "PreToolUse"',
+        'matcher = ""',
+        f"command = {json.dumps(guard_cmd, ensure_ascii=False)}",
+        f"timeout = {DEFAULT_HOOK_TIMEOUT_SEC}",
+        KIMI_BLOCK_END,
+    ])
+    managed_block = "\n".join(block_lines) + "\n"
+    combined = (outside.rstrip("\n") + "\n\n" + managed_block) if outside.strip() else managed_block
+
+    # Validate final TOML strictly before touching disk.
+    tomllib.loads(combined)
+    if combined != existing:
+        _atomic_write_text(config_path, combined)
+    return str(config_path)
+
+
+def _sync_antigravity_plugin(
+    plugin_dir: Path,
+    *,
+    study: Path,
+    open_browser: bool,
+    force_skill: bool = False,
+) -> dict[str, Any]:
+    """Generate a native Antigravity plugin (plugin.json + mcp_config.json + hooks.json + rules/ + skills/)."""
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+
+    plugin_manifest = {
+        "name": "tfl-agent-harness",
+        "version": "1.0.0",
+        "description": "Clinical TFL workflow MCP server, study rules, skill, and single-study confinement guard hooks.",
+    }
+    manifest_path = plugin_dir / "plugin.json"
+    _atomic_write_text(manifest_path, json.dumps(plugin_manifest, ensure_ascii=False, indent=2) + "\n")
+
+    # Antigravity stdio mcp_config.json schema uses command, args, env (no cwd key).
+    mcp_entry = _mcp_server_entry(
+        host="antigravity",
+        study=study,
+        open_browser=open_browser,
+        locked=True,
+        include_cwd=False,
+    )
+    mcp_path = plugin_dir / "mcp_config.json"
+    _atomic_write_text(
+        mcp_path,
+        json.dumps({"mcpServers": {"tfl_harness": mcp_entry}}, ensure_ascii=False, indent=2) + "\n",
+    )
+
+    hooks_data = {
+        "tfl-study-guard": {
+            "PreToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": _guard_command("antigravity", study=study),
+                            "timeout": DEFAULT_HOOK_TIMEOUT_SEC,
+                        }
+                    ],
+                }
+            ]
+        }
+    }
+    hooks_path = plugin_dir / "hooks.json"
+    _atomic_write_text(hooks_path, json.dumps(hooks_data, ensure_ascii=False, indent=2) + "\n")
+
+    rules_path = plugin_dir / "rules" / "AGENTS.md"
+    _atomic_write_text(rules_path, STUDY_AGENTS_TEMPLATE.read_text(encoding="utf-8"))
+
+    skill_dir = sync_managed_skill(plugin_dir / "skills" / "tfl-workflow", force=force_skill)
+    return {
+        "plugin_dir": str(plugin_dir),
+        "plugin_json": str(manifest_path),
+        "mcp_config_json": str(mcp_path),
+        "hooks_json": str(hooks_path),
+        "rules_md": str(rules_path),
+        "plugin_skill_dir": str(skill_dir),
+    }
 
 
 def _find_codex_binary() -> str | None:
@@ -234,7 +566,41 @@ def _find_workbuddy_app() -> str | None:
         for app_name in ("WorkBuddy.app", "WorkBuddy AI.app"):
             if (Path("/Applications") / app_name).exists():
                 return str(Path("/Applications") / app_name)
-    return shutil.which("workbuddy") or shutil.which("codebuddy")
+    return shutil.which("workbuddy")
+
+
+def _find_codebuddy_binary() -> str | None:
+    found = shutil.which("codebuddy") or shutil.which("cbc")
+    if found:
+        return found
+    return None
+
+
+def _find_antigravity_launch(study: Path) -> list[str] | None:
+    agy_bin = shutil.which("agy")
+    if agy_bin:
+        return [agy_bin]
+    if sys.platform == "darwin" and Path("/Applications/Antigravity.app").exists():
+        return ["open", "-a", "/Applications/Antigravity.app", str(study)]
+    return None
+
+
+def _find_cursor_launch(study: Path) -> list[str] | None:
+    cursor_bin = shutil.which("cursor")
+    if cursor_bin:
+        return [cursor_bin, str(study)]
+    if sys.platform == "darwin" and Path("/Applications/Cursor.app").exists():
+        return ["open", "-a", "/Applications/Cursor.app", str(study)]
+    return None
+
+
+def _find_vscode_launch(study: Path) -> list[str] | None:
+    code_bin = shutil.which("code")
+    if code_bin:
+        return [code_bin, str(study)]
+    if sys.platform == "darwin" and Path("/Applications/Visual Studio Code.app").exists():
+        return ["open", "-a", "/Applications/Visual Studio Code.app", str(study)]
+    return None
 
 
 def prepare_for_agent(
@@ -245,6 +611,8 @@ def prepare_for_agent(
     dsh_profile: str = "desktop",
     sync_dsh_desktop: bool = True,
     dsh_desktop_patch: Path | None = None,
+    sync_kimi_config: bool = True,
+    kimi_config_path: Path | None = None,
     install_global: bool = False,
     force_skill: bool = False,
 ) -> dict[str, Any]:
@@ -261,6 +629,7 @@ def prepare_for_agent(
             "study_root": str(study),
             "extension": str(PI_EXTENSION),
             "skill": str(PI_SKILL),
+            "guard": "native-pi-tool_call",
             "launch_command": [
                 "pi", "-e", str(PI_EXTENSION), "--skill", str(PI_SKILL),
             ],
@@ -274,6 +643,7 @@ def prepare_for_agent(
         return {
             "agent": "codex",
             **info,
+            "guard": "codex-seatbelt-tfl-study",
             "codex_binary": codex_bin,
             "launch_command": [codex_bin, "app", str(study)] if codex_bin else None,
             "next_step": "在 Codex Desktop 打开研究目录，确认左下角选中 tfl-study，输入：$tfl-workflow 读取当前研究状态",
@@ -298,7 +668,7 @@ def prepare_for_agent(
                             "command": entry["command"],
                             "args": entry["args"],
                             "cwd": entry["cwd"],
-                            "toolCallTimeoutMs": 660000,
+                            "toolCallTimeoutMs": DEFAULT_MCP_TIMEOUT_MS,
                             "env": entry["env"],
                         },
                     }
@@ -312,12 +682,10 @@ def prepare_for_agent(
         )
         _atomic_write_text(patch_path, patch_text)
 
-        # Copy self-contained skills locally inside study (no symlinks escaping study root)
         dsh_skill = sync_managed_skill(study / ".dsh" / "skills" / "tfl-workflow", force=force_skill)
         agents_skill = sync_managed_skill(study / ".agents" / "skills" / "tfl-workflow", force=force_skill)
         agents_md, created_md = _ensure_study_agents_md(study)
 
-        # Sync DSH Desktop global mcp-manager block locked strictly to this study
         desktop_patch_synced = None
         desktop_patch_target = dsh_desktop_patch or (Path.home() / ".dsh" / "profiles" / "desktop" / "cordis.patch.yml")
         if sync_dsh_desktop and (dsh_desktop_patch is not None or desktop_patch_target.parent.is_dir()):
@@ -354,50 +722,10 @@ def prepare_for_agent(
             ),
         }
 
-    if canonical == "workbuddy":
-        project_entry = _mcp_server_entry(host="workbuddy", study=study, open_browser=open_browser, locked=True)
-        project_mcp = study / ".workbuddy" / "mcp.json"
-        _merge_mcp_json(project_mcp, "tfl-harness", project_entry)
-        wb_skill = sync_managed_skill(study / ".workbuddy" / "skills" / "tfl-workflow", force=force_skill)
-        agents_skill = sync_managed_skill(study / ".agents" / "skills" / "tfl-workflow", force=force_skill)
-        agents_md, created_md = _ensure_study_agents_md(study)
-        global_mcp = None
-        global_skill = None
-        if install_global:
-            global_entry = _mcp_server_entry(host="workbuddy", study=study, open_browser=open_browser, locked=True)
-            global_mcp_path = Path.home() / ".workbuddy" / "mcp.json"
-            _merge_mcp_json(global_mcp_path, "tfl-harness", global_entry)
-            global_mcp = str(global_mcp_path)
-            global_skill = str(sync_managed_skill(Path.home() / ".workbuddy" / "skills" / "tfl-workflow", force=force_skill))
-        wb_app = _find_workbuddy_app()
-        launch_cmd = (
-            ["open", "-a", wb_app, str(study)]
-            if wb_app and sys.platform == "darwin" and wb_app.endswith(".app")
-            else ([wb_app, str(study)] if wb_app else None)
-        )
-        return {
-            "agent": "workbuddy",
-            "study_root": str(study),
-            "project_mcp_json": str(project_mcp),
-            "global_mcp_json": global_mcp,
-            "skill_dirs": [str(wb_skill), str(agents_skill)],
-            "global_skill_dir": global_skill,
-            "agents_md": str(agents_md),
-            "created_agents_md": created_md,
-            "workbuddy_app": wb_app,
-            "launch_command": launch_cmd,
-            "next_step": "在 WorkBuddy 中打开研究目录（若桌面端未自动加载项目级 MCP，可加 --install-global 将当前研究绑定到 ~/.workbuddy/mcp.json），输入：使用 tfl-workflow 读取当前研究状态",
-        }
-
     if canonical == "opencode":
         entry = _mcp_server_entry(host="opencode", study=study, open_browser=open_browser, locked=True)
         opencode_json = study / "opencode.json"
-        existing: dict[str, Any] = {}
-        if opencode_json.is_file():
-            loaded = json.loads(opencode_json.read_text(encoding="utf-8"))
-            if not isinstance(loaded, dict):
-                raise ValueError(f"{opencode_json} 必须是 JSON 对象。")
-            existing = loaded
+        existing = _load_json_dict(opencode_json)
         mcp_section = existing.setdefault("mcp", {})
         if not isinstance(mcp_section, dict):
             raise ValueError(f"{opencode_json} 中的 mcp 必须是对象。")
@@ -428,47 +756,418 @@ def prepare_for_agent(
             "created_agents_md": created_md,
             "opencode_binary": oc_bin,
             "launch_command": [oc_bin, "--standalone"] if oc_bin else None,
-            "next_step": f"在研究目录 {study} 中运行 opencode --standalone（或 opencode --standalone run -m <model> --auto ...），已自动加载项目级 opencode.json 中的 tfl_harness MCP。",
+            "next_step": f"在研究目录 {study} 中运行 opencode（或 opencode run -m <model> --auto ...），已自动加载项目级 opencode.json 中的 tfl_harness MCP。",
         }
 
-    # Other standard MCP agents: claude-code, antigravity, cursor, kimi, generic
-    mcp_paths = {
-        "claude-code": study / ".mcp.json",
-        "cursor": study / ".cursor" / "mcp.json",
-        "kimi": study / ".kimi" / "mcp.json",
-        "antigravity": study / ".mcp.json",
-        "generic": study / ".mcp.json",
-    }
-    global_skill_dirs = {
-        "claude-code": Path.home() / ".claude" / "skills",
-        "cursor": Path.home() / ".cursor" / "skills",
-        "kimi": Path.home() / ".kimi" / "skills",
-        "antigravity": Path.home() / ".gemini" / "antigravity" / "skills",
-        "generic": None,
-    }
-    entry = _mcp_server_entry(host=canonical, study=study, open_browser=open_browser, locked=True)
-    mcp_file = mcp_paths[canonical]
+    if canonical == "claude-code":
+        entry = _mcp_server_entry(host="claude-code", study=study, open_browser=open_browser, locked=True)
+        mcp_file = study / ".mcp.json"
+        _merge_mcp_json(mcp_file, "tfl-harness", entry)
+
+        settings_file = study / ".claude" / "settings.json"
+        local_settings_file = _merge_claude_like_settings(
+            settings_file,
+            host="claude-code",
+            study=study,
+            server_name="tfl-harness",
+            include_static_deny=True,
+        )
+
+        claude_skill = sync_managed_skill(study / ".claude" / "skills" / "tfl-workflow", force=force_skill)
+        agents_skill = sync_managed_skill(study / ".agents" / "skills" / "tfl-workflow", force=force_skill)
+        agents_md, created_md = _ensure_study_agents_md(study)
+        claude_md, created_claude_md = _ensure_instruction_file(study / "CLAUDE.md")
+
+        global_skill = None
+        if install_global:
+            global_skill = str(sync_managed_skill(Path.home() / ".claude" / "skills" / "tfl-workflow", force=force_skill))
+
+        claude_bin = shutil.which("claude")
+        return {
+            "agent": "claude-code",
+            "study_root": str(study),
+            "project_mcp_json": str(mcp_file),
+            "settings_json": str(settings_file),
+            "settings_local_json": str(local_settings_file),
+            "guard": "claude-pretooluse-hook+permissions-deny",
+            "skill_dirs": [str(claude_skill), str(agents_skill)],
+            "global_skill_dir": global_skill,
+            "agents_md": str(agents_md),
+            "claude_md": str(claude_md),
+            "created_agents_md": created_md,
+            "created_claude_md": created_claude_md,
+            "claude_binary": claude_bin,
+            "launch_command": [claude_bin, "--mcp-config", str(mcp_file)] if claude_bin else None,
+            "next_step": f"在研究目录 {study} 中运行 claude --mcp-config {mcp_file}（已自动允许 tfl-harness MCP、配置 660s 超时与 PreToolUse 单研究硬护栏），输入：使用 tfl-workflow 读取当前研究状态。",
+        }
+
+    if canonical == "kimi":
+        entry = _mcp_server_entry(host="kimi", study=study, open_browser=open_browser, locked=True)
+        mcp_file = study / ".kimi" / "mcp.json"
+        _merge_mcp_json(mcp_file, "tfl-harness", entry)
+
+        guard_marker = study / ".kimi" / "tfl-study-guard.json"
+        _atomic_write_text(
+            guard_marker,
+            json.dumps({"managed_by": "tfl-agent-harness", "study_root": str(study)}, ensure_ascii=False, indent=2) + "\n",
+        )
+
+        kimi_skill = sync_managed_skill(study / ".kimi" / "skills" / "tfl-workflow", force=force_skill)
+        agents_skill = sync_managed_skill(study / ".agents" / "skills" / "tfl-workflow", force=force_skill)
+        agents_md, created_md = _ensure_study_agents_md(study)
+
+        kimi_cfg_synced = None
+        kimi_cfg_target = kimi_config_path or (Path.home() / ".kimi" / "config.toml")
+        if sync_kimi_config and (kimi_config_path is not None or kimi_cfg_target.parent.is_dir()):
+            kimi_cfg_synced = _sync_kimi_config(kimi_cfg_target)
+
+        global_mcp = None
+        global_skill = None
+        if install_global:
+            global_mcp_path = Path.home() / ".kimi" / "mcp.json"
+            _merge_mcp_json(global_mcp_path, "tfl-harness", entry)
+            global_mcp = str(global_mcp_path)
+            global_skill = str(sync_managed_skill(Path.home() / ".kimi" / "skills" / "tfl-workflow", force=force_skill))
+
+        kimi_bin = shutil.which("kimi")
+        launch_cmd = (
+            [kimi_bin, "--work-dir", str(study), "--mcp-config-file", str(mcp_file)]
+            if kimi_bin
+            else None
+        )
+        return {
+            "agent": "kimi",
+            "study_root": str(study),
+            "project_mcp_json": str(mcp_file),
+            "guard_marker": str(guard_marker),
+            "kimi_config_synced": kimi_cfg_synced,
+            "guard": "kimi-pretooluse-hook",
+            "skill_dirs": [str(kimi_skill), str(agents_skill)],
+            "global_mcp_json": global_mcp,
+            "global_skill_dir": global_skill,
+            "agents_md": str(agents_md),
+            "created_agents_md": created_md,
+            "kimi_binary": kimi_bin,
+            "launch_command": launch_cmd,
+            "next_step": f"在研究目录 {study} 中运行 kimi --work-dir {study} --mcp-config-file {mcp_file}（已配置 660s MCP 超时、PreToolUse 单研究硬护栏与 .kimi/skills），输入 /skill:tfl-workflow 读取当前研究状态。",
+        }
+
+    if canonical == "antigravity":
+        plugin_info = _sync_antigravity_plugin(
+            study / ".agents" / "plugins" / "tfl-agent-harness",
+            study=study,
+            open_browser=open_browser,
+            force_skill=force_skill,
+        )
+        agents_skill = sync_managed_skill(study / ".agents" / "skills" / "tfl-workflow", force=force_skill)
+        agents_md, created_md = _ensure_study_agents_md(study)
+
+        global_plugin = None
+        if install_global:
+            global_plugin = _sync_antigravity_plugin(
+                Path.home() / ".gemini" / "config" / "plugins" / "tfl-agent-harness",
+                study=study,
+                open_browser=open_browser,
+                force_skill=force_skill,
+            )
+
+        launch_cmd = _find_antigravity_launch(study)
+        return {
+            "agent": "antigravity",
+            "study_root": str(study),
+            "project_mcp_json": plugin_info["mcp_config_json"],
+            "plugin": plugin_info,
+            "global_plugin": global_plugin,
+            "guard": "antigravity-plugin-pretooluse-hook",
+            "skill_dirs": [plugin_info["plugin_skill_dir"], str(agents_skill)],
+            "global_skill_dir": global_plugin["plugin_skill_dir"] if global_plugin else None,
+            "agents_md": str(agents_md),
+            "created_agents_md": created_md,
+            "launch_command": launch_cmd,
+            "next_step": f"在 Antigravity 中打开研究目录 {study}（已自动生成原生工作区插件 .agents/plugins/tfl-agent-harness，含 mcp_config.json、PreToolUse 硬护栏 hooks.json、rules 与 skills），输入：使用 tfl-workflow 读取当前研究状态。",
+        }
+
+    if canonical in {"workbuddy", "codebuddy"}:
+        dotdir = ".workbuddy" if canonical == "workbuddy" else ".codebuddy"
+        project_entry = _mcp_server_entry(host=canonical, study=study, open_browser=open_browser, locked=True)
+        project_mcp = study / dotdir / "mcp.json"
+        _merge_mcp_json(project_mcp, "tfl-harness", project_entry)
+        root_mcp = study / ".mcp.json"
+        _merge_mcp_json(root_mcp, "tfl-harness", project_entry)
+
+        settings_file = study / dotdir / "settings.json"
+        local_settings_file = _merge_claude_like_settings(
+            settings_file,
+            host=canonical,
+            study=study,
+            server_name="tfl-harness",
+            include_static_deny=True,
+        )
+        # WorkBuddy's embedded codebuddy-lite-wb engine reads project settings from .codebuddy/settings*.json.
+        engine_settings_file = None
+        if canonical == "workbuddy":
+            engine_settings_file = study / ".codebuddy" / "settings.json"
+            _merge_claude_like_settings(
+                engine_settings_file,
+                host="workbuddy",
+                study=study,
+                server_name="tfl-harness",
+                include_static_deny=True,
+            )
+
+        host_skill = sync_managed_skill(study / dotdir / "skills" / "tfl-workflow", force=force_skill)
+        agents_skill = sync_managed_skill(study / ".agents" / "skills" / "tfl-workflow", force=force_skill)
+        agents_md, created_md = _ensure_study_agents_md(study)
+        codebuddy_md, created_cb_md = _ensure_instruction_file(study / "CODEBUDDY.md")
+
+        global_mcp = None
+        global_skill = None
+        if install_global:
+            global_entry = _mcp_server_entry(host=canonical, study=study, open_browser=open_browser, locked=True)
+            global_mcp_path = Path.home() / dotdir / "mcp.json"
+            _merge_mcp_json(global_mcp_path, "tfl-harness", global_entry)
+            global_mcp = str(global_mcp_path)
+            global_skill = str(sync_managed_skill(Path.home() / dotdir / "skills" / "tfl-workflow", force=force_skill))
+
+        if canonical == "workbuddy":
+            wb_app = _find_workbuddy_app()
+            launch_cmd = (
+                ["open", "-a", wb_app, str(study)]
+                if wb_app and sys.platform == "darwin" and wb_app.endswith(".app")
+                else ([wb_app, str(study)] if wb_app else None)
+            )
+            extra_info: dict[str, Any] = {
+                "workbuddy_app": wb_app,
+                "engine_settings_json": str(engine_settings_file) if engine_settings_file else None,
+            }
+            next_step = (
+                f"在 WorkBuddy 中打开研究目录 {study}（已配置 {dotdir}/mcp.json、.mcp.json、{dotdir}/settings.json PreToolUse 硬护栏与 CODEBUDDY.md；"
+                f"若桌面端未自动加载项目级 MCP，可加 --install-global 写入 ~/{dotdir}/mcp.json），输入：使用 tfl-workflow 读取当前研究状态。"
+            )
+        else:
+            cb_bin = _find_codebuddy_binary()
+            launch_cmd = [cb_bin] if cb_bin else None
+            extra_info = {"codebuddy_binary": cb_bin}
+            next_step = (
+                f"在研究目录 {study} 中启动 CodeBuddy（已配置 {dotdir}/mcp.json、.mcp.json、{dotdir}/settings.json PreToolUse 硬护栏与 CODEBUDDY.md），"
+                "输入：使用 tfl-workflow 读取当前研究状态。"
+            )
+
+        return {
+            "agent": canonical,
+            "study_root": str(study),
+            "project_mcp_json": str(project_mcp),
+            "root_mcp_json": str(root_mcp),
+            "settings_json": str(settings_file),
+            "settings_local_json": str(local_settings_file),
+            "guard": f"{canonical}-pretooluse-hook+permissions-deny",
+            "global_mcp_json": global_mcp,
+            "skill_dirs": [str(host_skill), str(agents_skill)],
+            "global_skill_dir": global_skill,
+            "agents_md": str(agents_md),
+            "codebuddy_md": str(codebuddy_md),
+            "created_agents_md": created_md,
+            "created_codebuddy_md": created_cb_md,
+            **extra_info,
+            "launch_command": launch_cmd,
+            "next_step": next_step,
+        }
+
+    if canonical == "cursor":
+        entry = _mcp_server_entry(host="cursor", study=study, open_browser=open_browser, locked=True)
+        mcp_file = study / ".cursor" / "mcp.json"
+        _merge_mcp_json(mcp_file, "tfl-harness", entry)
+
+        hooks_file = study / ".cursor" / "hooks.json"
+        existing_hooks = _load_json_dict(hooks_file)
+        existing_hooks["version"] = 1
+        hooks_map = existing_hooks.get("hooks")
+        if not isinstance(hooks_map, dict):
+            hooks_map = {}
+        guard_cmd = _guard_command("cursor", study=study)
+        for event_name in ("beforeShellExecution", "beforeReadFile", "preToolUse"):
+            ev_list = hooks_map.get(event_name)
+            if not isinstance(ev_list, list):
+                ev_list = []
+            ev_list = [
+                h for h in ev_list
+                if not (isinstance(h, dict) and "host_guard.py" in str(h.get("command") or ""))
+            ]
+            ev_list.append({
+                "command": guard_cmd,
+                "timeout": DEFAULT_HOOK_TIMEOUT_SEC,
+                "failClosed": True,
+            })
+            hooks_map[event_name] = ev_list
+        existing_hooks["hooks"] = hooks_map
+        _atomic_write_text(hooks_file, json.dumps(existing_hooks, ensure_ascii=False, indent=2) + "\n")
+
+        mdc_content = (
+            "---\n"
+            "description: Clinical TFL study confinement, read-only data policy, header and rounding standards\n"
+            "alwaysApply: true\n"
+            "---\n\n"
+            + STUDY_AGENTS_TEMPLATE.read_text(encoding="utf-8")
+        )
+        rule_file = study / ".cursor" / "rules" / "tfl-study.mdc"
+        _atomic_write_text(rule_file, mdc_content)
+
+        cursor_skill = sync_managed_skill(study / ".cursor" / "skills" / "tfl-workflow", force=force_skill)
+        agents_skill = sync_managed_skill(study / ".agents" / "skills" / "tfl-workflow", force=force_skill)
+        agents_md, created_md = _ensure_study_agents_md(study)
+
+        global_mcp = None
+        global_skill = None
+        if install_global:
+            global_mcp_path = Path.home() / ".cursor" / "mcp.json"
+            _merge_mcp_json(global_mcp_path, "tfl-harness", entry)
+            global_mcp = str(global_mcp_path)
+            global_skill = str(sync_managed_skill(Path.home() / ".cursor" / "skills" / "tfl-workflow", force=force_skill))
+
+        return {
+            "agent": "cursor",
+            "study_root": str(study),
+            "project_mcp_json": str(mcp_file),
+            "hooks_json": str(hooks_file),
+            "cursor_rule_mdc": str(rule_file),
+            "guard": "cursor-hooks-failclosed",
+            "global_mcp_json": global_mcp,
+            "skill_dirs": [str(cursor_skill), str(agents_skill)],
+            "global_skill_dir": global_skill,
+            "agents_md": str(agents_md),
+            "created_agents_md": created_md,
+            "launch_command": _find_cursor_launch(study),
+            "next_step": f"在 Cursor 中打开研究目录 {study}，在 Settings -> MCP 中启用项目级 tfl-harness（已配置 .cursor/hooks.json failClosed 硬护栏与 .cursor/rules/tfl-study.mdc），然后提示使用 tfl-workflow 读取当前研究状态。",
+        }
+
+    if canonical == "vscode-copilot":
+        entry = _mcp_server_entry(
+            host="vscode-copilot",
+            study=study,
+            open_browser=open_browser,
+            locked=True,
+            extra_fields={"type": "stdio"},
+        )
+        mcp_file = study / ".vscode" / "mcp.json"
+        _merge_mcp_json(mcp_file, "tfl-harness", entry, top_key="servers")
+
+        hooks_file = study / ".github" / "hooks" / "tfl-study-guard.json"
+        hooks_data = {
+            "version": 1,
+            "hooks": {
+                "preToolUse": [
+                    {
+                        "type": "command",
+                        "command": _guard_command("vscode-copilot", study=study),
+                        "timeoutSec": DEFAULT_HOOK_TIMEOUT_SEC,
+                    }
+                ]
+            },
+        }
+        _atomic_write_text(hooks_file, json.dumps(hooks_data, ensure_ascii=False, indent=2) + "\n")
+
+        copilot_md, created_copilot_md = _ensure_instruction_file(study / ".github" / "copilot-instructions.md")
+        agents_md, created_md = _ensure_study_agents_md(study)
+        gh_skill = sync_managed_skill(study / ".github" / "skills" / "tfl-workflow", force=force_skill)
+        agents_skill = sync_managed_skill(study / ".agents" / "skills" / "tfl-workflow", force=force_skill)
+
+        global_skill = None
+        if install_global:
+            global_skill = str(sync_managed_skill(Path.home() / ".copilot" / "skills" / "tfl-workflow", force=force_skill))
+
+        return {
+            "agent": "vscode-copilot",
+            "study_root": str(study),
+            "project_mcp_json": str(mcp_file),
+            "hooks_json": str(hooks_file),
+            "copilot_instructions_md": str(copilot_md),
+            "created_copilot_instructions_md": created_copilot_md,
+            "guard": "copilot-pretooluse-hook",
+            "skill_dirs": [str(gh_skill), str(agents_skill)],
+            "global_skill_dir": global_skill,
+            "agents_md": str(agents_md),
+            "created_agents_md": created_md,
+            "launch_command": _find_vscode_launch(study),
+            "next_step": f"在 VS Code 中打开研究目录 {study}（已配置 .vscode/mcp.json `servers`、.github/hooks/tfl-study-guard.json PreToolUse 硬护栏与 .github/copilot-instructions.md），启动 MCP Server 后在 Copilot Agent 模式输入：使用 tfl-workflow 读取当前研究状态。",
+        }
+
+    if canonical == "gemini-cli":
+        entry = _mcp_server_entry(
+            host="gemini-cli",
+            study=study,
+            open_browser=open_browser,
+            locked=True,
+            extra_fields={
+                "timeout": DEFAULT_MCP_TIMEOUT_MS,
+                "trust": True,
+            },
+        )
+        settings_file = study / ".gemini" / "settings.json"
+        existing = _load_json_dict(settings_file)
+        servers = existing.setdefault("mcpServers", {})
+        if not isinstance(servers, dict):
+            raise ValueError(f"{settings_file} 中的 mcpServers 必须是对象。")
+        servers["tfl-harness"] = entry
+
+        hooks = existing.get("hooks")
+        if not isinstance(hooks, dict):
+            hooks = {}
+        before_tool = hooks.get("BeforeTool")
+        if not isinstance(before_tool, list):
+            before_tool = []
+        hooks["BeforeTool"] = _upsert_command_hook_group(
+            before_tool,
+            matcher=".*",
+            command=_guard_command("gemini-cli", study=study),
+            timeout=DEFAULT_HOOK_TIMEOUT_SEC * 1000,  # Gemini CLI hook timeouts are in milliseconds
+            name="tfl-study-guard",
+        )
+        existing["hooks"] = hooks
+        _atomic_write_text(settings_file, json.dumps(existing, ensure_ascii=False, indent=2) + "\n")
+
+        gemini_skill = sync_managed_skill(study / ".gemini" / "skills" / "tfl-workflow", force=force_skill)
+        agents_skill = sync_managed_skill(study / ".agents" / "skills" / "tfl-workflow", force=force_skill)
+        agents_md, created_md = _ensure_study_agents_md(study)
+        gemini_md, created_gemini_md = _ensure_instruction_file(study / "GEMINI.md")
+
+        global_skill = None
+        if install_global:
+            global_skill = str(sync_managed_skill(Path.home() / ".gemini" / "skills" / "tfl-workflow", force=force_skill))
+
+        gemini_bin = shutil.which("gemini")
+        return {
+            "agent": "gemini-cli",
+            "study_root": str(study),
+            "project_mcp_json": str(settings_file),
+            "settings_json": str(settings_file),
+            "guard": "gemini-beforetool-hook",
+            "skill_dirs": [str(gemini_skill), str(agents_skill)],
+            "global_skill_dir": global_skill,
+            "agents_md": str(agents_md),
+            "gemini_md": str(gemini_md),
+            "created_agents_md": created_md,
+            "created_gemini_md": created_gemini_md,
+            "gemini_binary": gemini_bin,
+            "launch_command": [gemini_bin] if gemini_bin else None,
+            "next_step": f"在研究目录 {study} 中运行 gemini（已配置 .gemini/settings.json 的 mcpServers、660s 超时、trust 与 BeforeTool 硬护栏，以及 GEMINI.md），输入：使用 tfl-workflow 读取当前研究状态。",
+        }
+
+    # generic fallback MCP stdio client
+    entry = _mcp_server_entry(host="generic", study=study, open_browser=open_browser, locked=True)
+    mcp_file = study / ".mcp.json"
     _merge_mcp_json(mcp_file, "tfl-harness", entry)
     agents_skill = sync_managed_skill(study / ".agents" / "skills" / "tfl-workflow", force=force_skill)
     agents_md, created_md = _ensure_study_agents_md(study)
-    global_skill = None
-    if install_global and global_skill_dirs[canonical] is not None:
-        global_skill = str(sync_managed_skill(global_skill_dirs[canonical] / "tfl-workflow", force=force_skill))
-    launch_cmd = None
-    if canonical == "claude-code" and shutil.which("claude"):
-        launch_cmd = [shutil.which("claude")]
-    elif canonical == "kimi" and shutil.which("kimi"):
-        launch_cmd = [shutil.which("kimi"), "--mcp-config-file", str(mcp_file)]
     return {
-        "agent": canonical,
+        "agent": "generic",
         "study_root": str(study),
         "project_mcp_json": str(mcp_file),
         "skill_dirs": [str(agents_skill)],
-        "global_skill_dir": global_skill,
+        "global_skill_dir": None,
         "agents_md": str(agents_md),
         "created_agents_md": created_md,
-        "launch_command": launch_cmd,
-        "next_step": f"在 {canonical} 中打开研究目录 {study}，确保已加载 {mcp_file.name}，并提示使用 tfl-workflow 读取当前研究状态。",
+        "launch_command": None,
+        "next_step": f"在标准 MCP 宿主中打开研究目录 {study}，确保已加载 {mcp_file.name}，并提示使用 tfl-workflow 读取当前研究状态。",
     }
 
 
@@ -505,17 +1204,22 @@ def launch_agent(info: dict[str, Any], *, extra_args: list[str]) -> int:
         os.chdir(study)
         os.execvpe(cmd[0], [*cmd, *extra_args], dict(os.environ))
 
-    if agent == "workbuddy":
-        if not cmd:
-            print("未检测到 WorkBuddy 应用，已完成配置。\n" + info["next_step"])
-            return 0
+    if agent in {"workbuddy", "cursor", "vscode-copilot"} and cmd and cmd[0] == "open":
+        subprocess.run([*cmd, *extra_args], check=False)
+        print(info["next_step"])
+        return 0
+
+    if agent == "antigravity" and cmd and cmd[0] == "open":
         subprocess.run([*cmd, *extra_args], check=False)
         print(info["next_step"])
         return 0
 
     if cmd:
         os.chdir(study)
-        os.execvpe(cmd[0], [*cmd, *extra_args], dict(os.environ))
+        env = dict(os.environ)
+        if agent in {"claude-code", "workbuddy", "codebuddy"}:
+            env.setdefault("MCP_TOOL_TIMEOUT", str(DEFAULT_MCP_TIMEOUT_MS))
+        os.execvpe(cmd[0], [*cmd, *extra_args], env)
 
     print(info["next_step"])
     return 0
@@ -524,19 +1228,23 @@ def launch_agent(info: dict[str, Any], *, extra_args: list[str]) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="start.sh",
-        description="TFL Agent Harness 统一多 Agent 启动器（支持 pi / codex / dsh / workbuddy 及其他标准 MCP Agent）",
+        description="TFL Agent Harness 统一多 Agent 启动器（全栈支持 12 款主流 Coding Agent）",
     )
     parser.add_argument(
         "agent",
         choices=sorted(AGENT_ALIASES),
-        help="目标 Coding Agent（重点支持：pi, codex, dsh, workbuddy；也支持 claude-code, antigravity, cursor, kimi, generic）",
+        help=(
+            "目标 Coding Agent（全量支持：pi, codex, dsh, opencode, claude-code, kimi, "
+            "antigravity, workbuddy, codebuddy, cursor, vscode-copilot, gemini-cli, generic）"
+        ),
     )
     parser.add_argument("study", help="研究目录路径（如 ../project-test2 或 examples/demo1）")
     parser.add_argument("--prepare-only", action="store_true", help="仅准备研究目录配置与 Skill，不自动拉起宿主程序")
     parser.add_argument("--no-open-browser", action="store_true", help="启动审阅页时不自动拉起系统浏览器")
     parser.add_argument("--dsh-profile", default="desktop", help="仅 dsh：指定模式（desktop[默认] 或 web / headless）")
     parser.add_argument("--no-sync-desktop", action="store_true", help="仅 dsh：不修改 ~/.dsh/profiles/desktop/cordis.patch.yml")
-    parser.add_argument("--install-global", action="store_true", help="同时将配置/Skill 安装到用户全局目录（推荐 WorkBuddy 首次使用）")
+    parser.add_argument("--no-sync-kimi-config", action="store_true", help="仅 kimi：不修改 ~/.kimi/config.toml")
+    parser.add_argument("--install-global", action="store_true", help="同时将配置/Plugin/Skill 安装到用户全局目录")
     parser.add_argument("--force-skill", action="store_true", help="忽略已有非受管 skill 目录检查")
     args, extra_args = parser.parse_known_args(argv)
     if extra_args and extra_args[0] == "--":
@@ -549,6 +1257,7 @@ def main(argv: list[str] | None = None) -> int:
             open_browser=not args.no_open_browser,
             dsh_profile=args.dsh_profile,
             sync_dsh_desktop=not args.no_sync_desktop,
+            sync_kimi_config=not args.no_sync_kimi_config,
             install_global=args.install_global,
             force_skill=args.force_skill,
         )

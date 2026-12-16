@@ -50,6 +50,27 @@ def _redact_diagnostic(value: str) -> str:
     return _SUBJECT_ID_RE.sub(_replace, value)[:800]
 
 
+def _resolve_local_image_id(image: str) -> str | None:
+    """Fallback lookup via `docker image ls` for Docker Desktop daemons where `image inspect <tag>` flakes."""
+    want = image if ":" in image else f"{image}:latest"
+    try:
+        ls = subprocess.run(
+            ["docker", "image", "ls", "--no-trunc", "--format", "{{.Repository}}:{{.Tag}}\t{{.ID}}"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if ls.returncode:
+        return None
+    for line in ls.stdout.splitlines():
+        ref, sep, img_id = line.partition("\t")
+        if sep and ref.strip() == want and img_id.strip():
+            return img_id.strip()
+    return None
+
+
 def image_info(project: Project, *, language="r") -> dict:
     if shutil.which("docker") is None:
         raise HarnessError("SANDBOX_UNAVAILABLE", "没有 docker CLI。请启动 Docker 并构建 sandbox 镜像。")
@@ -59,6 +80,13 @@ def image_info(project: Project, *, language="r") -> dict:
         p = subprocess.run(["docker", "image", "inspect", image], capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise HarnessError("SANDBOX_UNAVAILABLE", f"Docker 镜像预检失败：{e}") from e
+    if p.returncode:
+        resolved_id = _resolve_local_image_id(image)
+        if resolved_id:
+            try:
+                p = subprocess.run(["docker", "image", "inspect", resolved_id], capture_output=True, text=True, timeout=20)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                raise HarnessError("SANDBOX_UNAVAILABLE", f"Docker 镜像预检失败：{e}") from e
     if p.returncode:
         raise HarnessError("SANDBOX_UNAVAILABLE", f"Docker 或镜像 {image} 不可用。请在 harness 目录执行 docker build -t {image} {context}/。",
                            detail=p.stderr[-500:])

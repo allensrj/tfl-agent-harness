@@ -1,19 +1,31 @@
-# WorkBuddy Adapter
+# WorkBuddy & CodeBuddy Adapters
 
-本适配器通过标准 `mcpServers` JSON（`.workbuddy/mcp.json`）与 `SKILL.md` 目录（`.workbuddy/skills/tfl-workflow`）将统一 `tfl-agent-harness` 接入 WorkBuddy / CodeBuddy。
+`workbuddy` 与 `codebuddy` 现已拆分为两个独立的一等宿主，均提供完整级 MCP 配置、免弹窗审批、`PreToolUse` 单研究硬护栏（`harness/host_guard.py`）、`CODEBUDDY.md` + `AGENTS.md` 与本地受管 Skill 副本。
 
 ## 统一启动方式
 
 ```bash
-# 仅准备项目级配置与 Skill 软链
+# WorkBuddy（仅准备配置与硬护栏，不自动拉起应用）
 ./start.sh workbuddy /path/to/your-study --prepare-only
 
-# 准备并同步安装到用户全局 ~/.workbuddy/mcp.json 与 ~/.workbuddy/skills/（首次在桌面端使用推荐），随后打开 WorkBuddy
+# WorkBuddy（同步安装到 ~/.workbuddy/mcp.json 与 ~/.workbuddy/skills/ 并打开应用）
 ./start.sh workbuddy /path/to/your-study --install-global
+
+# CodeBuddy（独立使用 .codebuddy/，不混用 .workbuddy/）
+./start.sh codebuddy /path/to/your-study --prepare-only
+./start.sh codebuddy /path/to/your-study --install-global
 ```
 
 ## 生成内容
 
-1. `<study>/.workbuddy/mcp.json`：写入锁定 `--study <study>` 的 `tfl-harness` MCP Server 配置（透传 `PATH` 保障 Docker 可用）。
-2. `<study>/.workbuddy/skills/tfl-workflow` 与 `<study>/.agents/skills/tfl-workflow` 符号链接到统一 `skills/tfl-workflow/`。
-3. 加 `--install-global` 时，额外将多研究模式的 `tfl-harness` 合并写入 `~/.workbuddy/mcp.json` 并软链 `~/.workbuddy/skills/tfl-workflow`，方便 WorkBuddy 桌面端跨研究直接使用。
+### WorkBuddy (`./start.sh workbuddy`)
+1. `<study>/.workbuddy/mcp.json` 与 `<study>/.mcp.json`：锁定 `--study <study> --host workbuddy` 的 `tfl-harness` MCP Server（透传 `PATH` 与可选 `TFL_MODEL`）。
+2. `<study>/.workbuddy/settings.json` + `settings.local.json`（以及内置 `codebuddy-lite-wb` 引擎读取的 `<study>/.codebuddy/settings.json` + `settings.local.json`）：自动启用项目级 `tfl-harness`、设置 `MCP_TOOL_TIMEOUT=660000`、放行 `mcp__tfl-harness__*`、写入只读 `permissions.deny` 与 `PreToolUse` 单研究硬护栏。
+3. `<study>/.workbuddy/skills/tfl-workflow` 与 `<study>/.agents/skills/tfl-workflow` 本地受管副本，以及 `CODEBUDDY.md` / `AGENTS.md`。
+4. 加 `--install-global` 时，额外合并写入 `~/.workbuddy/mcp.json` 与 `~/.workbuddy/skills/tfl-workflow`。
+
+### CodeBuddy (`./start.sh codebuddy`)
+1. `<study>/.codebuddy/mcp.json` 与 `<study>/.mcp.json`（`--host codebuddy`）。
+2. `<study>/.codebuddy/settings.json` + `settings.local.json`（免审批启用、660s 超时、`permissions.allow/deny`、`PreToolUse` 硬护栏）。
+3. `<study>/.codebuddy/skills/tfl-workflow` 与 `<study>/.agents/skills/tfl-workflow` 本地受管副本，以及 `CODEBUDDY.md` / `AGENTS.md`。
+4. 加 `--install-global` 时，额外合并写入 `~/.codebuddy/mcp.json` 与 `~/.codebuddy/skills/tfl-workflow`。

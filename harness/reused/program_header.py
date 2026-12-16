@@ -16,8 +16,21 @@ _PLACEHOLDER = re.compile(r"<[a-z_][^<>\n]*?>|\b(?:TODO|TBD|xxxx-xx-xx|Reference
 
 def resolve_author_model(host_context=None) -> str | None:
     candidates = [(host_context or {}).get("model")]
-    candidates.extend(os.getenv(key) for key in
-                      ("TFL_MODEL", "OPENAI_MODEL", "CODEX_MODEL", "ANTHROPIC_MODEL", "DEEPSEEK_MODEL"))
+    candidates.extend(os.getenv(key) for key in (
+        "TFL_MODEL",
+        "OPENAI_MODEL",
+        "CODEX_MODEL",
+        "ANTHROPIC_MODEL",
+        "CLAUDE_MODEL",
+        "DEEPSEEK_MODEL",
+        "KIMI_MODEL_NAME",
+        "GEMINI_MODEL",
+        "OPENCODE_MODEL",
+        "CODEBUDDY_MODEL",
+        "WORKBUDDY_MODEL",
+        "CURSOR_MODEL",
+        "COPILOT_MODEL",
+    ))
     for value in candidates:
         if isinstance(value, str) and _valid_model(value.strip()):
             return value.strip()
