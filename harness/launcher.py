@@ -803,53 +803,74 @@ def prepare_for_agent(
 
     if canonical == "kimi":
         entry = _mcp_server_entry(host="kimi", study=study, open_browser=open_browser, locked=True)
-        mcp_file = study / ".kimi" / "mcp.json"
-        _merge_mcp_json(mcp_file, "tfl-harness", entry)
+        # Support both Kimi Code v2+ (.kimi-code/) and legacy kimi-cli (.kimi/)
+        v2_mcp_file = study / ".kimi-code" / "mcp.json"
+        legacy_mcp_file = study / ".kimi" / "mcp.json"
+        _merge_mcp_json(v2_mcp_file, "tfl-harness", entry)
+        _merge_mcp_json(legacy_mcp_file, "tfl-harness", entry)
 
-        guard_marker = study / ".kimi" / "tfl-study-guard.json"
-        _atomic_write_text(
-            guard_marker,
-            json.dumps({"managed_by": "tfl-agent-harness", "study_root": str(study)}, ensure_ascii=False, indent=2) + "\n",
-        )
+        marker_payload = json.dumps(
+            {"managed_by": "tfl-agent-harness", "study_root": str(study)},
+            ensure_ascii=False,
+            indent=2,
+        ) + "\n"
+        v2_guard_marker = study / ".kimi-code" / "tfl-study-guard.json"
+        legacy_guard_marker = study / ".kimi" / "tfl-study-guard.json"
+        _atomic_write_text(v2_guard_marker, marker_payload)
+        _atomic_write_text(legacy_guard_marker, marker_payload)
 
-        kimi_skill = sync_managed_skill(study / ".kimi" / "skills" / "tfl-workflow", force=force_skill)
+        kimi_v2_skill = sync_managed_skill(study / ".kimi-code" / "skills" / "tfl-workflow", force=force_skill)
+        kimi_legacy_skill = sync_managed_skill(study / ".kimi" / "skills" / "tfl-workflow", force=force_skill)
         agents_skill = sync_managed_skill(study / ".agents" / "skills" / "tfl-workflow", force=force_skill)
         agents_md, created_md = _ensure_study_agents_md(study)
 
-        kimi_cfg_synced = None
-        kimi_cfg_target = kimi_config_path or (Path.home() / ".kimi" / "config.toml")
-        if sync_kimi_config and (kimi_config_path is not None or kimi_cfg_target.parent.is_dir()):
-            kimi_cfg_synced = _sync_kimi_config(kimi_cfg_target)
+        kimi_cfg_synced: str | None = None
+        kimi_configs_synced: list[str] = []
+        if sync_kimi_config:
+            if kimi_config_path is not None:
+                kimi_cfg_synced = _sync_kimi_config(kimi_config_path)
+                kimi_configs_synced.append(kimi_cfg_synced)
+            else:
+                for candidate in (
+                    Path.home() / ".kimi-code" / "config.toml",
+                    Path.home() / ".kimi" / "config.toml",
+                ):
+                    if candidate.parent.is_dir():
+                        synced = _sync_kimi_config(candidate)
+                        kimi_configs_synced.append(synced)
+                if kimi_configs_synced:
+                    kimi_cfg_synced = kimi_configs_synced[0]
 
         global_mcp = None
         global_skill = None
         if install_global:
-            global_mcp_path = Path.home() / ".kimi" / "mcp.json"
-            _merge_mcp_json(global_mcp_path, "tfl-harness", entry)
-            global_mcp = str(global_mcp_path)
-            global_skill = str(sync_managed_skill(Path.home() / ".kimi" / "skills" / "tfl-workflow", force=force_skill))
+            global_v2_mcp = Path.home() / ".kimi-code" / "mcp.json"
+            _merge_mcp_json(global_v2_mcp, "tfl-harness", entry)
+            global_mcp = str(global_v2_mcp)
+            global_skill = str(sync_managed_skill(Path.home() / ".kimi-code" / "skills" / "tfl-workflow", force=force_skill))
+            # Also mirror into legacy ~/.kimi for backward compatibility
+            _merge_mcp_json(Path.home() / ".kimi" / "mcp.json", "tfl-harness", entry)
+            sync_managed_skill(Path.home() / ".kimi" / "skills" / "tfl-workflow", force=force_skill)
 
         kimi_bin = shutil.which("kimi")
-        launch_cmd = (
-            [kimi_bin, "--work-dir", str(study), "--mcp-config-file", str(mcp_file)]
-            if kimi_bin
-            else None
-        )
+        launch_cmd = [kimi_bin] if kimi_bin else None
         return {
             "agent": "kimi",
             "study_root": str(study),
-            "project_mcp_json": str(mcp_file),
-            "guard_marker": str(guard_marker),
+            "project_mcp_json": str(v2_mcp_file),
+            "legacy_mcp_json": str(legacy_mcp_file),
+            "guard_marker": str(v2_guard_marker),
             "kimi_config_synced": kimi_cfg_synced,
+            "kimi_configs_synced": kimi_configs_synced,
             "guard": "kimi-pretooluse-hook",
-            "skill_dirs": [str(kimi_skill), str(agents_skill)],
+            "skill_dirs": [str(kimi_v2_skill), str(kimi_legacy_skill), str(agents_skill)],
             "global_mcp_json": global_mcp,
             "global_skill_dir": global_skill,
             "agents_md": str(agents_md),
             "created_agents_md": created_md,
             "kimi_binary": kimi_bin,
             "launch_command": launch_cmd,
-            "next_step": f"在研究目录 {study} 中运行 kimi --work-dir {study} --mcp-config-file {mcp_file}（已配置 660s MCP 超时、PreToolUse 单研究硬护栏与 .kimi/skills），输入 /skill:tfl-workflow 读取当前研究状态。",
+            "next_step": f"在研究目录 {study} 中运行 kimi（已同时写入 .kimi-code/mcp.json 与兼容的 .kimi/mcp.json、660s MCP 超时、PreToolUse 单研究硬护栏与 skills），输入 /skill:tfl-workflow 读取当前研究状态。",
         }
 
     if canonical == "antigravity":

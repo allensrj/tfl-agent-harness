@@ -165,6 +165,9 @@ def test_kimi_full_adaptation_config_sync_and_mcp_handshake(tmp_path):
     info = prepare_for_agent("kimi-code", study, open_browser=False, kimi_config_path=kimi_cfg)
     assert info["agent"] == "kimi"
     assert info["kimi_config_synced"] == str(kimi_cfg)
+    assert (study / ".kimi-code" / "mcp.json").is_file()
+    assert (study / ".kimi-code" / "tfl-study-guard.json").is_file()
+    assert (study / ".kimi-code" / "skills" / "tfl-workflow" / "SKILL.md").is_file()
     assert (study / ".kimi" / "tfl-study-guard.json").is_file()
     assert (study / ".kimi" / "skills" / "tfl-workflow" / "SKILL.md").is_file()
     assert (study / ".agents" / "skills" / "tfl-workflow" / "SKILL.md").is_file()
@@ -312,6 +315,7 @@ def test_install_global_isolated_home_for_all_hosts(tmp_path, monkeypatch):
     assert (fake_home / ".codebuddy" / "mcp.json").is_file()
     assert (fake_home / ".workbuddy" / "mcp.json").is_file()
     assert (fake_home / ".cursor" / "mcp.json").is_file()
+    assert (fake_home / ".kimi-code" / "mcp.json").is_file()
     assert (fake_home / ".kimi" / "mcp.json").is_file()
 
 
@@ -427,10 +431,15 @@ def test_host_guard_cli_subprocesses_all_dialects(tmp_path, host, payload, expec
         input=json.dumps(payload_with_cwd),
         capture_output=True,
         text=True,
-        check=True,
+        check=False,
     )
+    if host == "kimi":
+        assert proc.returncode == 2
+        assert proc.stderr.strip()
+        return
+    assert proc.returncode == 0
     out = json.loads(proc.stdout)
-    if host in {"claude-code", "kimi", "workbuddy", "codebuddy"}:
+    if host in {"claude-code", "workbuddy", "codebuddy"}:
         assert out["hookSpecificOutput"]["permissionDecision"] == expect_decision
     elif host in {"antigravity", "gemini-cli"}:
         assert out["decision"] == expect_decision
@@ -446,15 +455,15 @@ def test_host_guard_auto_study_mode_only_guards_tfl_studies(tmp_path):
     unrelated = tmp_path / "unrelated_repo"
     unrelated.mkdir()
 
-    # Inside prepared TFL study -> blocked
+    # Inside prepared TFL study -> blocked (exit code 2 + stderr for Kimi v2 & v1)
     r_in = subprocess.run(
         [sys.executable, "-B", str(HOST_GUARD), "--host", "kimi", "--auto-study"],
         input=json.dumps({"tool_name": "Shell", "tool_input": {"command": "docker ps"}, "cwd": str(study)}),
         capture_output=True,
         text=True,
-        check=True,
+        check=False,
     )
-    assert json.loads(r_in.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert r_in.returncode == 2 and r_in.stderr.strip()
 
     # Outside TFL study -> allowed silently
     r_out = subprocess.run(

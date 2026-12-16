@@ -669,16 +669,19 @@ def _discover_auto_study(cwd: Path | None) -> Path | None:
     start = _safe_realpath(cwd or Path.cwd())
     cur = start
     while True:
-        marker = cur / ".kimi" / "tfl-study-guard.json"
-        if marker.is_file():
-            try:
-                data = json.loads(marker.read_text(encoding="utf-8"))
-                sr = data.get("study_root")
-                if isinstance(sr, str) and sr.strip():
-                    return _safe_realpath(Path(sr))
-            except (OSError, ValueError):
-                pass
-            return cur
+        for marker in (
+            cur / ".kimi-code" / "tfl-study-guard.json",
+            cur / ".kimi" / "tfl-study-guard.json",
+        ):
+            if marker.is_file():
+                try:
+                    data = json.loads(marker.read_text(encoding="utf-8"))
+                    sr = data.get("study_root")
+                    if isinstance(sr, str) and sr.strip():
+                        return _safe_realpath(Path(sr))
+                except (OSError, ValueError):
+                    pass
+                return cur
         if (cur / "tfl-project.json").is_file():
             return cur
         if cur.parent == cur:
@@ -719,7 +722,13 @@ def format_hook_response(host: str, decision: GuardDecision) -> tuple[int, str, 
         out = {"decision": "deny", "reason": decision.reason}
         return 0, json.dumps(out, ensure_ascii=False) + "\n", ""
 
-    # claude-code, workbuddy, codebuddy, kimi (all support hookSpecificOutput.permissionDecision)
+    if dialect == "kimi":
+        if decision.allowed:
+            return 0, "", ""
+        # Exit code 2 + stderr reason is the native block contract in both Kimi Code v2.x and legacy kimi-cli v1.x.
+        return 2, "", decision.reason + "\n"
+
+    # claude-code, workbuddy, codebuddy (all support hookSpecificOutput.permissionDecision)
     if decision.allowed:
         return 0, "", ""
     out = {
