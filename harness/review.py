@@ -4,12 +4,18 @@ from __future__ import annotations
 from collections import Counter
 from contextlib import closing
 import hmac
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
+from pathlib import Path
 import re
 from secrets import token_bytes, token_urlsafe
+import signal
+import subprocess
 import sys
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
+import time
 from urllib.parse import parse_qs, urlsplit
 
 from .ars_view import build_study_ars_bundle
@@ -21,6 +27,8 @@ from .service import dispatch
 from .shell_artifacts import read_shell_picture, shell_artifacts
 from .specs import annotation_warnings
 from .store import Store
+
+HARNESS_ROOT = Path(__file__).resolve().parents[1]
 
 
 EDIT_LISTS = {
@@ -35,6 +43,11 @@ DISPLAY_BOOL_FIELDS = ("allow_all_zero", "check_subject_counts", "check_group_to
 ROW_FIELD = re.compile(r"edit\.([a-z_]+)\.(0|[1-9]\d{0,4})\.([a-z_]+)")
 MAX_FORM_BYTES = 2 * 1024 * 1024
 MAX_FORM_FIELDS = 20_000
+REVIEW_SERVER_STATE_FILE = "review_server.json"
+CONTROL_SHUTDOWN_PATH = "/_control/shutdown"
+DEFAULT_DETACHED_IDLE_TIMEOUT_SEC = 1800.0
+DEFAULT_DETACHED_COMPLETE_GRACE_SEC = 30.0
+DETACHED_STARTUP_TIMEOUT_SEC = 10.0
 
 
 def review_edits(form):
@@ -133,13 +146,30 @@ def review_items(project, selection=None):
         return result
 
 
-def handler_for(project, selection, path, origin):
+def handler_for(
+    project,
+    selection,
+    path,
+    origin,
+    *,
+    on_activity=None,
+    on_decision=None,
+    control_token=None,
+    on_shutdown=None,
+):
     host = origin.removeprefix("http://")
     picture_routes = {f"{path}/shell/{task_id}.png": task_id for task_id in selection}
     ars_study_route = f"{path}/ars.json"
     ars_task_routes = {f"{path}/ars/{task_id}.json": task_id for task_id in selection}
     version_key = token_bytes(32)
     selection_lock = Lock()
+
+    def touch_activity():
+        if on_activity is not None:
+            try:
+                on_activity()
+            except Exception:
+                pass
 
     def edit_version(task_id, spec_hash):
         return hmac.new(version_key, f"{task_id}:{spec_hash}".encode(), "sha256").hexdigest()
@@ -195,6 +225,7 @@ def handler_for(project, selection, path, origin):
             if self.headers.get("Host") != host:
                 self.send_error(404)
                 return
+            touch_activity()
             if self.path == path:
                 self.page()
             elif self.path in picture_routes:
@@ -260,8 +291,28 @@ def handler_for(project, selection, path, origin):
             self.wfile.write(body)
 
         def do_POST(self):
+            if (
+                control_token
+                and on_shutdown is not None
+                and self.path == CONTROL_SHUTDOWN_PATH
+                and self.headers.get("Host") == host
+            ):
+                provided = (self.headers.get("X-TFL-Control-Token") or "").encode("utf-8")
+                if not hmac.compare_digest(provided, control_token.encode("utf-8")):
+                    self.send_error(403)
+                    return
+                body = b'{"ok":true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                Thread(target=on_shutdown, daemon=True).start()
+                return
             if not self.valid_path():
                 return
+            touch_activity()
             if self.headers.get("Origin") != origin:
                 self.send_error(403)
                 return
@@ -319,6 +370,12 @@ def handler_for(project, selection, path, origin):
                 return
             with selection_lock:
                 selection[task_id] = result["spec_hash"]
+                updated_selection = dict(selection)
+            if on_decision is not None:
+                try:
+                    on_decision(updated_selection)
+                except Exception:
+                    pass
             self.send_response(303)
             self.send_header("Location", path + "#" + task_id)
             self.send_header("Cache-Control", "no-store")
@@ -377,6 +434,345 @@ def start_review_server(project, payload):
     return server, result
 
 
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw)
+        return value if value >= 0 else default
+    except ValueError:
+        return default
+
+
+def _write_private_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{token_urlsafe(6)}.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, path)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def _review_state_path(project_or_root) -> Path:
+    if isinstance(project_or_root, Project):
+        return project_or_root.state / REVIEW_SERVER_STATE_FILE
+    return Project(str(project_or_root), require_config=False).state / REVIEW_SERVER_STATE_FILE
+
+
+def _cleanup_state_if_matching(state_path: Path, nonce: str) -> None:
+    try:
+        if not state_path.is_file():
+            return
+        cur = json.loads(state_path.read_text(encoding="utf-8"))
+        if cur.get("nonce") == nonce:
+            state_path.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        pass
+
+
+def stop_detached_review_server(project_or_root, *, timeout: float = 2.0) -> bool:
+    """Gracefully stop any active detached review server recorded for ``project_or_root``.
+
+    Uses an authenticated loopback control request so unrelated processes (even after PID reuse)
+    are never signalled. Removes stale state files when the server is already gone.
+    """
+    state_path = _review_state_path(project_or_root)
+    if not state_path.is_file():
+        return False
+    try:
+        info = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state_path.unlink(missing_ok=True)
+        return False
+    port = info.get("port")
+    control_token = info.get("control_token")
+    nonce = str(info.get("nonce") or "")
+    stopped = False
+    if isinstance(port, int) and port > 0 and isinstance(control_token, str) and control_token:
+        conn = HTTPConnection("127.0.0.1", port, timeout=min(timeout, 1.5))
+        try:
+            conn.request(
+                "POST",
+                CONTROL_SHUTDOWN_PATH,
+                body=b"",
+                headers={
+                    "Host": f"127.0.0.1:{port}",
+                    "X-TFL-Control-Token": control_token,
+                    "Content-Length": "0",
+                },
+            )
+            resp = conn.getresponse()
+            resp.read()
+            stopped = resp.status == 200
+        except OSError:
+            stopped = False
+        finally:
+            conn.close()
+    if stopped:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and state_path.is_file():
+            try:
+                cur = json.loads(state_path.read_text(encoding="utf-8"))
+                if cur.get("nonce") != nonce:
+                    break
+            except (OSError, ValueError):
+                break
+            time.sleep(0.05)
+    _cleanup_state_if_matching(state_path, nonce)
+    return stopped
+
+
+def start_detached_review_server(
+    project,
+    payload,
+    *,
+    idle_timeout: float | None = None,
+    complete_grace: float | None = None,
+):
+    """Start a detached loopback review server that survives MCP process exit between turns.
+
+    Desktop/per-turn MCP hosts (e.g. WorkBuddy) may close the stdio MCP child right after Turn 1;
+    running the review server in a detached loopback helper keeps ``review_url`` reachable until
+    all selected annotations are decided (plus a short grace period) or ``idle_timeout`` elapses.
+    Returns the result dict (without a live server handle).
+    """
+    selection, info = prepare_review_session(project, payload)
+    if selection is None:
+        return info
+
+    stop_detached_review_server(project)
+
+    resolved_idle = (
+        float(idle_timeout)
+        if idle_timeout is not None
+        else _env_float("TFL_REVIEW_IDLE_TIMEOUT_SEC", DEFAULT_DETACHED_IDLE_TIMEOUT_SEC)
+    )
+    resolved_grace = (
+        float(complete_grace)
+        if complete_grace is not None
+        else _env_float("TFL_REVIEW_COMPLETE_GRACE_SEC", DEFAULT_DETACHED_COMPLETE_GRACE_SEC)
+    )
+    nonce = token_urlsafe(12)
+    req_file = project.state / f".review_req_{nonce}.json"
+    ready_file = project.state / f".review_ready_{nonce}.json"
+    _write_private_json(
+        req_file,
+        {
+            "project_root": str(project.root),
+            "payload": payload,
+            "ready_file": str(ready_file),
+            "nonce": nonce,
+            "idle_timeout": resolved_idle,
+            "complete_grace": resolved_grace,
+        },
+    )
+
+    env = dict(os.environ)
+    existing_pp = env.get("PYTHONPATH", "")
+    harness_root_str = str(HARNESS_ROOT)
+    if harness_root_str not in existing_pp.split(os.pathsep):
+        env["PYTHONPATH"] = f"{harness_root_str}{os.pathsep}{existing_pp}" if existing_pp else harness_root_str
+    env.setdefault("PYTHONUTF8", "1")
+    env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+
+    popen_kwargs: dict = {
+        "cwd": harness_root_str,
+        "env": env,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = (
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        )
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    proc = subprocess.Popen(
+        [sys.executable, "-u", "-m", "harness.review", "--detached", str(req_file)],
+        **popen_kwargs,
+    )
+
+    deadline = time.monotonic() + DETACHED_STARTUP_TIMEOUT_SEC
+    ready_data = None
+    try:
+        while time.monotonic() < deadline:
+            if ready_file.is_file():
+                try:
+                    ready_data = json.loads(ready_file.read_text(encoding="utf-8"))
+                    break
+                except (OSError, ValueError):
+                    pass
+            if proc.poll() is not None:
+                if ready_file.is_file():
+                    try:
+                        ready_data = json.loads(ready_file.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        pass
+                break
+            time.sleep(0.025)
+    finally:
+        ready_file.unlink(missing_ok=True)
+        req_file.unlink(missing_ok=True)
+
+    if not isinstance(ready_data, dict):
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        raise OSError("本地审阅服务启动超时，未能监听回环端口。")
+
+    if not ready_data.get("ok"):
+        err = ready_data.get("error") or {}
+        code = err.get("code") or "REVIEW_UNAVAILABLE"
+        msg = err.get("message") or "无法启动本地审阅服务。"
+        if code == "REVIEW_UNAVAILABLE":
+            raise OSError(msg)
+        raise HarnessError(code, msg)
+
+    return ready_data["result"]
+
+
+def serve_detached(request_file: str) -> int:
+    req_path = Path(request_file)
+    ready_path: Path | None = None
+    state_path: Path | None = None
+    nonce = ""
+    try:
+        req = json.loads(req_path.read_text(encoding="utf-8"))
+        req_path.unlink(missing_ok=True)
+        ready_path = Path(req["ready_file"])
+        nonce = str(req.get("nonce") or token_urlsafe(12))
+        idle_timeout = float(req.get("idle_timeout", DEFAULT_DETACHED_IDLE_TIMEOUT_SEC))
+        complete_grace = float(req.get("complete_grace", DEFAULT_DETACHED_COMPLETE_GRACE_SEC))
+
+        project = Project(req["project_root"])
+        payload = req.get("payload") or {}
+        selection, info = prepare_review_session(project, payload)
+        if selection is None:
+            _write_private_json(ready_path, {"ok": True, "result": info})
+            return 0
+
+        path = "/review/" + token_urlsafe(24)
+        control_token = token_urlsafe(24)
+        state_path = project.state / REVIEW_SERVER_STATE_FILE
+        state_lock = Lock()
+        last_activity = [time.monotonic()]
+        completed_at: list[float | None] = [None]
+        stop_event = Event()
+
+        def on_activity():
+            with state_lock:
+                last_activity[0] = time.monotonic()
+
+        def on_decision(updated_selection):
+            try:
+                items = review_items(project, updated_selection)
+                remaining_pending = sum(1 for item in items if item.get("state") == "SPEC_READY")
+            except (HarnessError, OSError, ValueError):
+                return
+            with state_lock:
+                last_activity[0] = time.monotonic()
+                if remaining_pending == 0:
+                    completed_at[0] = time.monotonic()
+                else:
+                    completed_at[0] = None
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as server:
+            origin = f"http://127.0.0.1:{server.server_port}"
+            review_url = origin + path
+
+            def trigger_shutdown():
+                stop_event.set()
+                server.shutdown()
+
+            server.RequestHandlerClass = handler_for(
+                project,
+                selection,
+                path,
+                origin,
+                on_activity=on_activity,
+                on_decision=on_decision,
+                control_token=control_token,
+                on_shutdown=trigger_shutdown,
+            )
+
+            def _handle_signal(_signum, _frame):
+                stop_event.set()
+
+            for sig_name in ("SIGTERM", "SIGINT"):
+                sig = getattr(signal, sig_name, None)
+                if sig is not None:
+                    try:
+                        signal.signal(sig, _handle_signal)
+                    except (OSError, ValueError):
+                        pass
+
+            def watchdog():
+                while not stop_event.wait(0.2):
+                    now = time.monotonic()
+                    with state_lock:
+                        idle_elapsed = now - last_activity[0]
+                        done_since = completed_at[0]
+                    if done_since is not None and (now - done_since) >= complete_grace:
+                        break
+                    if idle_timeout > 0 and idle_elapsed >= idle_timeout:
+                        break
+                server.shutdown()
+
+            _write_private_json(
+                state_path,
+                {
+                    "kind": "tfl_review_daemon",
+                    "pid": os.getpid(),
+                    "port": server.server_port,
+                    "nonce": nonce,
+                    "control_token": control_token,
+                    "review_url": review_url,
+                    "project_root": str(project.root),
+                    "started_at": time.time(),
+                },
+            )
+            _write_private_json(
+                ready_path,
+                {
+                    "ok": True,
+                    "result": {
+                        **info,
+                        "review_url": review_url,
+                        "review_server_mode": "detached",
+                    },
+                },
+            )
+
+            Thread(target=watchdog, daemon=True).start()
+            server.serve_forever(poll_interval=0.1)
+        return 0
+    except HarnessError as exc:
+        if ready_path is not None:
+            _write_private_json(ready_path, {"ok": False, "error": {"code": exc.code, "message": exc.message}})
+        return 1
+    except Exception as exc:
+        if ready_path is not None:
+            _write_private_json(ready_path, {"ok": False, "error": {"code": "REVIEW_UNAVAILABLE", "message": str(exc)}})
+        return 1
+    finally:
+        req_path.unlink(missing_ok=True)
+        if state_path is not None and nonce:
+            _cleanup_state_if_matching(state_path, nonce)
+
+
 def serve(request):
     project = Project(request["project_root"])
     payload = request.get("payload", {})
@@ -405,7 +801,10 @@ def announce(result):
     print(json.dumps({"ok": True, "result": result}, ensure_ascii=False), flush=True)
 
 
-def main():
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else list(argv)
+    if len(args) == 2 and args[0] == "--detached":
+        return serve_detached(args[1])
     try:
         result = serve(json.loads(sys.stdin.readline()))
         if result:

@@ -4,24 +4,37 @@ from __future__ import annotations
 import base64
 from http.client import HTTPConnection
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from urllib.parse import urlencode, urlsplit
 
 from harness.common import read_json
+from harness.project import Project
+from harness.review import (
+    CONTROL_SHUTDOWN_PATH,
+    REVIEW_SERVER_STATE_FILE,
+    start_detached_review_server,
+    stop_detached_review_server,
+)
 from scripts.create_demo import create_demo
 
 HARNESS_ROOT = Path(__file__).resolve().parents[1]
 
 
 class _McpClient:
-    def __init__(self, args: list[str], *, framed: bool = False):
+    def __init__(self, args: list[str], *, framed: bool = False, extra_env: dict[str, str] | None = None):
         self.framed = framed
         self._id = 0
+        env = dict(os.environ)
+        if extra_env:
+            env.update(extra_env)
         self.proc = subprocess.Popen(
             [sys.executable, "-m", "harness.mcp_server", *args],
             cwd=str(HARNESS_ROOT),
+            env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -211,6 +224,7 @@ def test_mcp_end_to_end_locked_study_review_ars_and_batch(tmp_path):
         assert batch["result"]["results"][1]["status"] == "DUPLICATE_IN_BATCH"
     finally:
         assert client.close() == 0
+        stop_detached_review_server(study)
 
 
 def test_mcp_multi_study_mode_and_content_length_framing(tmp_path):
@@ -298,3 +312,176 @@ def test_mcp_tolerates_gateway_empty_string_containers_without_weakening_questio
         assert rev["ok"] is True and rev["result"]["state"] == "WAITING_HUMAN"
     finally:
         assert client.close() == 0
+        stop_detached_review_server(study)
+
+
+def test_detached_review_server_survives_mcp_exit_and_auto_exits_after_approval(tmp_path):
+    """Per-turn MCP hosts (e.g. WorkBuddy) close the MCP subprocess right after Turn 1;
+    the detached localhost review server must survive until human confirmation and auto-exit."""
+    study = create_demo(tmp_path / "study_detached")
+    spec = read_json(study / "demo-shell_annotation.json")
+    client1 = _McpClient(
+        ["--host", "workbuddy", "--study", str(study)],
+        extra_env={"TFL_REVIEW_COMPLETE_GRACE_SEC": "0.35"},
+    )
+    try:
+        client1.request("initialize", {"protocolVersion": "2025-03-26"})
+        client1.notify("notifications/initialized")
+        prep, _ = client1.call_tool("tfl_preprocess", {})
+        assert prep["ok"] is True
+        tfl_id = prep["result"]["tasks"][0]["id"]
+
+        saved, _ = client1.call_tool("tfl_task", {
+            "action": "save_shell_annotation",
+            "tfl_id": tfl_id,
+            "shell_annotation": spec,
+        })
+        assert saved["ok"] is True, saved
+
+        rev, _ = client1.call_tool("tfl_confirm_shell_annotation", {"mode": "review", "tfl_id": tfl_id})
+        assert rev["ok"] is True, rev
+        assert rev["result"]["state"] == "WAITING_HUMAN"
+        assert rev["result"]["review_server_mode"] == "detached"
+        review_url = rev["result"]["review_url"]
+        assert urlsplit(review_url).hostname == "127.0.0.1"
+    finally:
+        # Simulate WorkBuddy tearing down the stdio MCP server completely at end of Turn 1
+        assert client1.close() == 0
+
+    parsed = urlsplit(review_url)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    state_file = Project(str(study)).state / REVIEW_SERVER_STATE_FILE
+    assert state_file.is_file()
+
+    try:
+        # 1. Review page MUST still be reachable after MCP server exited
+        conn = HTTPConnection(parsed.hostname, parsed.port, timeout=5)
+        try:
+            conn.request("GET", parsed.path, headers={"Host": parsed.netloc})
+            r = conn.getresponse()
+            body = r.read().decode("utf-8")
+            assert r.status == 200
+            assert "批注式表壳对照" in body
+
+            # 2. Unauthorized control shutdown must be rejected with 403
+            conn.request(
+                "POST",
+                CONTROL_SHUTDOWN_PATH,
+                body=b"",
+                headers={"Host": parsed.netloc, "X-TFL-Control-Token": "wrong-token", "Content-Length": "0"},
+            )
+            r = conn.getresponse()
+            r.read()
+            assert r.status == 403
+
+            # 3. Approve via browser POST
+            post_data = urlencode({"task_id": tfl_id, "decision": "approve", "comment": "Approved cross-turn"}).encode("utf-8")
+            conn.request(
+                "POST",
+                parsed.path,
+                body=post_data,
+                headers={
+                    "Host": parsed.netloc,
+                    "Origin": origin,
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
+            )
+            r = conn.getresponse()
+            r.read()
+            assert r.status == 303
+
+            # 4. Immediate post-redirect GET still renders the confirmed page during grace window
+            conn.request("GET", parsed.path, headers={"Host": parsed.netloc})
+            r = conn.getresponse()
+            confirmed_html = r.read().decode("utf-8")
+            assert r.status == 200
+            assert "已确认" in confirmed_html
+        finally:
+            conn.close()
+
+        # 5. Detached daemon auto-exits shortly after complete_grace (0.35s) and removes review_server.json
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and state_file.is_file():
+            time.sleep(0.05)
+        assert not state_file.is_file()
+
+        # 6. Fresh Turn 2 MCP process observes the confirmed approval cleanly
+        client2 = _McpClient(["--host", "workbuddy", "--study", str(study)])
+        try:
+            client2.request("initialize", {"protocolVersion": "2025-03-26"})
+            client2.notify("notifications/initialized")
+            st, _ = client2.call_tool("tfl_task", {"action": "list"})
+            assert st["ok"] is True
+            approved_ids = [
+                t["id"]
+                for t in st["result"]["tasks"]
+                if t["state"] in {"SPEC_APPROVED", "SHELL_ANNOTATION_APPROVED"}
+            ]
+            assert tfl_id in approved_ids, st["result"]["tasks"]
+            archives, _ = client2.call_tool("tfl_confirm_shell_annotation", {"mode": "approved"})
+            assert archives["ok"] is True and archives["result"]["state"] == "APPROVED_ARCHIVES"
+        finally:
+            assert client2.close() == 0
+    finally:
+        stop_detached_review_server(study)
+
+
+def test_detached_review_server_replaces_prior_instance_and_stops_cleanly(tmp_path):
+    study = create_demo(tmp_path / "study_replace")
+    spec = read_json(study / "demo-shell_annotation.json")
+    client = _McpClient(["--host", "workbuddy", "--study", str(study)])
+    try:
+        client.request("initialize", {"protocolVersion": "2025-03-26"})
+        client.notify("notifications/initialized")
+        prep, _ = client.call_tool("tfl_preprocess", {})
+        tfl_id = prep["result"]["tasks"][0]["id"]
+        saved, _ = client.call_tool("tfl_task", {
+            "action": "save_shell_annotation",
+            "tfl_id": tfl_id,
+            "shell_annotation": spec,
+        })
+        assert saved["ok"] is True, saved
+    finally:
+        assert client.close() == 0
+
+    project = Project(str(study))
+    try:
+        info1 = start_detached_review_server(project, {"tfl_id": tfl_id}, idle_timeout=60, complete_grace=5)
+        p1 = urlsplit(info1["review_url"])
+        conn1 = HTTPConnection(p1.hostname, p1.port, timeout=3)
+        try:
+            conn1.request("GET", p1.path, headers={"Host": p1.netloc})
+            assert conn1.getresponse().status == 200
+        finally:
+            conn1.close()
+
+        # Starting a second review server stops the first cleanly
+        info2 = start_detached_review_server(project, {"tfl_id": tfl_id}, idle_timeout=60, complete_grace=5)
+        p2 = urlsplit(info2["review_url"])
+        assert p2.port != p1.port or p2.path != p1.path
+
+        # Old port should now refuse connections
+        old_alive = True
+        try:
+            c_old = HTTPConnection(p1.hostname, p1.port, timeout=1)
+            c_old.request("GET", p1.path, headers={"Host": p1.netloc})
+            c_old.getresponse().read()
+            c_old.close()
+        except OSError:
+            old_alive = False
+        assert not old_alive
+
+        # New port responds 200
+        conn2 = HTTPConnection(p2.hostname, p2.port, timeout=3)
+        try:
+            conn2.request("GET", p2.path, headers={"Host": p2.netloc})
+            assert conn2.getresponse().status == 200
+        finally:
+            conn2.close()
+
+        # Explicit stop shuts down port 2 and clears state file
+        assert stop_detached_review_server(project) is True
+        assert not (project.state / REVIEW_SERVER_STATE_FILE).is_file()
+        assert stop_detached_review_server(project) is False
+    finally:
+        stop_detached_review_server(project)

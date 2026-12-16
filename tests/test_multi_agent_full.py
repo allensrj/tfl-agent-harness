@@ -223,8 +223,13 @@ def test_antigravity_native_workspace_plugin_and_mcp_handshake(tmp_path):
 
 def test_workbuddy_and_codebuddy_are_distinct_full_hosts(tmp_path):
     s_wb = create_demo(tmp_path / "study_wb")
-    info_wb = prepare_for_agent("workbuddy", s_wb, open_browser=False)
+    wb_global_mcp = tmp_path / "workbuddy_global_mcp.json"
+    info_wb = prepare_for_agent(
+        "workbuddy", s_wb, open_browser=False, workbuddy_mcp_path=wb_global_mcp
+    )
     assert info_wb["agent"] == "workbuddy"
+    assert info_wb["workbuddy_global_mcp_json"] == str(wb_global_mcp.resolve())
+    assert wb_global_mcp.is_file()
     assert (s_wb / ".workbuddy" / "mcp.json").is_file()
     assert (s_wb / ".mcp.json").is_file()
     assert (s_wb / ".workbuddy" / "settings.json").is_file()
@@ -234,7 +239,11 @@ def test_workbuddy_and_codebuddy_are_distinct_full_hosts(tmp_path):
     assert (s_wb / ".codebuddy" / "settings.local.json").is_file()
     assert (s_wb / "CODEBUDDY.md").is_file()
     wb_mcp = json.loads((s_wb / ".workbuddy" / "mcp.json").read_text(encoding="utf-8"))
+    assert wb_mcp["mcpServers"]["tfl-harness"]["type"] == "stdio"
     _mcp_handshake_from_entry(wb_mcp["mcpServers"]["tfl-harness"], expect_study=s_wb)
+    wb_global_data = json.loads(wb_global_mcp.read_text(encoding="utf-8"))
+    assert wb_global_data["mcpServers"]["tfl-harness"]["type"] == "stdio"
+    _mcp_handshake_from_entry(wb_global_data["mcpServers"]["tfl-harness"], expect_study=s_wb)
 
     s_cb = create_demo(tmp_path / "study_cb")
     info_cb = prepare_for_agent("codebuddy", s_cb, open_browser=False)
@@ -514,6 +523,71 @@ def test_start_sh_cli_lists_and_prepares_all_canonical_agents(tmp_path):
             cmd.append("--no-sync-desktop")
         if agent == "kimi":
             cmd.append("--no-sync-kimi-config")
+        if agent == "workbuddy":
+            cmd.append("--no-sync-workbuddy-mcp")
         res = subprocess.run(cmd, capture_output=True, text=True, check=True)
         info = json.loads(res.stdout)
         assert info["agent"] == agent
+
+
+def test_workbuddy_global_mcp_sync_preserves_other_servers_and_unregisters(tmp_path):
+    from harness.launcher import unregister_workbuddy_mcp
+
+    study_a = create_demo(tmp_path / "wb_study_a")
+    study_b = create_demo(tmp_path / "wb_study_b")
+    wb_mcp = tmp_path / ".workbuddy" / "mcp.json"
+    wb_mcp.parent.mkdir(parents=True, exist_ok=True)
+    wb_mcp.write_text(
+        json.dumps({"mcpServers": {"custom-other": {"type": "stdio", "command": "echo", "args": ["ok"]}}}, indent=2),
+        encoding="utf-8",
+    )
+
+    # 1. Default prepare syncs ~/.workbuddy/mcp.json for study_a while preserving custom-other
+    info_a = prepare_for_agent("workbuddy", study_a, open_browser=False, workbuddy_mcp_path=wb_mcp)
+    assert info_a["workbuddy_global_mcp_json"] == str(wb_mcp.resolve())
+    data = json.loads(wb_mcp.read_text(encoding="utf-8"))
+    assert "custom-other" in data["mcpServers"]
+    assert data["mcpServers"]["tfl-harness"]["type"] == "stdio"
+    assert str(study_a.resolve()) in data["mcpServers"]["tfl-harness"]["args"]
+
+    # 2. Switching to study_b updates tfl-harness atomically and still keeps custom-other
+    prepare_for_agent("workbuddy", study_b, open_browser=False, workbuddy_mcp_path=wb_mcp)
+    data = json.loads(wb_mcp.read_text(encoding="utf-8"))
+    assert "custom-other" in data["mcpServers"]
+    assert str(study_b.resolve()) in data["mcpServers"]["tfl-harness"]["args"]
+    assert str(study_a.resolve()) not in data["mcpServers"]["tfl-harness"]["args"]
+
+    # 3. sync_workbuddy_mcp=False leaves global mcp.json untouched
+    info_no_sync = prepare_for_agent(
+        "workbuddy", study_a, open_browser=False, sync_workbuddy_mcp=False, workbuddy_mcp_path=wb_mcp
+    )
+    assert info_no_sync["workbuddy_global_mcp_json"] is None
+    data = json.loads(wb_mcp.read_text(encoding="utf-8"))
+    assert str(study_b.resolve()) in data["mcpServers"]["tfl-harness"]["args"]
+
+    # 4. unregister_workbuddy_mcp removes only tfl-harness (idempotent)
+    unreg = unregister_workbuddy_mcp(wb_mcp)
+    assert unreg["removed"] is True
+    data = json.loads(wb_mcp.read_text(encoding="utf-8"))
+    assert "tfl-harness" not in data["mcpServers"]
+    assert data["mcpServers"]["custom-other"]["command"] == "echo"
+    assert unregister_workbuddy_mcp(wb_mcp)["removed"] is False
+
+    # 5. CLI --unregister-workbuddy-mcp works cleanly with isolated HOME
+    env = dict(os.environ, HOME=str(tmp_path))
+    res_prep = subprocess.run(
+        [str(START_SH), "workbuddy", str(study_a), "--prepare-only", "--no-open-browser"],
+        capture_output=True, text=True, check=True, env=env,
+    )
+    assert json.loads(res_prep.stdout)["workbuddy_global_mcp_json"] == str(wb_mcp.resolve())
+    assert "tfl-harness" in json.loads(wb_mcp.read_text(encoding="utf-8"))["mcpServers"]
+
+    res_unreg = subprocess.run(
+        [str(START_SH), "workbuddy", "--unregister-workbuddy-mcp"],
+        capture_output=True, text=True, check=True, env=env,
+    )
+    unreg_cli = json.loads(res_unreg.stdout)
+    assert unreg_cli["removed"] is True
+    final_data = json.loads(wb_mcp.read_text(encoding="utf-8"))
+    assert "tfl-harness" not in final_data["mcpServers"]
+    assert "custom-other" in final_data["mcpServers"]

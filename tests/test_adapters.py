@@ -178,11 +178,15 @@ def test_unified_launcher_prepares_pi_codex_dsh_workbuddy(tmp_path):
 
     # 4. WorkBuddy
     s_wb = create_demo(tmp_path / "study_wb")
-    r_wb = subprocess.run([str(start_sh), "workbuddy", str(s_wb), "--prepare-only"], capture_output=True, text=True, check=True)
+    r_wb = subprocess.run(
+        [str(start_sh), "workbuddy", str(s_wb), "--prepare-only", "--no-sync-workbuddy-mcp"],
+        capture_output=True, text=True, check=True,
+    )
     d_wb = json.loads(r_wb.stdout)
     assert d_wb["agent"] == "workbuddy"
     wb_mcp = json.loads(Path(d_wb["project_mcp_json"]).read_text(encoding="utf-8"))
     assert "tfl-harness" in wb_mcp["mcpServers"]
+    assert wb_mcp["mcpServers"]["tfl-harness"]["type"] == "stdio"
     assert "--host" in wb_mcp["mcpServers"]["tfl-harness"]["args"]
     assert "workbuddy" in wb_mcp["mcpServers"]["tfl-harness"]["args"]
     assert (s_wb / ".workbuddy" / "skills" / "tfl-workflow" / "SKILL.md").is_file()

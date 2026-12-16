@@ -249,6 +249,41 @@ def _merge_mcp_json(
     _atomic_write_text(path, json.dumps(existing, ensure_ascii=False, indent=2) + "\n")
 
 
+def _remove_mcp_json_server(
+    path: Path,
+    server_name: str,
+    *,
+    top_key: str = "mcpServers",
+) -> bool:
+    """Safely remove a single server entry from an MCP JSON file while preserving all other entries."""
+    if not path.is_file():
+        return False
+    existing = _load_json_dict(path)
+    servers = existing.get(top_key)
+    if not isinstance(servers, dict) or server_name not in servers:
+        return False
+    servers.pop(server_name, None)
+    _atomic_write_text(path, json.dumps(existing, ensure_ascii=False, indent=2) + "\n")
+    return True
+
+
+def unregister_workbuddy_mcp(
+    workbuddy_mcp_path: Path | None = None,
+    *,
+    server_name: str = "tfl-harness",
+) -> dict[str, Any]:
+    """Remove ``tfl-harness`` from WorkBuddy's global ``~/.workbuddy/mcp.json`` without touching other servers."""
+    target = (workbuddy_mcp_path or (Path.home() / ".workbuddy" / "mcp.json")).expanduser().resolve()
+    removed = _remove_mcp_json_server(target, server_name, top_key="mcpServers")
+    return {
+        "agent": "workbuddy",
+        "action": "unregister_workbuddy_mcp",
+        "global_mcp_json": str(target),
+        "server_name": server_name,
+        "removed": removed,
+    }
+
+
 def _upsert_command_hook_group(
     groups: list[Any],
     *,
@@ -613,6 +648,8 @@ def prepare_for_agent(
     dsh_desktop_patch: Path | None = None,
     sync_kimi_config: bool = True,
     kimi_config_path: Path | None = None,
+    sync_workbuddy_mcp: bool = True,
+    workbuddy_mcp_path: Path | None = None,
     install_global: bool = False,
     force_skill: bool = False,
 ) -> dict[str, Any]:
@@ -910,7 +947,14 @@ def prepare_for_agent(
 
     if canonical in {"workbuddy", "codebuddy"}:
         dotdir = ".workbuddy" if canonical == "workbuddy" else ".codebuddy"
-        project_entry = _mcp_server_entry(host=canonical, study=study, open_browser=open_browser, locked=True)
+        wb_extra = {"type": "stdio"} if canonical == "workbuddy" else None
+        project_entry = _mcp_server_entry(
+            host=canonical,
+            study=study,
+            open_browser=open_browser,
+            locked=True,
+            extra_fields=wb_extra,
+        )
         project_mcp = study / dotdir / "mcp.json"
         _merge_mcp_json(project_mcp, "tfl-harness", project_entry)
         root_mcp = study / ".mcp.json"
@@ -943,7 +987,23 @@ def prepare_for_agent(
 
         global_mcp = None
         global_skill = None
-        if install_global:
+        if canonical == "workbuddy":
+            # WorkBuddy 5.x desktop launches its embedded engine with --strict-mcp-config built from
+            # ~/.workbuddy/mcp.json (ignoring project-level .mcp.json), so sync ~/.workbuddy/mcp.json by default.
+            if sync_workbuddy_mcp or install_global:
+                global_entry = _mcp_server_entry(
+                    host="workbuddy",
+                    study=study,
+                    open_browser=open_browser,
+                    locked=True,
+                    extra_fields={"type": "stdio"},
+                )
+                global_mcp_path = (workbuddy_mcp_path or (Path.home() / ".workbuddy" / "mcp.json")).expanduser().resolve()
+                _merge_mcp_json(global_mcp_path, "tfl-harness", global_entry)
+                global_mcp = str(global_mcp_path)
+            if install_global:
+                global_skill = str(sync_managed_skill(Path.home() / ".workbuddy" / "skills" / "tfl-workflow", force=force_skill))
+        elif install_global:
             global_entry = _mcp_server_entry(host=canonical, study=study, open_browser=open_browser, locked=True)
             global_mcp_path = Path.home() / dotdir / "mcp.json"
             _merge_mcp_json(global_mcp_path, "tfl-harness", global_entry)
@@ -960,11 +1020,21 @@ def prepare_for_agent(
             extra_info: dict[str, Any] = {
                 "workbuddy_app": wb_app,
                 "engine_settings_json": str(engine_settings_file) if engine_settings_file else None,
+                "workbuddy_global_mcp_json": global_mcp,
             }
-            next_step = (
-                f"在 WorkBuddy 中打开研究目录 {study}（已配置 {dotdir}/mcp.json、.mcp.json、{dotdir}/settings.json PreToolUse 硬护栏与 CODEBUDDY.md；"
-                f"若桌面端未自动加载项目级 MCP，可加 --install-global 写入 ~/{dotdir}/mcp.json），输入：使用 tfl-workflow 读取当前研究状态。"
-            )
+            if global_mcp:
+                next_step = (
+                    f"在 WorkBuddy 中打开研究目录 {study}（已自动同步 {global_mcp} 以适配 WorkBuddy 桌面端 strict MCP 模式，"
+                    f"并配置 {dotdir}/settings.json 与 .codebuddy/settings.json PreToolUse 硬护栏、CODEBUDDY.md；"
+                    "若 WorkBuddy 已处于打开状态请新建会话或重载 MCP；完成后可用 ./start.sh workbuddy --unregister-workbuddy-mcp 移除全局注册），"
+                    "输入：使用 tfl-workflow 读取当前研究状态。"
+                )
+            else:
+                next_step = (
+                    f"在 WorkBuddy 中打开研究目录 {study}（已配置 {dotdir}/mcp.json、.mcp.json 与 PreToolUse 硬护栏；"
+                    "因指定了 --no-sync-workbuddy-mcp 未写入 ~/.workbuddy/mcp.json，若桌面端启用 strict MCP 跳过项目级配置，请去掉该参数重跑），"
+                    "输入：使用 tfl-workflow 读取当前研究状态。"
+                )
         else:
             cb_bin = _find_codebuddy_binary()
             launch_cmd = [cb_bin] if cb_bin else None
@@ -1271,17 +1341,34 @@ def main(argv: list[str] | None = None) -> int:
             "antigravity, workbuddy, codebuddy, cursor, vscode-copilot, gemini-cli, generic）"
         ),
     )
-    parser.add_argument("study", help="研究目录路径（如 ../project-test2 或 examples/demo1）")
+    parser.add_argument("study", nargs="?", help="研究目录路径（如 ../project-test2 或 examples/demo1；使用 --unregister-workbuddy-mcp 时可省略）")
     parser.add_argument("--prepare-only", action="store_true", help="仅准备研究目录配置与 Skill，不自动拉起宿主程序")
     parser.add_argument("--no-open-browser", action="store_true", help="启动审阅页时不自动拉起系统浏览器")
     parser.add_argument("--dsh-profile", default="desktop", help="仅 dsh：指定模式（desktop[默认] 或 web / headless）")
     parser.add_argument("--no-sync-desktop", action="store_true", help="仅 dsh：不修改 ~/.dsh/profiles/desktop/cordis.patch.yml")
     parser.add_argument("--no-sync-kimi-config", action="store_true", help="仅 kimi：不修改 ~/.kimi/config.toml")
+    parser.add_argument("--no-sync-workbuddy-mcp", action="store_true", help="仅 workbuddy：不修改 ~/.workbuddy/mcp.json")
+    parser.add_argument("--unregister-workbuddy-mcp", action="store_true", help="仅 workbuddy：从 ~/.workbuddy/mcp.json 移除 tfl-harness（保留其他 MCP 服务）并退出")
     parser.add_argument("--install-global", action="store_true", help="同时将配置/Plugin/Skill 安装到用户全局目录")
     parser.add_argument("--force-skill", action="store_true", help="忽略已有非受管 skill 目录检查")
     args, extra_args = parser.parse_known_args(argv)
     if extra_args and extra_args[0] == "--":
         extra_args = extra_args[1:]
+
+    if args.unregister_workbuddy_mcp:
+        if AGENT_ALIASES.get(args.agent.lower()) != "workbuddy":
+            print("错误：--unregister-workbuddy-mcp 仅支持 workbuddy 宿主。", file=sys.stderr)
+            return 1
+        try:
+            result = unregister_workbuddy_mcp()
+        except (ValueError, OSError) as exc:
+            print(f"错误：{exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+
+    if not args.study:
+        parser.error("缺少必填参数：study（研究目录路径）")
 
     try:
         info = prepare_for_agent(
@@ -1291,6 +1378,7 @@ def main(argv: list[str] | None = None) -> int:
             dsh_profile=args.dsh_profile,
             sync_dsh_desktop=not args.no_sync_desktop,
             sync_kimi_config=not args.no_sync_kimi_config,
+            sync_workbuddy_mcp=not args.no_sync_workbuddy_mcp,
             install_global=args.install_global,
             force_skill=args.force_skill,
         )

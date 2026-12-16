@@ -28,7 +28,7 @@ from .project import Project, discover
 from .reused.annotation_schema import coerce_json_value
 from .reused.program_header import resolve_author_model
 from .reused.sas_reports import ADDITIONAL_REPORTS, ReportSpec
-from .review import start_review_server
+from .review import start_detached_review_server, start_review_server, stop_detached_review_server
 
 SERVER_NAME = "tfl-agent-harness"
 SERVER_VERSION = "1.0.0"
@@ -537,12 +537,9 @@ class TflMcpServer:
                     k: v for k, v in args.items()
                     if k != "mode" and not (k == "tfl_id" and v == "")
                 }
-                server, info = start_review_server(project, review_args)
-                if server is not None:
-                    with self._review_lock:
-                        self._review_server = server
-                    if self.open_browser and info.get("review_url"):
-                        _open_browser_best_effort(info["review_url"])
+                info = start_detached_review_server(project, review_args)
+                if self.open_browser and info.get("review_url"):
+                    _open_browser_best_effort(info["review_url"])
                 return self._tool_result({"ok": True, "result": info})
             except HarnessError as exc:
                 return self._tool_result({"ok": False, "error": {"code": exc.code, "message": exc.message, **exc.details}})

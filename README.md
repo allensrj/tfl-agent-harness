@@ -29,7 +29,7 @@ Unified TFL Core (harness/)
   - **薄宿主适配器（`adapters/`）**：
     - `adapters/codex/`：`[permissions.tfl-study.filesystem]`（`:root="read"`，仅 `work/{R,SAS}` 可写）+ `default_tools_approval_mode = "approve"`（免去形式化 MCP 弹窗）+ 锁定 `--study` MCP。
     - `adapters/dsh/`：生成 Cordis `--patch` YAML（`@deepseek-ai/dsh-mcp-client`、`toolCallTimeoutMs: 660000`）+ `.dsh/skills/tfl-workflow` 软链。
-    - `adapters/workbuddy/`：生成 `.workbuddy/mcp.json`（及可选 `--install-global` 同步 `~/.workbuddy/`）+ Skill 软链。
+    - `adapters/workbuddy/`：默认同步 `~/.workbuddy/mcp.json`（适配桌面端 strict MCP，支持 `--no-sync-workbuddy-mcp` 与 `--unregister-workbuddy-mcp`），并生成项目级配置与硬护栏。
     - `adapters/pi/` + 根目录 `.pi/`：保留 Pi 1.4+ 原生扩展、`tool_call` 拦截与子 Agent 并行起草能力，并统一由 `./start.sh pi <研究目录>` 启动。
 - **融合 Codex Desktop 四项核心临床与治理增强**：
   1. **逐行 `row_id` 与增量行草稿（`harness/row_definitions.py`）**：冻结 Shell 每个非空正文行生成稳定 `row_id`（`row_<index>`）；支持 `tfl_task(action="update_rows")` 凭乐观锁 `row_draft_token` 分批填写长表（过期报 `ROW_DRAFT_CHANGED`）；保存标注时可传 `row_draft_token` 自动按 Shell 顺序合并并做全行覆盖校验（`SHELL_ROW_COVERAGE`），同时 100% 向后兼容整表直接提交 `row_definitions`。
@@ -71,7 +71,7 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 | **Claude Code** | `./start.sh claude-code <研究目录> [--install-global] [--prepare-only]` | `.mcp.json` + `.claude/settings.local.json` + `MCP_TOOL_TIMEOUT=660000` | `.claude/settings.json` `PreToolUse` 硬护栏（`harness/host_guard.py`）+ `permissions.allow/deny` + `CLAUDE.md` + `.claude/skills` |
 | **Kimi Code** | `./start.sh kimi <研究目录> [--no-sync-kimi-config] [--install-global] [--prepare-only]` | `.kimi/mcp.json` + `~/.kimi/config.toml` `tool_call_timeout_ms=660000` | `~/.kimi/config.toml` 受管 `[[hooks]] PreToolUse`（`--auto-study` 仅在 TFL 研究目录生效）+ `.kimi/skills` + `AGENTS.md` |
 | **Antigravity (`agy`)** | `./start.sh antigravity <研究目录> [--install-global] [--prepare-only]` | 原生插件 `.agents/plugins/tfl-agent-harness/mcp_config.json`（通过 `agy plugin validate --strict`） | 插件根 `hooks.json` `PreToolUse` 硬护栏（protojson `decision: deny`）+ `rules/AGENTS.md` + 插件内置 Skill |
-| **WorkBuddy** | `./start.sh workbuddy <研究目录> [--install-global] [--prepare-only]` | `.workbuddy/mcp.json` + `.mcp.json` + `MCP_TOOL_TIMEOUT=660000` | `.workbuddy/settings*.json` 与内置引擎 `.codebuddy/settings*.json` `PreToolUse` 硬护栏 + `CODEBUDDY.md` + `.workbuddy/skills` |
+| **WorkBuddy** | `./start.sh workbuddy <研究目录> [--no-sync-workbuddy-mcp] [--install-global] [--prepare-only]` | 自动同步 `~/.workbuddy/mcp.json`（`type: stdio`）+ `.workbuddy/mcp.json` + `.mcp.json` + `MCP_TOOL_TIMEOUT=660000` | `.workbuddy/settings*.json` 与内置引擎 `.codebuddy/settings*.json` `PreToolUse` 硬护栏 + `CODEBUDDY.md` + `.workbuddy/skills` + 独立脱离审阅服务 |
 | **CodeBuddy** | `./start.sh codebuddy <研究目录> [--install-global] [--prepare-only]` | `.codebuddy/mcp.json` + `.mcp.json` + `MCP_TOOL_TIMEOUT=660000` | `.codebuddy/settings*.json` `PreToolUse` 硬护栏 + `permissions.allow/deny` + `CODEBUDDY.md` + `.codebuddy/skills` |
 | **Cursor** | `./start.sh cursor <研究目录> [--install-global] [--prepare-only]` | `.cursor/mcp.json` | `.cursor/hooks.json`（`beforeShellExecution` / `beforeReadFile` / `preToolUse`，`failClosed: true`）+ `.cursor/rules/tfl-study.mdc` + `.cursor/skills` |
 | **VS Code Copilot** | `./start.sh vscode-copilot <研究目录> [--install-global] [--prepare-only]` | `.vscode/mcp.json`（顶层 `"servers"` + `"type": "stdio"`） | `.github/hooks/tfl-study-guard.json` `preToolUse` 硬护栏 + `.github/copilot-instructions.md` + `.github/skills` |
