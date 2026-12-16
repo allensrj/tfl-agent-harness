@@ -274,6 +274,9 @@ def test_cursor_vscode_copilot_gemini_cli_full_adaptations(tmp_path):
     vsc_mcp = json.loads((s_vsc / ".vscode" / "mcp.json").read_text(encoding="utf-8"))
     assert "servers" in vsc_mcp and "mcpServers" not in vsc_mcp
     assert vsc_mcp["servers"]["tfl-harness"]["type"] == "stdio"
+    gh_mcp = json.loads((s_vsc / ".github" / "mcp.json").read_text(encoding="utf-8"))
+    assert gh_mcp["mcpServers"]["tfl-harness"]["type"] == "local"
+    assert gh_mcp["mcpServers"]["tfl-harness"]["tools"] == ["*"]
     vsc_hooks = json.loads((s_vsc / ".github" / "hooks" / "tfl-study-guard.json").read_text(encoding="utf-8"))
     assert vsc_hooks["version"] == 1
     assert "--host vscode-copilot" in vsc_hooks["hooks"]["preToolUse"][0]["command"]

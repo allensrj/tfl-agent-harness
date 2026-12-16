@@ -1072,6 +1072,17 @@ def prepare_for_agent(
         mcp_file = study / ".vscode" / "mcp.json"
         _merge_mcp_json(mcp_file, "tfl-harness", entry, top_key="servers")
 
+        # Also write .github/mcp.json so GitHub Copilot CLI discovers tfl-harness automatically.
+        copilot_cli_entry = _mcp_server_entry(
+            host="vscode-copilot",
+            study=study,
+            open_browser=open_browser,
+            locked=True,
+            extra_fields={"type": "local", "tools": ["*"]},
+        )
+        copilot_cli_mcp = study / ".github" / "mcp.json"
+        _merge_mcp_json(copilot_cli_mcp, "tfl-harness", copilot_cli_entry, top_key="mcpServers")
+
         hooks_file = study / ".github" / "hooks" / "tfl-study-guard.json"
         hooks_data = {
             "version": 1,
@@ -1100,6 +1111,7 @@ def prepare_for_agent(
             "agent": "vscode-copilot",
             "study_root": str(study),
             "project_mcp_json": str(mcp_file),
+            "copilot_cli_mcp_json": str(copilot_cli_mcp),
             "hooks_json": str(hooks_file),
             "copilot_instructions_md": str(copilot_md),
             "created_copilot_instructions_md": created_copilot_md,
