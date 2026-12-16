@@ -578,3 +578,71 @@ def test_mcp_workbuddy_study_placeholder_probe_env_and_cwd_confinement(tmp_path)
             os.environ.pop("TFL_OPEN_BROWSER", None)
         else:
             os.environ["TFL_OPEN_BROWSER"] = old
+
+
+def test_mcp_server_survives_host_realpath_on_venv_python(tmp_path):
+    """WorkBuddy 5.13+'s resolveHarnessMcpServers runs fs.realpath() on stdio command before
+    exec, resolving .venv/bin/python to the base interpreter and bypassing pyvenv.cfg.
+    harness/__init__.py must bootstrap .venv site-packages so MCP still starts cleanly."""
+    study = create_demo(tmp_path / "study_realpath")
+    real_python = os.path.realpath(sys.executable)
+    env = {
+        "PATH": os.environ.get("PATH", os.defpath),
+        "PYTHONPATH": str(HARNESS_ROOT),
+        "PYTHONUTF8": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    proc = subprocess.Popen(
+        [real_python, "-m", "harness.mcp_server", "--host", "workbuddy", "--study", str(study)],
+        cwd=str(tmp_path),
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert proc.stdin and proc.stdout and proc.stderr
+    try:
+        def send(msg: dict) -> None:
+            proc.stdin.write((json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8"))
+            proc.stdin.flush()
+
+        def recv() -> dict:
+            line = proc.stdout.readline()
+            assert line, f"realpath MCP exited early; stderr={proc.stderr.read().decode('utf-8', 'replace')}"
+            return json.loads(line.decode("utf-8"))
+
+        send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}})
+        assert "result" in recv()
+        send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+
+        send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        tools = recv()["result"]["tools"]
+        assert len(tools) >= 14
+
+        send({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "tfl_project", "arguments": {"action": "status"}},
+        })
+        resp = recv()
+        payload = json.loads(resp["result"]["content"][0]["text"])
+        assert payload["ok"] is True
+        assert Path(payload["result"]["locked_study"]) == study.resolve()
+
+        # Also confirm third-party deps (pyreadstat/lxml/openpyxl/python-docx) work via tfl_preprocess
+        send({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "tfl_preprocess", "arguments": {}},
+        })
+        prep = json.loads(recv()["result"]["content"][0]["text"])
+        assert prep["ok"] is True and prep["result"]["tasks"]
+    finally:
+        proc.stdin.close()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
