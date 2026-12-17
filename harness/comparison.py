@@ -9,7 +9,7 @@ import pyreadstat
 from .common import HarnessError, atomic_json, file_hash, read_json, safe_id
 from .publication import begin_file_change, comparison_paths, recover_file_change, unchanged
 from .reused.comparison_plan import table_plan
-from .reused.sas_reports import ReportSpec, _report_headers, report_set
+from .reused.sas_reports import ReportSpec, _report_headers, align_spec_columns, report_set
 from .specs import shell_for_display
 
 
@@ -46,13 +46,7 @@ def _detailed_sections(task, report, expectations):
             col: [v for v, key in zip(values, labels) if key == section] for col, values in data.items()
         }
         if spec:
-            if len(specs) > 1:
-                for column in spec.columns:
-                    column.name = column.name.upper()
-                    if column.header_n:
-                        column.header_n.column = column.header_n.column.upper()
-                        if column.header_n.where_column:
-                            column.header_n.where_column = column.header_n.where_column.upper()
+            spec = align_spec_columns(part, spec)
             col_names = [col.name for col in spec.columns]
             headers = _report_headers(part, spec)
         else:

@@ -813,6 +813,7 @@ def prepare_for_agent(
             "command": [entry["command"], *entry["args"]],
             "environment": entry["env"],
             "enabled": True,
+            "timeout": DEFAULT_MCP_TIMEOUT_MS,
         }
         _atomic_write_text(opencode_json, json.dumps(existing, ensure_ascii=False, indent=2) + "\n")
         oc_skill = sync_managed_skill(study / ".opencode" / "skills" / "tfl-workflow", force=force_skill)

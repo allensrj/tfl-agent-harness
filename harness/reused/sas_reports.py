@@ -329,7 +329,39 @@ def static_sas(code: str, *, require_header: bool = False, task_id: str | None =
         analysis = re.search(r"\bvar\s+([^;]+);", block, re.I)
         if classes and analysis and set(classes.group(1).upper().split()) & set(analysis.group(1).upper().split()):
             errors.append("OpenSAS MEANS 的 CLASS 变量不能同时作为分析 VAR，否则 OUTPUT 列重名；组人数用 FREQ，连续 VAR 使用实际分析数值")
+    for header in re.findall(r"\bproc\s+transpose\b([^;]*);", masked_strings, re.I):
+        stripped = re.sub(r"\([^)]*\)", " ", header)
+        stripped = re.sub(r"\b[A-Za-z_]\w*\s*=\s*[^\s;]+", " ", stripped)
+        if re.search(r"\bid\b", stripped, re.I):
+            errors.append("PROC TRANSPOSE 中 ID 是独立语句而非 PROC 选项：请写为 PROC TRANSPOSE DATA=... OUT=...; ID <变量>; VAR <变量>; RUN;")
+            break
+    if re.search(r"(?:^|;)\s*input\b[^;]*\s&(?:\s|\$|;)", masked_strings, re.I):
+        errors.append("OpenSAS 不支持 INPUT 语句的 & 列表输入修饰符；构造元数据行框架请改用 DATA 步显式赋值加 OUTPUT（避免 DATALINES + INPUT &）。")
+    if re.search(r"(?:^|;)\s*retain\b[^;]*\$\d+", masked_strings, re.I):
+        errors.append("SAS RETAIN 语句不能写字符长度说明（如 $200）；请先用 LENGTH 变量 $200; 声明字符长度，再使用 RETAIN。")
     return errors
+
+
+def align_spec_columns(data: dict, spec: ReportSpec) -> ReportSpec:
+    """Resolve SAS case-insensitive XPT column names (exact match first, unique casefold fallback)."""
+    by_cf: dict[str, list[str]] = defaultdict(list)
+    for key in data:
+        by_cf[key.casefold()].append(key)
+
+    def _resolve(name: str) -> str:
+        if name in data:
+            return name
+        matches = by_cf.get(name.casefold(), ())
+        return matches[0] if len(matches) == 1 else name
+
+    updated = spec.model_copy(deep=True)
+    for column in updated.columns:
+        column.name = _resolve(column.name)
+        if column.header_n:
+            column.header_n.column = _resolve(column.header_n.column)
+            if column.header_n.where_column:
+                column.header_n.where_column = _resolve(column.header_n.where_column)
+    return updated
 
 
 def _report_headers(data: dict, spec: ReportSpec) -> list[str]:
@@ -1211,6 +1243,21 @@ def validate_display_row_labels(data, names, shell, *, required_labels=(), annot
     if leaked:
         raise ValueError("展示 XPT 含 Shell 占位或示例行标签：" + "、".join(list(leaked.values())[:5])
                          + "。请使用实际数据分类或 programming_note 指定的访视。")
+    shell_stub_literals = {
+        _normalize_row_label(cell)
+        for row in (table.get("rows") or [])
+        if not row.get("is_header")
+        for cell in (row.get("cells") or [])[:stub_count]
+    }
+    if "." not in shell_stub_literals:
+        for col_idx, name in enumerate(names[:stub_count]):
+            dot_rows = [i + 1 for i, value in enumerate(data[name]) if label_text(value).strip() == "."]
+            if dot_rows:
+                sample_rows = ", ".join(str(r) for r in dot_rows[:5])
+                raise ValueError(
+                    f"展示 XPT 第 {col_idx + 1} 列行标签（{name}）在第 {sample_rows} 行包含 SAS 缺失符 '.'；"
+                    "空行或同组续行的字符行标签请赋值空字符串 ''，不要写入数值缺失值 '.'（常见于未声明字符 LENGTH 或误将字符列置为 .）。"
+                )
     required_norm = [_normalize_row_label(label) for label in required_labels]
     expected, first_nonempty_dynamic, _, dynamic_labels, conditional_labels = shell_expected_row_labels(
         shell, required_labels=required_labels, annotation=annotation,
@@ -1315,6 +1362,17 @@ _VISIT_OR_VARIANT_HEADING = re.compile(
 )
 
 
+_ALL_MISSING_STAT = re.compile(
+    r"^(?:NE|NA|N/A|\.|--|-)(?:\s*(?:,|/|-|\bto\b)\s*(?:NE|NA|N/A|\.|--|-))*"
+    r"(?:\s*[\(\[]\s*(?:NE|NA|N/A|\.|--|-)(?:\s*(?:,|/|-|\bto\b)\s*(?:NE|NA|N/A|\.|--|-))*\s*[\)\]])?$",
+    re.I,
+)
+
+
+def _is_missing_stat_value(value: str) -> bool:
+    return not value or bool(_ALL_MISSING_STAT.fullmatch(value))
+
+
 def validate_summary_blocks_by_columns(
     data: dict, col_names: list[str], shell: dict, *, group_limits=None, allow_all_zero=False,
     paired_source=None, paired_coverage=None,
@@ -1373,13 +1431,14 @@ def validate_summary_blocks_by_columns(
             for row_idx, stat_label in followers:
                 raw_value = data[col_name][row_idx]
                 val = str(raw_value if raw_value is not None else "").strip()
-                if count == 0 and val.upper() not in missing:
+                val_is_missing = _is_missing_stat_value(val)
+                if count == 0 and not val_is_missing:
                     raise ValueError(f"{col_name} 第{i+1}行 n=0，却报告了可计算统计值（{stat_label}={val}）；无记录的统计应为NE或空白")
                 if count == 1 and stat_label in {"sd", "standard deviation"}:
-                    if val.upper() not in missing:
+                    if not val_is_missing:
                         raise ValueError(f"{col_name} 第{i+1}行 n=1，样本SD应为NE。")
                     continue
-                if count > 0 and val.upper() in missing:
+                if count > 0 and val_is_missing:
                     raise ValueError(f"{col_name} 第{i+1}行 n={count}，但 {stat_label} 缺失；不能省略已可计算的统计")
                 if stat_label in {"mean (sd)", "mean(sd)"} and "(" in val:
                     sd_missing = bool(re.search(r"\((?:NE|NA|\.|--|-)\)$", val, re.I))
@@ -1428,6 +1487,7 @@ def render_report(
     if not xpt.is_file() or xpt.is_symlink() or xpt.stat().st_size > 256 * 1024 * 1024:
         raise ValueError("缺少合法的本次输出 XPT，或文件超限")
     data, meta = pyreadstat.read_xport(str(xpt), output_format="dict")
+    spec = align_spec_columns(data, spec)
     names = [col.name for col in spec.columns]
     if len(names) != len(set(names)):
         raise ValueError("报告存在重复列")

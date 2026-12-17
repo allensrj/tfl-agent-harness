@@ -677,13 +677,18 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
                     report["render_inputs"] = {p.name: file_hash(p) for p in _render_inputs(directory, language, sas_reports)
                                                if _cacheable(p, directory)}
                 if language == "sas":
-                    check, sources = sas_workflow.check(directory, task, sas_reports, expectations, study_id=project.config.get("study_id", ""))
+                    check, sources = sas_workflow.check(
+                        directory, task, sas_reports, expectations,
+                        study_id=project.config.get("study_id", ""),
+                        language="sas",
+                    )
                 elif use_report_spec:
                     check, sources = sas_workflow.check(
                         directory, task, sas_reports, expectations,
                         study_id=project.config.get("study_id", ""),
                         xpt_dir=directory / "outputs",
                         primary_xpt="output.xpt",
+                        language="r",
                     )
                 else:
                     check = check_outputs(directory, task["payload"], task["spec"], acceptance=expectations)
@@ -834,11 +839,28 @@ def merge(project, store, task_ids=None, *, language="r", require_match=False):
         raise HarnessError("BUNDLE_COMPARISON_FAILED", "所选表双语言验收未完成或有差异。", comparison=comparison)
     entries = []
     bundle_entries = []
+    unvalidated: list[str] = []
+    validated_ids: list[str] = []
+    accepted_reports: dict[str, tuple[list[dict], dict]] = {}
     for task in selected:
         reports = attempts_for(store.attempts(task["id"]), task, language)
         report = accepted(reports)
         if not report:
-            raise HarnessError("BUNDLE_BLOCKED", f"{task['id']} 的 {language.upper()} 尚未自动验收通过，不能合并。")
+            unvalidated.append(task["id"])
+        else:
+            validated_ids.append(task["id"])
+            accepted_reports[task["id"]] = (reports, report)
+    if unvalidated:
+        hint = f"若只需合并已通过的表，可显式传入 tfl_ids={validated_ids}。" if validated_ids else ""
+        summary = "、".join(unvalidated[:10]) + (" 等" if len(unvalidated) > 10 else "")
+        raise HarnessError(
+            "BUNDLE_BLOCKED",
+            f"{summary} 的 {language.upper()} 尚未自动验收通过，不能合并。{hint}",
+            blocked_tfl_ids=unvalidated,
+            validated_tfl_ids=validated_ids,
+        )
+    for task in selected:
+        reports, report = accepted_reports[task["id"]]
         load_legacy_flag_profiles(project, task)
         check_approved_flags(task)
         _, expected_qc = load_acceptance(project, task["id"], language=language)

@@ -627,3 +627,27 @@ def test_workbuddy_global_mcp_sync_preserves_other_servers_and_unregisters(tmp_p
     final_data = json.loads(wb_mcp.read_text(encoding="utf-8"))
     assert "tfl-harness" not in final_data["mcpServers"]
     assert "custom-other" in final_data["mcpServers"]
+
+
+def test_opencode_mcp_timeout_and_handshake(tmp_path):
+    study = create_demo(tmp_path / "study_opencode")
+    info = prepare_for_agent("opencode", study, open_browser=False)
+    assert info["agent"] == "opencode"
+
+    oc_cfg = json.loads((study / "opencode.json").read_text(encoding="utf-8"))
+    entry = oc_cfg["mcp"]["servers"]["tfl_harness"]
+    assert entry["type"] == "local"
+    assert entry["enabled"] is True
+    assert entry["timeout"] == DEFAULT_MCP_TIMEOUT_MS
+    _mcp_handshake_from_entry(entry, expect_study=study)
+
+    # Universal configure_mcp.py must match opencode.json timeout too
+    out_json = tmp_path / "oc_universal.json"
+    res = subprocess.run(
+        [sys.executable, str(CONFIGURE_MCP), "--agent", "opencode", "--study", str(study), "--no-open-browser",
+         "--write-json", str(out_json)],
+        capture_output=True, text=True, check=True,
+    )
+    assert '"timeout": 660000' in res.stdout
+    written = json.loads(out_json.read_text(encoding="utf-8"))
+    assert written["mcp"]["servers"]["tfl_harness"]["timeout"] == DEFAULT_MCP_TIMEOUT_MS

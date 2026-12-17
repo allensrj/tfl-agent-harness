@@ -10,12 +10,16 @@ from reportlab.lib.pagesizes import landscape, letter
 from reportlab.pdfgen.canvas import Canvas
 
 from harness.mcp_server import TflMcpServer
+from harness.project import DEFAULT as DEFAULT_PROJECT_CONFIG
 from harness.reused.pdf_checks import verify_pdf
 from harness.reused.program_header import (
     extract_leading_header_comment, program_header_contract, resolve_author_model, validate_program_header,
 )
 from harness.reused.rounding_rules import ROUNDING_RULE_SPEC
-from harness.reused.sas_reports import DisplayMismatch, validate_cell_patterns, validate_summary_blocks_by_columns
+from harness.reused.sas_reports import (
+    DisplayMismatch, ReportSpec, _report_headers, align_spec_columns, static_sas,
+    validate_cell_patterns, validate_display_row_labels, validate_summary_blocks_by_columns,
+)
 from harness.reused.statistical_checks import check_percentage, check_statistical_relationships
 from harness.rule_checks import _verify_cell
 from harness.runner import _check_r_xpt_value_sanity
@@ -163,8 +167,8 @@ def test_independent_cell_rejects_invalid_percentage(value, n, N, events):
      ["7.3 (3.90, 10.10)", "7 (3, 10)"]),
     ("Proportion (95% CI)", "Arm", "xx.x", ["2.5 (0.0, 5.0)"], ["2.50 (0.00, 5.00)"]),
     ("Min, Max", "Arm", "xx.xx, xx.xx", ["-2, 1", "0.123, 1.025"], ["1.0, 2", "0.0000, 1.0000", "-0.00, 1.00"]),
-    ("Mean (SD)", "Arm", "xx.x (xx.xx)", ["1.5 (1.0)", "1.5678 (0.0123)", "1.00 (NE)"],
-     ["1 (2)", "1.0 (2.00)", "1.0", "1.00000 (2.00000)", "-0.00 (1.00)"]),
+    ("Mean (SD)", "Arm", "xx.x (xx.xx)", ["1.5 (1.0)", "1.5678 (0.0123)", "1.00 (NE)", "NE (NE)", "NE (.)"],
+     ["1 (2)", "1.0 (2.00)", "1.0", "1.00000 (2.00000)", "-0.00 (1.00)", "NE (1.0)"]),
     ("Median (Q1, Q3)", "Arm", "xx (xx, xx)", ["1.0 (0.1, 2.0)"], ["1 (0, 2)", "1.00 (0.1, 2.0)"]),
     ("Median (Min, Max)", "Arm", "xx (xx, xx)", ["55.0 (40, 70)", "55.00 (40.1, 70.2)"],
      ["55.0 (40.0, 70.0)", "55 (40, 70)"]),
@@ -199,11 +203,23 @@ def test_continuous_block_precision(d):
 
 
 def test_missing_statistics():
-    for n, good, bad in [("0", "NE", "0.0 (0.0)"), ("1", "5.0 (NE)", "5.0 (0.0)")]:
+    for n, good, bad in [
+        ("0", "NE", "0.0 (0.0)"),
+        ("0", "NE (NE)", "5.0 (NE)"),
+        ("1", "5.0 (NE)", "5.0 (0.0)"),
+        ("1", "5.0 (NE)", "NE (NE)"),
+    ]:
         data = {"ROW": ["n", "Mean (SD)"], "A": [n, good]}
         assert validate_summary_blocks_by_columns(data, list(data), {}, allow_all_zero=True) == 1
         with pytest.raises(ValueError):
             validate_summary_blocks_by_columns({**data, "A": [n, bad]}, list(data), {}, allow_all_zero=True)
+    # Structured all-missing placeholders are accepted when n=0 for Median (Q1, Q3) and Min, Max
+    empty_block = {"ROW": ["n", "Mean (SD)", "Median (Q1, Q3)", "Min, Max"],
+                   "A": ["0", "NE (NE)", "NE (NE, NE)", "NE, NE"]}
+    assert validate_summary_blocks_by_columns(empty_block, list(empty_block), {}, allow_all_zero=True) == 1
+    with pytest.raises(ValueError):
+        validate_summary_blocks_by_columns({**empty_block, "A": ["2", "NE (NE)", "NE (NE, NE)", "NE, NE"]},
+                                           list(empty_block), {}, allow_all_zero=True)
 
 
 @pytest.mark.parametrize("label,header,pattern,cell", [
@@ -310,3 +326,84 @@ def test_r_display_helpers():
               identical(tfl_fmt_ci(.84, 1.86, 2), "(0.84, 1.86)"))
     """
     subprocess.run(["Rscript", "--vanilla", "-e", code], cwd=ROOT, check=True)
+
+
+def test_sas_missing_dot_in_stub_column_gives_actionable_diagnostic():
+    sh = {
+        "table": {
+            "row_label_columns": 2,
+            "columns": [{"header": "Parameter"}, {"header": "Statistic"}, {"header": "Arm"}],
+            "rows": [
+                {"is_header": True, "cells": ["Parameter", "Statistic", "Arm"]},
+                {"cells": ["Glucose", "n", "xx"]},
+                {"cells": ["", "Mean (SD)", "xx.x (xx.x)"]},
+            ],
+        }
+    }
+    bad = {"P": ["Glucose", "."], "S": ["n", "Mean (SD)"], "A": ["10", "5.2 (1.1)"]}
+    with pytest.raises(ValueError, match=r"SAS 缺失符 '\.'"):
+        validate_display_row_labels(bad, ["P", "S", "A"], sh)
+
+    good = {"P": ["Glucose", ""], "S": ["n", "Mean (SD)"], "A": ["10", "5.2 (1.1)"]}
+    assert validate_display_row_labels(good, ["P", "S", "A"], sh) >= 1
+
+
+def test_static_sas_opensas_preflight_rules():
+    assert any("PROC TRANSPOSE" in e for e in static_sas(
+        "proc transpose data=work.den out=work.den_w(prefix=n) id grp; var n; run;"
+    ))
+    assert any("INPUT" in e for e in static_sas(
+        "data work.m; input code $ label & $200.; datalines;\nA Foo Bar\n;\nrun;"
+    ))
+    assert any("RETAIN" in e for e in static_sas(
+        "data work.x; retain n1-n4 0 label $200; run;"
+    ))
+    # Safe valid patterns must NOT false-positive
+    assert static_sas("proc transpose data=work.id out=work.id_w prefix=V; by ord; id grp; var val; run;") == []
+    assert static_sas("data work.x; input &vars; run;") == []
+    assert static_sas("data work.x; length a $200; retain a '$200'; run;") == []
+
+
+def test_align_spec_columns_resolves_sas_case_insensitively():
+    spec = ReportSpec.model_validate({
+        "title": "Demographics",
+        "columns": [
+            {"name": "COL0", "label": "Parameter"},
+            {"name": "COL1", "label": "Placebo (N={N})", "header_n": {"column": "n1"}},
+        ],
+    })
+    data = {"col0": ["Age"], "col1": ["65.0"], "N1": [86]}
+    aligned = align_spec_columns(data, spec)
+    assert [c.name for c in aligned.columns] == ["col0", "col1"]
+    assert aligned.columns[1].header_n.column == "N1"
+    assert _report_headers(data, aligned) == ["Parameter", "Placebo (N=86)"]
+
+
+def test_verify_pdf_all_zero_table_uses_language_specific_hint(tmp_path):
+    path = tmp_path / "zeros.pdf"
+    pdf = Canvas(str(path), pagesize=landscape(letter))
+    for y, left, right in [(550, "Event", "Arm (N=10)"), (520, "Headache", "0")]:
+        pdf.drawString(40, y, left)
+        pdf.drawString(300, y, right)
+    pdf.save()
+    sh = shell("Headache", "Arm (N=xx)", "xx (xx.x)")
+
+    sas_res = verify_pdf(path, sh, language="sas")
+    sas_msg = next(i["message"] for i in sas_res["issues"] if i["check"] == "all_zero_table")
+    assert "SAS WHERE/IF" in sas_msg and "haven" not in sas_msg and "is.na()" not in sas_msg
+
+    r_res = verify_pdf(path, sh, language="r")
+    r_msg = next(i["message"] for i in r_res["issues"] if i["check"] == "all_zero_table")
+    assert "haven" in r_msg and "is.na()" in r_msg
+
+
+def test_default_memory_and_bundle_blocked_details(approved):
+    from harness.common import HarnessError
+
+    assert DEFAULT_PROJECT_CONFIG["execution"]["memory"] == "2048m"
+    root, _ = approved
+    with pytest.raises(HarnessError) as exc:
+        dispatch(str(root), "merge", {"language": "sas"})
+    assert exc.value.code == "BUNDLE_BLOCKED"
+    assert exc.value.details["blocked_tfl_ids"] == ["01_14_1_1"]
+    assert exc.value.details["validated_tfl_ids"] == []

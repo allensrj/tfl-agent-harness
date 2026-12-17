@@ -508,7 +508,13 @@ def repeated_table_headings(page_texts, table_number):
     return result
 
 
-def verify_pdf(pdf_path: str | Path, shell: dict, *, direct_reporter: bool = False) -> dict[str, Any]:
+def verify_pdf(
+    pdf_path: str | Path,
+    shell: dict,
+    *,
+    direct_reporter: bool = False,
+    language: str | None = None,
+) -> dict[str, Any]:
     """对单个 PDF 执行结构断言，返回 {status, issues, stats}。"""
     from pypdf import PdfReader  # 延迟导入，未安装时不影响其他模块
 
@@ -713,13 +719,17 @@ def verify_pdf(pdf_path: str | Path, shell: dict, *, direct_reporter: bool = Fal
                 "examples": [{"page": page} for page in mismatches[:20]],
             })
     if value_cell_count and zero_value_count == value_cell_count:
+        if (language or "").strip().lower() == "sas":
+            zero_hint = (
+                "（如 SAS WHERE/IF 条件区分大小写、字符列尾随空格未用 upcase(strip(...))、"
+                "变量类型不匹配或未排序 MERGE）"
+            )
+        else:
+            zero_hint = "（如 haven 把 SAS 字符缺失值读成 \"\"，is.na() 过滤失效）"
         issues.append({
             "check": "all_zero_table",
             "severity": "error",
-            "message": (
-                f"整表 {value_cell_count} 个数值单元格全为 0，疑似过滤条件杀死全部记录"
-                "（如 haven 把 SAS 字符缺失值读成 \"\"，is.na() 过滤失效），请核对过滤条件"
-            ),
+            "message": f"整表 {value_cell_count} 个数值单元格全为 0，疑似过滤条件杀死全部记录{zero_hint}，请核对过滤条件",
             "examples": [],
         })
     elif value_cell_count and zero_value_count < value_cell_count:

@@ -167,7 +167,10 @@ def _extract_r_errors(log: str, returncode: int) -> list[str]:
     if not errors and returncode != 0:
         tail = [line.strip() for line in lines if line.strip()][-6:]
         if returncode == 137:
-            errors.append("Docker 沙箱进程被 SIGKILL 终止（returncode=137，可能内存超限 OOM）。")
+            errors.append(
+                "Docker 沙箱进程被 SIGKILL 终止（returncode=137，可能内存超限 OOM）；"
+                "处理 ADLB 等大表时请尽早 filter() 所需参数/人群并 select() 必要列以降低内存占用。"
+            )
         elif tail:
             errors.append("R 非零退出（returncode=" + str(returncode) + "）：" + " | ".join(tail))
         else:
@@ -221,7 +224,10 @@ def execute(project: Project, directory: Path, environment: dict, data_dir: Path
         if not errors and returncode != 0:
             tail = [line.strip() for line in log.splitlines() if line.strip()][-6:]
             if returncode == 137:
-                errors.append("Docker 沙箱进程被 SIGKILL 终止（returncode=137，可能内存超限 OOM）。")
+                errors.append(
+                    "Docker 沙箱进程被 SIGKILL 终止（returncode=137，可能内存超限 OOM）；"
+                    "处理 ADLB 等大表时请在读入阶段尽早用 WHERE 筛选所需 PARAMCD/人群并 KEEP 必要列以降低内存占用。"
+                )
             elif tail:
                 errors.append(f"OpenSAS 非零退出（returncode={returncode}）：" + " | ".join(tail))
     else:
@@ -533,7 +539,7 @@ def check_outputs(directory: Path, task: dict, spec: dict, *, acceptance=None) -
         statistics["reference"] = acceptance.reference
     try:
         shell = {**shell_for_display(task["shell"], spec["display"]), "page_orientation": PDF_ORIENTATION}
-        check = verify_pdf(expected["pdf"], shell, direct_reporter=True)
+        check = verify_pdf(expected["pdf"], shell, direct_reporter=True, language="r")
         issues.extend(check["issues"])
         if spec["display"].get("allow_all_zero"):
             for issue in issues:

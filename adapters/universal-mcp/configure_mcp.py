@@ -167,6 +167,7 @@ def render_config(agent: str, entry: dict) -> str:
                         "command": [entry["command"], *entry["args"]],
                         "environment": entry["env"],
                         "enabled": True,
+                        "timeout": 660000,
                     }
                 }
             }
@@ -226,6 +227,7 @@ def main(argv: list[str] | None = None) -> int:
                 "command": [entry["command"], *entry["args"]],
                 "environment": entry["env"],
                 "enabled": True,
+                "timeout": 660000,
             }
         else:
             servers = existing.setdefault(top_key, {})

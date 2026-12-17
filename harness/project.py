@@ -25,7 +25,7 @@ PATHS = {**LEGACY_PATHS, "pdf": "output/pdf_output", "r": "output/code/R",
          "xpt": "output/xpt", "sas": "output/code/SAS"}
 DEFAULT = {"schema_version": 1, "paths": PATHS, "output_layout": LANGUAGE_OUTPUT_LAYOUT,
            "execution": {"image": "tfl-r-sandbox", "sas_image": SAS_IMAGE, "timeout_seconds": 300,
-                         "max_attempts": 5, "memory": "1536m", "cpus": 1,
+                         "max_attempts": 5, "memory": "2048m", "cpus": 1,
                          "tmpfs_size": "512m", "pids_limit": 256}}
 EXTENSIONS = {"data": {".sas7bdat", ".xpt", ".xport"}, "tracker": {".csv", ".xlsx", ".xlsm"},
               "define": {".xml"}, "shell": {".docx"}}
@@ -58,7 +58,7 @@ def _validate_execution(cfg: dict) -> None:
     if type(cfg.get("max_attempts")) is not int or not 1 <= cfg["max_attempts"] <= 20:
         raise HarnessError("CONFIG_INVALID", "max_attempts 必须为 1–20。")
     if not isinstance(cfg.get("memory"), str) or not re.fullmatch(r"[1-9][0-9]*[mg]", cfg["memory"]):
-        raise HarnessError("CONFIG_INVALID", "memory 使用 Docker 形式，如 1536m。")
+        raise HarnessError("CONFIG_INVALID", "memory 使用 Docker 形式，如 2048m。")
     if not isinstance(cfg.get("cpus"), (int, float)) or isinstance(cfg.get("cpus"), bool) or not math.isfinite(cfg["cpus"]) or not 0 < cfg["cpus"] <= 8:
         raise HarnessError("CONFIG_INVALID", "cpus 必须在 0–8 之间。")
     tmpfs_size = cfg.get("tmpfs_size", "512m")

@@ -298,7 +298,7 @@ def audit(rules, counts, sections, shell, result):
         result["approved_rule_checks"] = {**coverage, "status": "not_run", "cells_checked": 0,
                                           "cells_failed": 0, "cells_not_run": len(rules.cells)}
         return
-    from .reused.sas_reports import _report_headers
+    from .reused.sas_reports import _report_headers, align_spec_columns
     import pyreadstat
     import re
 
@@ -307,6 +307,7 @@ def audit(rules, counts, sections, shell, result):
         for name, path, report_spec in sections:
             data, _ = pyreadstat.read_xport(str(path), output_format="dict", disable_datetime_conversion=True)
             if report_spec:
+                report_spec = align_spec_columns(data, report_spec)
                 columns = [c.name for c in report_spec.columns]
                 headers = _report_headers(data, report_spec)
             else:

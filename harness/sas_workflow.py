@@ -95,7 +95,9 @@ def consolidate_sections(render_dir, sections):
     return {"pdf": pdf, "xpt": xpt}
 
 
-def check(directory, task, reports, expectations, *, study_id="", xpt_dir=None, primary_xpt="final.xpt"):
+def check(
+    directory, task, reports, expectations, *, study_id="", xpt_dir=None, primary_xpt="final.xpt", language="sas"
+):
     output_data = xpt_dir if xpt_dir is not None else (directory / "outputs" / "data")
     render_dir = directory / "rendered"
     metrics = {}
@@ -127,7 +129,7 @@ def check(directory, task, reports, expectations, *, study_id="", xpt_dir=None, 
                 raise ValueError(f"PDF 第 {numbers} 页有文字落在可见页框外，请核对分页和页边距。")
             if not result["rows"]:
                 raise ValueError("展示 XPT 没有记录。")
-            pdf_check = verify_pdf(pdf, shell)
+            pdf_check = verify_pdf(pdf, shell, language=language)
             enforced_checks = {"all_zero_table", "all_zero_section", "missing_header_labels", "missing_programming_note_visits"}
             pdf_errors, pdf_warnings = [], []
             for item in pdf_check["issues"]:

@@ -103,9 +103,10 @@ description: 从 ADaM、Tracker、Define-XML 和 TFL Shell 生成经过自动化
   - **多层表头与左侧缩进（硬性要求）**：直接用 `reporter` 时，必须用 `spanning_header(...)` 并为每个数据列填写完整叶子表头。左侧行标签须按 `body_rows[].indent_level` / `raw_row_label` 保留前导空格缩进。
   - **多列行标签表（`row_label_columns > 1`）**：按 `body_rows[].raw_row_labels` 将各行标签严格分列输出（如第 1 列仅在参数/类别首行显示 `Parameter`，后续行留空 `""`；第 2 列显示 `Visit` 与缩进统计项），**严禁**把左列标题复制到右列、把右列访视/子标题复制回左侧分组列，或将多列用 `" / "` 拼进单列；后端会在所有行标签列及列内缩进层级上联合校验 `required_row_labels`（含 `"Parameter / Visit"`、`"Baseline / n"` 等 `" / "` 组合标签）。
   - **SAS（OpenSAS 0.9.1）**：从 `/work/input_file/Dataset` 读取数据，输出主展示表到 `/work/output/data/final.xpt`，提交时提供 `report_spec`（表内分节如 OC/LOCF/多参数用 `additional_reports`，每张 Tracker 表每种语言始终只发布一对 PDF/XPT）。
-- **提交与批量提交**：
-  - 单表：`tfl_submit_r` / `tfl_submit_sas`（须携带已批准的 `shell_annotation_hash`）。
-  - 批量：如当前宿主支持原生子 Agent 并行起草，子 Agent 仅负责编写独立路径草稿，主 Agent 汇总后通过 `tfl_submit_batch(language=..., submissions=[...])` 逐表串行验收。
+- **提交与执行节奏**：
+  - **先单表跑通再扩量**：进入编程阶段后直接起草并调用 `tfl_submit_r` / `tfl_submit_sas`（须携带已批准的 `shell_annotation_hash`），先跑通首表验证数据与渲染模板，再推进其余表；**不要**停留在编写长篇计划/提示词文档上，也不要一次性并发过多子 Agent 导致限流或失控。
+  - **批量**：如当前宿主支持原生子 Agent 并行起草，控制小并发（建议 ≤ 2），子 Agent 仅负责编写独立路径草稿，主 Agent 汇总后通过 `tfl_submit_batch(language=..., submissions=[...])` 逐表串行验收。
+  - **双语言展示对齐**：R 与 SAS 均严格保留 `n (%)` 中 `(` 前的单个空格（如 `34 (40.5)`，避免 SAS `cats()` 产出 `34(40.5)`），并统一从同一参数原始分析值推断 `d`/`d+1` 小数位，减少无谓的双语言对比差异。
 - **高效修复（`detail="repair"`）**：
   - 收到 `AUTO_CHECK_FAILED` 时，调用 `tfl_task(action="get", tfl_id=..., detail="repair", language="r"|"sas")` 获取精简的失败阶段、诊断、草稿路径与语言契约（或用 `tfl_status(tfl_id=..., attempt_id=..., report_id=...)` 查分节详情）。
   - 代码实现问题直接修程序并用原 `shell_annotation_hash` 重提；若发现统计口径/分母/人群需要变更，必须切回 `detail="annotation"` 修订标注并重新送审。
@@ -116,7 +117,7 @@ description: 从 ADaM、Tracker、Define-XML 和 TFL Shell 生成经过自动化
 
 ## 5. 合并交付与双语言可视化对比
 
-所有目标表通过自动验收后，调用 `tfl_merge_pdf(language="r"|"sas", tfl_ids=[...])` 按 Tracker 顺序生成合并审阅 PDF（首页自动包含可点击目录 TOC，且内嵌逐表及分节 PDF 书签 Bookmark）与 `.manifest.json`，向研究方交付程序、PDF、XPT、合并清单与离线审批归档路径。
+所有目标表通过自动验收后，调用 `tfl_merge_pdf(language="r"|"sas", tfl_ids=[...])` 按 Tracker 顺序生成合并审阅 PDF（首页自动包含可点击目录 TOC，且内嵌逐表及分节 PDF 书签 Bookmark）与 `.manifest.json`，向研究方交付程序、PDF、XPT、合并清单与离线审批归档路径。若仅有部分表验收通过而需先交付子集，显式传入已通过的 `tfl_ids=[...]`（返回 `BUNDLE_BLOCKED` 时可从错误详情的 `validated_tfl_ids` 与 `blocked_tfl_ids` 获取清单）。
 
 ### 双语言结果对比流程（R + SAS 均完成后必须先询问用户）
 

@@ -72,6 +72,16 @@ SAS 宏变量在单引号内不展开。宏内写 `libname out xport "/work/outp
 - 默认 `YEARCUTOFF=1940`。处理两位年份时请核对日期解析窗口。
 - 与 SAS 一致，`ORDER BY` 不接受直接使用汇总函数。先为汇总列设置别名，再按该列排序。
 
+### 多参数 Lab / Vitals 高频避坑清单
+
+- **先 `PROC SORT` 再 `BY`**：每次 `MERGE ...; BY ...;`、`PROC MEANS/FREQ/TRANSPOSE ...; BY ...;` 前都必须先对所有输入数据集按完全相同的 `BY` 变量显式排序。
+- **`PROC TRANSPOSE` 语法**：`ID` 和 `VAR` 是独立语句，不能写在 `PROC TRANSPOSE` 语句选项中（应写 `proc transpose data=... out=... prefix=V; by ...; id grp; var val; run;`）。
+- **提前声明字符长度与去空格**：构造展示列前先用 `length col0-col5 $200;` 声明足够长度（避免默认 8 字节截断如 `2/86(2.3`）；拼接数值字符串时用 `strip(put(...))` 或 `catx(' ', ...)` 保留 `n (%)` 中间单个空格，避免 `cats()` 吃掉空格。
+- **空行标签用空串 `""` 而非缺失符 `.`**：分组续行或空行标签列必须声明为字符并赋值 `""`，严禁写入 SAS 数值缺失符 `.`；`RETAIN` 语句中不能写 `$200` 长度说明（长度写在 `LENGTH`）。
+- **避开不支持语法**：OpenSAS 不支持 `INPUT` 的 `&` 修饰符（用 DATA 步显式赋值加 `output` 构造元数据行框架），避免二维数组如 `array dn{3,4}` 与跨维度逗号参数传宏（改用一维数组或数据集 `MERGE`）。
+- **大数据集先筛后算防 OOM**：读取 `ADLB` 等大型数据集时，在第一个 DATA 步尽早用 `where` 筛选目标 `PARAMCD` 与人群，并 `keep` 必要变量后再做汇总与转置。
+- **空单元（`n=0` / `n=1`）**：`n=0` 时计数显示 `0`，`Mean (SD)` 可显示 `NE` 或 `NE (NE)`；`n=1` 时显示 `Mean (NE)`。
+
 [OpenSAS 0.9.1 发布说明](https://github.com/kirha-ai/opensas/releases/tag/v0.9.1)
 
 ### 计数、配对及双语言核对

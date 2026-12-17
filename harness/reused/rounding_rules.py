@@ -172,7 +172,7 @@ def validate_cell_by_rounding_rule(value, row_labels, col_header, patterns, *, i
                 return f"Expected Median precision (d+1) to be 1 more than Min/Max (d) in {stat}."
             return None
         if re.search(r"mean\s*\(\s*s\.?d\.?\s*\)", stat, re.I):
-            shape = rf"{NUMBER}\s*\(\s*(?:{NUMBER}|NE|\.)\s*\)"
+            shape = rf"(?:{NUMBER}\s*\(\s*(?:{NUMBER}|NE|\.)\s*\)|NE\s*\(\s*(?:NE|\.)\s*\))"
         elif re.search(r"median\s*\(", stat, re.I):
             shape = rf"{_BOUND}\s*{_INTERVAL}"
         elif re.search(r"(?:min(?:imum)?|q1|p25|25th)\s*(?:,|/|-|to)", stat, re.I):
