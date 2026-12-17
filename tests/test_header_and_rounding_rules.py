@@ -407,3 +407,112 @@ def test_default_memory_and_bundle_blocked_details(approved):
     assert exc.value.code == "BUNDLE_BLOCKED"
     assert exc.value.details["blocked_tfl_ids"] == ["01_14_1_1"]
     assert exc.value.details["validated_tfl_ids"] == []
+
+
+def test_sas_bootstrap_mount_and_contract_helpers(approved, tmp_path):
+    from harness.project import Project
+    from harness.runner import sandbox_command
+
+    root, _ = approved
+    pkg = dispatch(str(root), "get-task", {"tfl_id": "01_14_1_1", "detail": "full"})
+    sas_c = pkg["sas_contract"]
+    for helper in ("%tfl_fmt_meansd", "%tfl_fmt_minmax", "%tfl_fmt_num", "%tfl_fmt_npct", "%tfl_stats", "%tfl_final"):
+        assert helper in sas_c["helpers"]
+    assert "SAS/tfl_macros.sas" in sas_c["note"]
+
+    att = tmp_path / "sas_att"
+    att.mkdir()
+    (att / "program.sas").write_text("run;\n", encoding="utf-8")
+    cmd, _ = sandbox_command(
+        Project(root), att, {"id": "sha256:sas"}, root / "data", root / "demo-shell_annotation.json", language="sas"
+    )
+    assert cmd[-2:] == ["opensas", "/work/harness/bootstrap.sas"]
+    assert any(arg.endswith(":/work/harness:ro") and "/SAS:" in arg for arg in cmd)
+
+
+def test_static_sas_and_r_lazy_closure_and_padding_guards(tmp_path):
+    import pandas as pd
+    import pyreadstat
+    from harness.reused.r_static import run_static_r_checks
+    from harness.reused.sas_reports import render_report
+
+    # 1. static_sas catches notmissing(), standalone prefix statement, and unstripped var || ' (' || var
+    assert any("notmissing" in e for e in static_sas("data work.a; x = notmissing(y); run;"))
+    assert any("PREFIX" in e for e in static_sas("proc transpose data=work.a out=work.b; prefix V; id g; var v; run;"))
+    assert any("strip(" in e for e in static_sas("data work.a; v = ms || ' (' || ss || ')'; run;"))
+    assert static_sas("data work.a; v = strip(ms) || ' (' || strip(ss) || ')'; run;") == []
+
+    # 2. render_report rejects excessive internal space padding BEFORE PDF width error
+    xpt = tmp_path / "padded.xpt"
+    df = pd.DataFrame({
+        "COL0": ["Mean (SD)"],
+        "COL1": ["0.054                                    (0.036                                   )"],
+    })
+    pyreadstat.write_xport(df, str(xpt), table_name="FINAL", file_format_version=5)
+    spec = ReportSpec.model_validate({
+        "title": "Lab Summary",
+        "columns": [{"name": "COL0", "label": "Statistic"}, {"name": "COL1", "label": "Placebo"}],
+    })
+    with pytest.raises(ValueError, match=r"大段连续空白"):
+        render_report(xpt, spec, tmp_path / "out.pdf")
+
+    # 3. R static check catches lazy closure factory `function(s) function(d) ...` without force()
+    r_bad = "mk_soc <- function(s) function(d) d$AEBODSYS == s\ntfl_export_xpt(df)\n"
+    r_res = run_static_r_checks(r_bad, report_spec_mode=True)
+    assert any(i["category"] == "r_lazy_closure" and i["severity"] == "error" for i in r_res["issues"])
+    r_good = "mk_soc <- function(s) { force(s); function(d) d$AEBODSYS == s }\ntfl_export_xpt(df)\n"
+    r_res_ok = run_static_r_checks(r_good, report_spec_mode=True)
+    assert not any(i["category"] == "r_lazy_closure" for i in r_res_ok["issues"])
+
+
+def test_ae_hierarchy_completeness_pigeonhole_guard():
+    ae_shell = {
+        "title": {"text": "Table 14.3.1.2 Treatment-Emergent Adverse Events by SOC and PT"},
+        "table": {
+            "row_label_columns": 1,
+            "columns": [{"header": "SOC / PT"}, {"header": "Placebo (N=86)"}, {"header": "Overall (N=254)"}],
+            "rows": [
+                {"is_header": True, "cells": ["SOC / PT", "Placebo (N=86)", "Overall (N=254)"]},
+                {"cells": ["At Least One TEAE", "xx (xx.x)", "xx (xx.x)"]},
+                {"cells": ["SOC 1", "xx (xx.x)", "xx (xx.x)"]},
+                {"cells": ["  PT 1", "xx (xx.x)", "xx (xx.x)"]},
+            ],
+        },
+    }
+    # Collapsed SAS table (only 1 SOC row with Overall=7 while At Least One TEAE=218)
+    collapsed_sas = {
+        "ROW": ["At Least One TEAE", "VASCULAR DISORDERS"],
+        "C1": ["65 (75.6)", "3 (3.5)"],
+        "C2": ["218 (85.8)", "7 (2.8)"],
+    }
+    with pytest.raises(ValueError, match=r"违背并集不大于合计原则"):
+        check_statistical_relationships(collapsed_sas, ["ROW", "C1", "C2"], ae_shell, {})
+
+    # R lazy-closure bug (Placebo summary=65 but ALL detail rows have Placebo=0)
+    lazy_r = {
+        "ROW": ["At Least One TEAE", "GENERAL DISORDERS", "  PRURITUS"],
+        "C1": ["65 (75.6)", "0", "0"],
+        "C2": ["218 (85.8)", "120 (47.2)", "110 (43.3)"],
+    }
+    with pytest.raises(ValueError, match=r"全部 SOC/PT 明细行计数之和为 0"):
+        check_statistical_relationships(lazy_r, ["ROW", "C1", "C2"], ae_shell, {})
+
+    # Valid complete table passes
+    valid = {
+        "ROW": ["At Least One TEAE", "GENERAL DISORDERS", "  PRURITUS", "SKIN DISORDERS"],
+        "C1": ["65 (75.6)", "40 (46.5)", "20 (23.3)", "30 (34.9)"],
+        "C2": ["218 (85.8)", "120 (47.2)", "80 (31.5)", "110 (43.3)"],
+    }
+    check_statistical_relationships(valid, ["ROW", "C1", "C2"], ae_shell, {})
+
+    # Threshold >=5% table with 0 detail rows still caught, while valid >=5% subset passes
+    thresh_shell = {**ae_shell, "title": {"text": "Table 14.3.1.2.1 TEAEs Occurring in >=5% of Subjects"}}
+    empty_thresh = {"ROW": ["At Least One TEAE"], "C1": ["65 (75.6)"], "C2": ["218 (85.8)"]}
+    with pytest.raises(ValueError, match=r"缺少任何 SOC/PT 明细行"):
+        check_statistical_relationships(empty_thresh, ["ROW", "C1", "C2"], thresh_shell, {})
+    valid_thresh = {
+        "ROW": ["At Least One TEAE", "PRURITUS"],
+        "C1": ["65 (75.6)", "8 (9.3)"],
+        "C2": ["218 (85.8)", "30 (11.8)"],
+    }
+    check_statistical_relationships(valid_thresh, ["ROW", "C1", "C2"], thresh_shell, {})

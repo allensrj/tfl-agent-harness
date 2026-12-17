@@ -339,6 +339,14 @@ def static_sas(code: str, *, require_header: bool = False, task_id: str | None =
         errors.append("OpenSAS 不支持 INPUT 语句的 & 列表输入修饰符；构造元数据行框架请改用 DATA 步显式赋值加 OUTPUT（避免 DATALINES + INPUT &）。")
     if re.search(r"(?:^|;)\s*retain\b[^;]*\$\d+", masked_strings, re.I):
         errors.append("SAS RETAIN 语句不能写字符长度说明（如 $200）；请先用 LENGTH 变量 $200; 声明字符长度，再使用 RETAIN。")
+    if re.search(r"\bnotmissing\s*\(", masked_strings, re.I):
+        errors.append("OpenSAS 不支持 notmissing() 函数；请改用 not missing(...)。")
+    for block in re.findall(r"\bproc\s+transpose\b[^;]*;(.*?)\brun\s*;", masked_strings, re.I | re.S):
+        if re.search(r"(?:^|;)\s*prefix\s+[A-Za-z_]\w*\s*;", block, re.I):
+            errors.append("PROC TRANSPOSE 中 PREFIX 是 PROC 语句选项而非独立语句：请写为 PROC TRANSPOSE DATA=... OUT=... PREFIX=V; ... RUN;。")
+            break
+    if re.search(r"(?<![A-Za-z0-9_)])\b([A-Za-z_]\w*)\s*\|\|\s*['\"]\s*(?:\(|,)\s*['\"]\s*\|\|\s*([A-Za-z_]\w*)(?!\s*\()", text):
+        errors.append("SAS 中直接用 var1 || ' (' || var2 拼接字符变量会保留定长尾部空格导致单元格超宽或截断；请改用 strip(var1) || ' (' || strip(var2) || ')'，或直接调用预加载宏 %tfl_fmt_meansd / %tfl_fmt_minmax / %tfl_fmt_npct。")
     return errors
 
 
@@ -1494,6 +1502,16 @@ def render_report(
     missing = set(names) - set(data)
     if missing:
         raise ValueError("报告引用 XPT 中不存在的列：" + ", ".join(sorted(missing)) + "；实际列：" + ", ".join(data))
+    stub_count_pre = max(1, int((shell or {}).get("table", {}).get("row_label_columns") or 1))
+    for col_name in names[stub_count_pre:]:
+        for r_idx, raw_val in enumerate(data[col_name], 1):
+            val_s = "" if raw_val is None else str(raw_val).strip()
+            if re.search(r"\S {4,}\S", val_s):
+                raise ValueError(
+                    f"展示 XPT 数值单元格包含大段连续空白（第 {r_idx} 行 {col_name}={val_s[:80]!r}），"
+                    "常见于 SAS 用 '||' 拼接定长字符变量时未对两侧套 strip()；"
+                    "请改用 strip(a) || ' (' || strip(b) || ')' 或预加载宏 %tfl_fmt_meansd / %tfl_fmt_minmax / %tfl_stats（不要通过缩小列 LENGTH 来绕过）。"
+                )
     hidden_ids = {name for name in data if name.upper() in {"USUBJID", "SUBJID", "STUDYID"} and name.casefold() not in {column.casefold() for column in names}}
     if hidden_ids:
         raise ValueError("最终展示 XPT 夹带未声明展示的原始标识列：" + ", ".join(sorted(hidden_ids)) + "；请只保留展示列、实算分母及必要排序字段")

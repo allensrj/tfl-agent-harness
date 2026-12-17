@@ -181,7 +181,11 @@ def validate_cell_by_rounding_rule(value, row_labels, col_header, patterns, *, i
             shape = NUMBER
         low = 0 if _EXTREME.search(stat) else 1
         if not re.fullmatch(shape, value, re.I) or not _uniform_precision(value, low, low+3):
-            return f"Expected matching decimal places ({low}..{low+3}) for {stat}."
+            return (
+                f"Expected matching decimal places ({low}..{low+3}) for {stat} "
+                "(retain trailing zeros via fixed-decimal format e.g. %tfl_fmt_num / put(round(x,...), 12.2), "
+                "never best12., and declare character LENGTH >= $40)."
+            )
         return None
     if count_only or (is_count_row and not category):
         return None if re.fullmatch(r"\d+", value) else "Expected a non-negative integer count."

@@ -1,5 +1,14 @@
 # OpenSAS 0.9.1 兼容性
 
+> **自动预加载宏库（`SAS/tfl_macros.sas`，与 R 的 `R/tfl_io.R` 对等）**：沙箱运行前自动通过 `bootstrap.sas` 加载全部格式化与汇总宏（**无需 `%include` 或手写舍入/拼接代码**）。DATA 步输出列先声明 `length col0-col5 $200;` 后即可直接调用：
+> - 格式化宏（DATA 步内，已内置半数远离零舍入、尾零保留、`-0.0` 归零与 `n=0/1` 边界）：
+>   - `%tfl_fmt_num(value=, dp=, out=)`（保留 `dp` 位固定小数，缺值输出 `NE`）
+>   - `%tfl_fmt_meansd(nn=, mean=, sd=, dp=, out=)`（按原始精度 `dp` 输出 `dp+1` 位 `Mean (SD)`：`n=0`→`NE`，`n=1`→`mean (NE)`）
+>   - `%tfl_fmt_minmax(nn=, min=, max=, dp=, out=)`（按 `dp` 位输出 `Min, Max`）
+>   - `%tfl_fmt_npct(n=, dn=, out=)` / `%tfl_fmt_npct_e(n=, dn=, e=, out=)` / `%tfl_fmt_ratio_npct(n=, dn=, out=)`（铁律边界：`0`、`(100)`、`(<0.1)`、`(>99.9)`、`(NE)`，严格保留单空格）
+>   - `%tfl_fmt_pval(value=, out=)` / `%tfl_fmt_ratio(value=, out=)`
+> - 整表与汇总宏：`%tfl_population`、`%tfl_header`、`%tfl_precision`、`%tfl_freq`、`%tfl_stats`、`%tfl_final`、`%tfl_export`。
+
 变量、人群、分组、分母和行序必须来自当前材料。
 
 优先组合 DATA、SORT、FREQ、MEANS 和 TRANSPOSE。避免 PROC SQL SELECT INTO 宏变量、内联子查询和 SELECT UNION 拼接行框架；用 DATA 步生成行框架。ARRAY 声明用花括号，例如 `array counts{4} _temporary_ (4*0);`。
@@ -76,7 +85,8 @@ SAS 宏变量在单引号内不展开。宏内写 `libname out xport "/work/outp
 
 - **先 `PROC SORT` 再 `BY`**：每次 `MERGE ...; BY ...;`、`PROC MEANS/FREQ/TRANSPOSE ...; BY ...;` 前都必须先对所有输入数据集按完全相同的 `BY` 变量显式排序。
 - **`PROC TRANSPOSE` 语法**：`ID` 和 `VAR` 是独立语句，不能写在 `PROC TRANSPOSE` 语句选项中（应写 `proc transpose data=... out=... prefix=V; by ...; id grp; var val; run;`）。
-- **提前声明字符长度与去空格**：构造展示列前先用 `length col0-col5 $200;` 声明足够长度（避免默认 8 字节截断如 `2/86(2.3`）；拼接数值字符串时用 `strip(put(...))` 或 `catx(' ', ...)` 保留 `n (%)` 中间单个空格，避免 `cats()` 吃掉空格。
+- **提前声明字符长度与去空格**：构造展示列及所有临时字符变量前先声明 `length ... $200;`（避免未声明变量被 `else ST='NE'` 锁成 `$2` 截断成 `0.`/`9.`/`12`，或默认 8 字节截断如 `2/86(2.3`）；严禁直接写 `var1 || ' (' || var2`（SAS `||` 会保留尾部定长空格导致超宽），须套 `strip()` 或直接调用预加载宏 `%tfl_fmt_meansd` / `%tfl_fmt_minmax` / `%tfl_fmt_npct`；**绝对不要用 `best12.` 格式化连续统计量**（`best12.` 会吞掉小数尾零）。
+- **语法注意**：OpenSAS 不支持 `notmissing()`（用 `not missing()`）；`PROC TRANSPOSE` 中 `PREFIX=V` 是 PROC 选项而非独立语句；`ID` 和 `VAR` 才是独立语句。
 - **空行标签用空串 `""` 而非缺失符 `.`**：分组续行或空行标签列必须声明为字符并赋值 `""`，严禁写入 SAS 数值缺失符 `.`；`RETAIN` 语句中不能写 `$200` 长度说明（长度写在 `LENGTH`）。
 - **避开不支持语法**：OpenSAS 不支持 `INPUT` 的 `&` 修饰符（用 DATA 步显式赋值加 `output` 构造元数据行框架），避免二维数组如 `array dn{3,4}` 与跨维度逗号参数传宏（改用一维数组或数据集 `MERGE`）。
 - **大数据集先筛后算防 OOM**：读取 `ADLB` 等大型数据集时，在第一个 DATA 步尽早用 `where` 筛选目标 `PARAMCD` 与人群，并 `keep` 必要变量后再做汇总与转置。

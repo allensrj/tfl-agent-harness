@@ -950,6 +950,23 @@ def _check_sas_char_is_na(code_no_comments: str, task_payload: dict | None) -> l
     return issues
 
 
+def _check_lazy_closure_factory(masked_code: str) -> list[Issue]:
+    """Catch R closure factories `function(x) function(...)` missing `force(x)` (lazy loop capture trap)."""
+    issues: list[Issue] = []
+    for match in re.finditer(r"\bfunction\s*\([^)]+\)\s*function\s*\(", masked_code):
+        line = masked_code.count("\n", 0, match.start()) + 1
+        issues.append(
+            _issue(
+                "error",
+                "r_lazy_closure",
+                line,
+                "检测到 R 嵌套闭包工厂 `function(...) function(...)` 未调用 force()：R 参数惰性求值会导致循环内构造的所有闭包全部绑定到最后一次迭代值。",
+                "改用 { force(arg1); ...; function(...) ... }，或直接在循环内计算结果而不存储闭包函数列表。",
+            )
+        )
+    return issues
+
+
 def run_static_r_checks(
     code: str, expected_orientation: str | None = None, *, report_spec_mode: bool = False,
     task_payload: dict | None = None, require_header: bool = False, task_id: str | None = None,
@@ -999,6 +1016,7 @@ def run_static_r_checks(
     issues.extend(_check_sprintf_percent(code_no_comments))
     issues.extend(_check_observed_catalog(code_no_comments, task_payload))
     issues.extend(_check_sas_char_is_na(code_no_comments, task_payload))
+    issues.extend(_check_lazy_closure_factory(masked_code))
     if not report_spec_mode:
         issues.extend(_check_reporter_api(code_no_comments, masked_code))
         issues.extend(_check_output_structure(masked_code))

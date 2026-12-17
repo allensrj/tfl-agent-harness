@@ -159,6 +159,104 @@ def _check_zero_overall(data, columns, arms, overall, stubs):
             raise ValueError(f"Overall/Total 汇总列（{names}）全部为零或空白，但治疗组存在非零计数（all_zero_overall_column）。")
 
 
+_AE_PLACEHOLDER_RE = re.compile(
+    r"^(?:(?:meddra\s+)?(?:soc|system\s+organ\s+class|pt|preferred\s+term))\s*\d+$",
+    re.I,
+)
+_ANY_TEAE_ROW_RE = re.compile(
+    r"^(?:subjects?\s+with\s+)?(?:at\s+least\s+one|any)\s+"
+    r"(?:teae|treatment[- ]emergent\s+adverse\s+event|adverse\s+event)\b",
+    re.I,
+)
+_AE_THRESHOLD_TITLE_RE = re.compile(
+    r"(?:>=|≥|>|at\s+least|occurring\s+in\b[^a-z\n]{0,12}\d|\b\d+(?:\.\d+)?\s*%\s+of\s+subjects|\bmost\s+common\b|\btop\s+\d+\b)",
+    re.I,
+)
+_AE_SEVERITY_CHILD_RE = re.compile(
+    r"^(?:mild|moderate|severe|life[- ]?threatening|fatal|death|grade\s*[1-5]|unknown|missing)$",
+    re.I,
+)
+
+
+def _check_ae_hierarchy_completeness(data, columns, shell, display):
+    """Catch collapsed/missing data-driven SOC/PT rows and R lazy-closure zero-arm collapses."""
+    if display.get("allow_all_zero") or not isinstance(shell, dict):
+        return
+    table = shell.get("table") or {}
+    stubs = max(1, int(table.get("row_label_columns") or 1))
+    if stubs >= len(columns):
+        return
+    shell_has_ae_placeholder = any(
+        _AE_PLACEHOLDER_RE.fullmatch(normalize_row_label(cell))
+        for row in (table.get("rows") or [])
+        if not row.get("is_header")
+        for cell in (row.get("cells") or [])[:stubs]
+    )
+    if not shell_has_ae_placeholder:
+        return
+    stub_col = columns[stubs - 1]
+    val_cols = columns[stubs:]
+    n_rows = len(data[stub_col])
+    summary_idx = None
+    for idx in range(n_rows):
+        norm = normalize_row_label(label_text(data[stub_col][idx]))
+        if _ANY_TEAE_ROW_RE.match(norm):
+            summary_idx = idx
+            break
+    if summary_idx is None:
+        return
+    summary_counts = {col: as_count(data[col][summary_idx]) for col in val_cols}
+    max_summary = max((v for v in summary_counts.values() if v is not None), default=0)
+    if max_summary <= 0:
+        return
+
+    # Skip immediate severity sub-rows under "At Least One TEAE" before the first SOC/PT row.
+    detail_indices: list[int] = []
+    started_details = False
+    for idx in range(summary_idx + 1, n_rows):
+        norm = normalize_row_label(label_text(data[stub_col][idx]))
+        if not norm:
+            continue
+        if not started_details and _AE_SEVERITY_CHILD_RE.fullmatch(norm):
+            continue
+        started_details = True
+        detail_indices.append(idx)
+
+    if not detail_indices and max_summary >= 10:
+        raise ValueError(
+            f"数据驱动 SOC/PT 表仅有总计行（最大人数 {max_summary}），缺少任何 SOC/PT 明细行；"
+            "请核对分组汇总、转置或筛选逻辑。"
+        )
+    title_text = " ".join(
+        str(x or "") for x in (
+            (shell.get("title") or {}).get("text") if isinstance(shell.get("title"), dict) else shell.get("title"),
+            shell.get("raw_title"),
+            display.get("title"),
+            shell.get("programming_note"),
+        )
+    )
+    if _AE_THRESHOLD_TITLE_RE.search(title_text):
+        return
+
+    for col in val_cols:
+        s_cnt = summary_counts.get(col)
+        if s_cnt is None or s_cnt < 5:
+            continue
+        detail_sum = sum(
+            c for idx in detail_indices if (c := as_count(data[col][idx])) is not None
+        )
+        if detail_sum == 0:
+            raise ValueError(
+                f"数据驱动 AE 表中列 {col} 的总计行人数为 {s_cnt}，但全部 SOC/PT 明细行计数之和为 0；"
+                "请核对分组筛选或 R 闭包变量捕获（循环内构造闭包须显式 force() 或直接计算而非延迟求值）。"
+            )
+        if s_cnt >= 10 and detail_sum < s_cnt * 0.5:
+            raise ValueError(
+                f"数据驱动 AE 表中列 {col} 的总计行人数为 {s_cnt}，但全部 SOC/PT 明细行计数之和仅 {detail_sum}"
+                "（违背并集不大于合计原则）；疑似大量 SOC/PT 明细行在汇总或合并时丢失。"
+            )
+
+
 def check_statistical_relationships(data, columns, shell, display, *, group_limits=None):
     table = shell.get("table", {})
     stubs = int(table.get("row_label_columns") or 1)
@@ -171,6 +269,7 @@ def check_statistical_relationships(data, columns, shell, display, *, group_limi
     ))
     if has_category_total:
         check_shift_totals(data, columns, stubs, table)
+    _check_ae_hierarchy_completeness(data, columns, shell, display)
     if not display.get("allow_all_zero"):
         if blocks and OVERALL_HEADER.match(blocks[-1][0]):
             arm_indices = [index for _, _, indices in blocks[:-1] for index in indices]

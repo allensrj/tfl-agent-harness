@@ -95,6 +95,9 @@ def image_info(project: Project, *, language="r") -> dict:
     if language == "r":
         result.update(r_helper_sha256=file_hash(HARNESS_ROOT / "R/tfl_io.R"),
                       bootstrap_sha256=file_hash(HARNESS_ROOT / "R/bootstrap.R"))
+    elif language == "sas":
+        result.update(sas_helper_sha256=file_hash(HARNESS_ROOT / "SAS/tfl_macros.sas"),
+                      sas_bootstrap_sha256=file_hash(HARNESS_ROOT / "SAS/bootstrap.sas"))
     return result
 
 
@@ -120,9 +123,10 @@ def sandbox_command(project: Project, directory: Path, environment: dict, data_d
         output_data = outputs / "data"
         output_data.mkdir()
         mounts = [(data_dir, "/work/input_file/Dataset", "ro"),
+                  (HARNESS_ROOT / "SAS", "/work/harness", "ro"),
                   (directory / "program.sas", "/work/job/program.sas", "ro"),
                   (output_data, "/work/output/data", "rw")]
-        command = ["opensas", "/work/job/program.sas"]
+        command = ["opensas", "/work/harness/bootstrap.sas"]
     else:
         for value in ["TFL_DATA_DIR=/work/data", "TFL_PDF_PATH=/work/output/output.pdf",
                       "TFL_XPT_PATH=/work/output/output.xpt", "TFL_SPEC_PATH=/work/job/spec.json"]:
