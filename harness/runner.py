@@ -563,13 +563,14 @@ def check_outputs(directory: Path, task: dict, spec: dict, *, acceptance=None) -
         stub_count = int(shell.get("table", {}).get("row_label_columns") or 1)
         _check_r_xpt_value_sanity(data, display_cols, stub_count)
         from .reused.sas_reports import (
-            validate_cell_patterns, validate_no_duplicated_rows,
+            validate_cell_patterns, validate_no_duplicated_rows, validate_nonblank_data_columns,
             validate_programming_note_change_blocks, validate_programming_note_parameters,
         )
         validate_cell_patterns(data, display_cols, shell, direct_reporter=True)
         check_display_rows(reader, data, shell, required_labels=spec["display"].get("required_row_labels", ()), annotation=spec)
         if not is_no_data_display(data, display_cols):
             allow_zero = bool(spec["display"].get("allow_all_zero"))
+            validate_nonblank_data_columns(data, display_cols, shell, allow_all_zero=allow_zero)
             validate_no_duplicated_rows(data, display_cols, shell, allow_all_zero=allow_zero)
             validate_programming_note_parameters(data, display_cols, shell, task.get("schemas"), allow_all_zero=allow_zero)
             validate_programming_note_change_blocks(data, display_cols, shell, allow_all_zero=allow_zero)

@@ -360,6 +360,11 @@ def static_sas(code: str, *, require_header: bool = False, task_id: str | None =
                     "DATA 步会隐式多循环一轮导致所有行静默翻倍（如 21 行变 42 行）；请在 run; 前补写 stop;，或改为无条件 set <单行数据集>;"
                 )
                 break
+    if re.search(r"\bput\s*\([^;]*-\s*3653\b[^;]*,\s*yymmdd", text, re.I):
+        errors.append(
+            "OpenSAS 的 yymmdd10. 格式已正确使用 SAS 1960-01-01 日期纪元，严禁减 3653 天（会导致全部日期错误回退 10 年，如 2014→2004）；"
+            "请直接写 put(TRTSDT, yymmdd10.)。若 R 与 SAS 相差 10 年，请修复 R 端误写 as.Date(as.numeric(x), origin='1960-01-01') 的问题（改为 tfl_fmt_date(x)）。"
+        )
     return errors
 
 
@@ -675,6 +680,52 @@ def validate_cell_patterns(data, names, shell, *, direct_reporter=False):
     has_event_counts = any(EVENT_PATTERN.fullmatch(pattern) for pattern in global_patterns)
     failures = []
     checked = 0
+    if _is_listing_shell(shell):
+        # Listing Shell rows illustrate subject/event examples rather than fixed row labels.
+        # Validate only genuinely numeric measurement columns (e.g. xxx.x, xx.xx, xx) at column level,
+        # while allowing free-text (xxxx), dates (YYYY-MM-DD), demographic composites (xx / x / x), and codes (Yes/No).
+        listing_col_patterns: dict[int, list[str]] = {}
+        for col in range(stub_count, len(names)):
+            col_pats = [
+                re.sub(r"\s+", " ", str(r["cells"][col])).strip()
+                for r in rows
+                if col < len(r.get("cells", [])) and str(r["cells"][col]).strip()
+            ]
+            if col_pats and all(re.fullmatch(r"-?(?:x{2,3}|x{1,3}\.x+)", p, re.I) for p in col_pats):
+                listing_col_patterns[col] = col_pats
+        for i in range(size):
+            for col in range(stub_count, len(names)):
+                raw_val = data[names[col]][i]
+                value = str(raw_val if raw_val is not None else "").strip()
+                if not value:
+                    continue
+                if isinstance(raw_val, float) and raw_val.is_integer() and col in listing_col_patterns and all("." not in p for p in listing_col_patterns[col]):
+                    value = str(int(raw_val))
+                if re.search(r"(?<!\d)-0+(?:\.0+)?(?![\d.])", value):
+                    msg = f"第 {i+1} 行 {names[col]}={value!r}: Negative zero is invalid."
+                    failures.append(msg)
+                    if len(cells) < 20:
+                        cells.append({"row_id": None, "output_row": i + 1, "column": names[col],
+                                      "expected": sorted(set(listing_col_patterns.get(col, []))), "actual": value[:150]})
+                    continue
+                if col not in listing_col_patterns:
+                    continue
+                if value in {"NE", "NA", "N/A", "--", "-", "."}:
+                    continue
+                col_pats = listing_col_patterns[col]
+                is_int_only = all("." not in p for p in col_pats)
+                ok = bool(re.fullmatch(r"-?\d+", value)) if is_int_only else bool(re.fullmatch(r"-?\d+(?:\.\d+)?", value))
+                if not ok:
+                    msg = f"第 {i+1} 行 {names[col]}={value!r}: Expected numeric value matching {sorted(set(col_pats))}."
+                    failures.append(msg)
+                    if len(cells) < 20:
+                        cells.append({"row_id": None, "output_row": i + 1, "column": names[col],
+                                      "expected": sorted(set(col_pats)), "actual": value[:150]})
+                else:
+                    checked += 1
+        if failures:
+            raise DisplayMismatch(failures, cells)
+        return checked
     for i in range(size):
         label = output_labels[i]
         raw_labels = [label_text(data[name][i]) for name in names[:stub_count]]
@@ -1561,6 +1612,34 @@ def _is_listing_shell(shell: dict | None) -> bool:
     return bool(re.search(r"\blisting\b", title_text, re.I) or re.match(r"^16\.2(?:\.|$)", number))
 
 
+def validate_nonblank_data_columns(
+    data: dict, names: list[str], shell: dict | None, *, allow_all_zero: bool = False,
+) -> int:
+    """Reject tables/listings whose non-stub data columns are 100% blank (ghost/header-only output)."""
+    if allow_all_zero or not names:
+        return 0
+    table = (shell or {}).get("table") or {}
+    stub_count = max(1, int(table.get("row_label_columns") or 1))
+    if stub_count >= len(names):
+        return 0
+    data_cols = names[stub_count:]
+    n_rows = len(data.get(names[0], ()))
+    if n_rows == 0:
+        return 0
+    nonblank = sum(
+        1
+        for col in data_cols
+        for val in data.get(col, ())
+        if label_text(val).strip()
+    )
+    if nonblank == 0:
+        raise ValueError(
+            f"展示 XPT 全部数据列（第 {stub_count + 1}–{len(names)} 列：{', '.join(data_cols[:6])}）均为空白，"
+            "疑似仅输出了行标签/标题占位行或过滤条件清空了全部数据；请核对数据集连接、筛选条件与输出列映射。"
+        )
+    return nonblank
+
+
 def validate_no_duplicated_rows(
     data: dict, names: list[str], shell: dict | None, *, allow_all_zero: bool = False,
 ) -> int:
@@ -1700,6 +1779,7 @@ def render_report(
     ) if shell else 0
     if shell and not no_data:
         allow_zero = bool(display.get("allow_all_zero"))
+        validate_nonblank_data_columns(data, names, shell, allow_all_zero=allow_zero)
         validate_no_duplicated_rows(data, names, shell, allow_all_zero=allow_zero)
         validate_programming_note_parameters(data, names, shell, schemas, allow_all_zero=allow_zero)
         validate_programming_note_change_blocks(data, names, shell, allow_all_zero=allow_zero)

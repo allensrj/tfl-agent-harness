@@ -19,8 +19,8 @@ from harness.reused.rounding_rules import ROUNDING_RULE_SPEC
 from harness.reused.sas_reports import (
     DisplayMismatch, ReportSpec, _report_headers, align_spec_columns, render_report, static_sas,
     validate_cell_patterns, validate_display_row_labels, validate_no_duplicated_rows,
-    validate_programming_note_change_blocks, validate_programming_note_parameters,
-    validate_summary_blocks_by_columns,
+    validate_nonblank_data_columns, validate_programming_note_change_blocks,
+    validate_programming_note_parameters, validate_summary_blocks_by_columns,
 )
 from harness.reused.statistical_checks import check_percentage, check_statistical_relationships
 from harness.rule_checks import _verify_cell
@@ -330,6 +330,11 @@ def test_r_display_helpers():
                         c("<0.0001", "<0.0001", "0.0001", "0.0423", "1.0000", "NE")),
               identical(tfl_fmt_ratio(c(1.245, NA)), c("1.25", "NE")),
               identical(tfl_fmt_ci(.84, 1.86, 2), "(0.84, 1.86)"))
+    stopifnot(identical(tfl_fmt_date(as.Date(c("2014-01-02", NA))), c("2014-01-02", "")),
+              identical(tfl_fmt_date(as.POSIXct("2014-01-02 10:00:00", tz = "UTC")), "2014-01-02"),
+              identical(tfl_fmt_date(c(19725, NA)), c("2014-01-02", "")),
+              identical(tfl_fmt_date(c("2014-01-02", NA)), c("2014-01-02", "")),
+              identical(tfl_fmt_date(as.Date(character(0))), character(0)))
     """
     subprocess.run(["Rscript", "--vanilla", "-e", code], cwd=ROOT, check=True)
 
@@ -797,3 +802,68 @@ def test_wide_listing_pdf_wraps_prose_columns_and_order_conflict_names_pair(tmp_
     assert oc_cfg["permission"]["bash"]["*extend_attempts.py*"] == "deny"
     assert oc_cfg["permission"]["bash"]["*state.sqlite*"] == "deny"
     assert oc_cfg["permission"]["bash"]["*harness.cli*"] == "deny"
+
+
+def test_listing_cell_patterns_nonblank_data_and_date_epoch_guards():
+    from harness.reused.r_static import run_static_r_checks
+
+    # 1. Two-stub-column Listing (16.2.4.1) accepts free-text, demographic composites, and blank missing measures,
+    #    while still validating genuinely numeric measurement columns and blocking negative zero.
+    listing20 = {
+        "table_number": "16.2.4.1",
+        "title": {"number": "16.2.4.1", "text": "Participant Demographics and Baseline Characteristics"},
+        "table": {
+            "row_label_columns": 2,
+            "columns": [
+                {"header": "Participant ID"}, {"header": "Actual Treatment"},
+                {"header": "Age / Sex / Race"}, {"header": "Ethnicity"},
+                {"header": "Height (cm)"}, {"header": "Education (years)"}, {"header": "ADAS-Cog"},
+            ],
+            "rows": [
+                {"is_header": True, "cells": ["Participant ID", "Actual Treatment", "Age / Sex / Race", "Ethnicity", "Height (cm)", "Education (years)", "ADAS-Cog"]},
+                {"cells": ["xx-xxx-xxxx", "Placebo", "xx / x / x", "xxxx", "xxx.x", "xx", "xx.xx"]},
+                {"cells": ["xx-xxx-xxxx", "Xanomeline Low Dose", "xx / x / x", "xxxx", "", "xx", "xx.xx"]},
+            ],
+        },
+    }
+    cols20 = ["PID", "TRT", "DEMOG", "ETHNIC", "HT", "EDU", "ADAS"]
+    good20 = {
+        "PID": ["01-701-1015", "01-701-1023"],
+        "TRT": ["Placebo", "Xanomeline Low Dose"],
+        "DEMOG": ["63 / F / W", "64 / M / W"],
+        "ETHNIC": ["HISPANIC OR LATINO", "NOT HISPANIC OR LATINO"],
+        "HT": ["147.3", ""],
+        "EDU": ["16", "14"],
+        "ADAS": ["14.67", "NE"],
+    }
+    assert validate_cell_patterns(good20, cols20, listing20) >= 4
+    bad_num = {**good20, "HT": ["abc", ""]}
+    with pytest.raises(DisplayMismatch):
+        validate_cell_patterns(bad_num, cols20, listing20)
+    bad_neg0 = {**good20, "ADAS": ["-0.0", "12.00"]}
+    with pytest.raises(DisplayMismatch):
+        validate_cell_patterns(bad_neg0, cols20, listing20)
+
+    # 2. Ghost blank-data-column Listing/Table is rejected unless allow_all_zero=True
+    ghost19 = {
+        "PID": ["Participant ID", "Actual Treatment"],
+        "TRT": ["Placebo", "Xanomeline Low Dose"],
+        "DEMOG": ["", ""],
+        "SAF": ["", ""],
+    }
+    with pytest.raises(ValueError, match=r"全部数据列.*均为空白"):
+        validate_nonblank_data_columns(ghost19, ["PID", "TRT", "DEMOG", "SAF"], listing20)
+    assert validate_nonblank_data_columns(ghost19, ["PID", "TRT", "DEMOG", "SAF"], listing20, allow_all_zero=True) == 0
+    assert validate_nonblank_data_columns(good20, cols20, listing20) > 0
+
+    # 3. R and SAS 10-year date-epoch corruption traps are caught statically
+    r_bad = 'd <- format(as.Date(as.numeric(adsl$TRTSDT), origin = "1960-01-01"), "%Y-%m-%d")\ntfl_export_xpt(df)\n'
+    r_res = run_static_r_checks(r_bad, report_spec_mode=True)
+    assert any(i["category"] == "r_date_epoch_trap" and i["severity"] == "error" for i in r_res["issues"])
+    r_good_helper = 'd <- tfl_fmt_date(adsl$TRTSDT)\ntfl_export_xpt(df)\n'
+    assert not any(i["category"] == "r_date_epoch_trap" for i in run_static_r_checks(r_good_helper, report_spec_mode=True)["issues"])
+    r_good_guarded = 'd <- if (inherits(x, "Date")) format(x, "%Y-%m-%d") else format(as.Date(as.numeric(x), origin = "1960-01-01"), "%Y-%m-%d")\ntfl_export_xpt(df)\n'
+    assert not any(i["category"] == "r_date_epoch_trap" for i in run_static_r_checks(r_good_guarded, report_spec_mode=True)["issues"])
+
+    assert any("3653" in e for e in static_sas("data work.a; FDATE = strip(put(TRTSDT-3653, yymmdd10.)); run;"))
+    assert static_sas("data work.a; FDATE = strip(put(TRTSDT, yymmdd10.)); run;") == []

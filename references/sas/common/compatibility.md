@@ -89,6 +89,7 @@ SAS 宏变量在单引号内不展开。宏内写 `libname out xport "/work/outp
 - **`%tfl_precision` 仅传入原始观察值 `AVAL`**：严禁将派生 `CHG`/`PCHG` 叠进 `%tfl_precision` 输入，否则浮点减法尾差会把 `d` 误抬高 1 位导致 R/SAS 精度不一致。
 - **语法注意**：OpenSAS 不支持 `notmissing()`（用 `not missing()`）；`PROC TRANSPOSE` 中 `PREFIX=V` 是 PROC 选项而非独立语句；`ID` 和 `VAR` 才是独立语句。
 - **`if _N_=1 then set ...;` 必须配 `stop;`**：DATA 步若仅用 `if _N_=1 then set work.header;` 读入单行数据集且内部用多条 `output;` 构造行框架（无其他 `set`/`merge`），末尾**必须写 `stop;`**（或改为无条件 `set work.header;`），否则 OpenSAS 会多执行一轮循环导致整表行静默翻倍（如 21 行变 42 行）。
+- **日期格式直接使用 `yymmdd10.`（严禁减 `3653` 天）**：OpenSAS 0.9.1 的 `put(TRTSDT, yymmdd10.)` 与 `year()`/`month()`/`day()` 均严格使用 SAS `1960-01-01` 纪元（例如 `2014-01-02`）；若 R 与 SAS 相差 10 年，根因在 R 端误对 `haven` 已解码的 `Date` 列做了 `as.Date(as.numeric(x), origin="1960-01-01")`，请修复 R 端为 `tfl_fmt_date(x)` 而不要在 SAS 中减 `3653`。
 - **空行标签用空串 `""` 而非缺失符 `.`**：分组续行或空行标签列必须声明为字符并赋值 `""`，严禁写入 SAS 数值缺失符 `.`；`RETAIN` 语句中不能写 `$200` 长度说明（长度写在 `LENGTH`）。
 - **避开不支持语法**：OpenSAS 不支持 `INPUT` 的 `&` 修饰符（用 DATA 步显式赋值加 `output` 构造元数据行框架），避免二维数组如 `array dn{3,4}` 与跨维度逗号参数传宏（改用一维数组或数据集 `MERGE`）。
 - **大数据集先筛后算防 OOM**：读取 `ADLB` 等大型数据集时，在第一个 DATA 步尽早用 `where` 筛选目标 `PARAMCD` 与人群，并 `keep` 必要变量后再做汇总与转置。

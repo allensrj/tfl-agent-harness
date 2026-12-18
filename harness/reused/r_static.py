@@ -967,6 +967,29 @@ def _check_lazy_closure_factory(masked_code: str) -> list[Issue]:
     return issues
 
 
+def _check_r_haven_date_origin(code_no_comments: str) -> list[Issue]:
+    """Catch as.Date(as.numeric(x), origin = '1960-01-01') which shifts haven Date columns back 10 years."""
+    issues: list[Issue] = []
+    pat = re.compile(
+        r"""\bas\.Date\s*\(\s*as\.(?:numeric|double|integer)\s*\([^)]+\)\s*,\s*origin\s*=\s*["']1960-01-01["']""",
+        re.I,
+    )
+    for lineno, line in enumerate(code_no_comments.splitlines(), 1):
+        if re.search(r"""\binherits\s*\([^)]*["']Date["']""", line):
+            continue
+        if pat.search(line):
+            issues.append(
+                _issue(
+                    "error",
+                    "r_date_epoch_trap",
+                    lineno,
+                    "检测到对日期列直接调用 as.Date(as.numeric(...), origin='1960-01-01')：haven::read_xpt()/read_sas() 读入的 SAS 日期列已是 R Date 对象（内部以 1970-01-01 计），强行 as.numeric 后再按 1960-01-01 转换会把全部日期静默回退 10 年（如 2014→2004）。",
+                    "请直接调用预加载函数 tfl_fmt_date(x)，或先判断 inherits(x, 'Date') 再分支处理。",
+                )
+            )
+    return issues
+
+
 def run_static_r_checks(
     code: str, expected_orientation: str | None = None, *, report_spec_mode: bool = False,
     task_payload: dict | None = None, require_header: bool = False, task_id: str | None = None,
@@ -1017,6 +1040,7 @@ def run_static_r_checks(
     issues.extend(_check_observed_catalog(code_no_comments, task_payload))
     issues.extend(_check_sas_char_is_na(code_no_comments, task_payload))
     issues.extend(_check_lazy_closure_factory(masked_code))
+    issues.extend(_check_r_haven_date_origin(code_no_comments))
     if not report_spec_mode:
         issues.extend(_check_reporter_api(code_no_comments, masked_code))
         issues.extend(_check_output_structure(masked_code))

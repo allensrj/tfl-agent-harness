@@ -134,3 +134,22 @@ tfl_fmt_ratio <- function(x, na_str = "NE") tfl_fmt_num(x, 2L, na_str)
 tfl_fmt_ci <- function(lower, upper, digits = 1L, sep = ", ", na_str = "NE") {
   paste0("(", tfl_fmt_num(lower, digits, na_str), sep, tfl_fmt_num(upper, digits, na_str), ")")
 }
+
+# Format ADaM date columns as ISO YYYY-MM-DD. haven::read_xpt()/read_sas()
+# already decodes SAS date columns to R Date objects (1970-01-01 epoch), so
+# calling as.Date(as.numeric(x), origin = "1960-01-01") would shift dates back 10 years.
+tfl_fmt_date <- function(x, na_str = "") {
+  if (length(x) == 0L) return(character(0))
+  d <- if (inherits(x, "Date")) {
+    x
+  } else if (inherits(x, "POSIXt")) {
+    as.Date(x)
+  } else if (is.numeric(x)) {
+    as.Date(x, origin = "1960-01-01")
+  } else {
+    as.Date(as.character(x))
+  }
+  out <- format(d, "%Y-%m-%d")
+  out[is.na(d)] <- na_str
+  out
+}
