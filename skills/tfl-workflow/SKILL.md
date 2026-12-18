@@ -23,7 +23,7 @@ description: 从 ADaM、Tracker、Define-XML 和 TFL Shell 生成经过自动化
 3. **禁止绕过 MCP 工具与隐私红线**：
    - 必须通过 `tfl_*` 工具（或 `mcp__tfl_harness__tfl_*`）与后端交互。
    - **严禁**在 `bash` / 终端中用 `pandas`、`pyreadstat`、`Rscript`、`python` 等直接读取 `data/` 下的原始 ADaM/SDTM 文件或输出原始受试者统计/交叉表；受限元数据一律从 `tfl_task` 获取。
-   - **严禁**在 `bash` 中直接调用 `harness.cli` / `harness.service` 绕过 MCP 工具，也**严禁**直接读写 `.tfl/` 内部文件或 `output/`。
+   - **严禁**在 `bash` 中直接调用 `harness.cli` / `harness.service` 绕过 MCP 工具，**严禁**自行执行人类运维脚本 `scripts/extend_attempts.py` 追加尝试额度，也**严禁**直接读写 `.tfl/` 内部文件或 `output/`。
 4. **MCP 未挂载或绑定目录不匹配时，立即停止报错**：
    - 如果当前工具列表里**没有** `tfl_*`（或 `mcp__tfl_harness__tfl_*`）工具：**立即停手并告知用户**未检测到 TFL MCP 工具，请用户运行 `./start.sh <agent> <当前研究目录>` 准备环境后再重启会话；**严禁**擅自修改宿主全局配置（如 `~/.dsh/`、`~/.codex/`、`~/.workbuddy/`）或去翻看源码“自救”。
    - 如果 `tfl_project(action="status")` 返回的 `project_root`（或 `locked_study`）与当前工作区路径不一致：**立即停手并报错**，提醒用户当前 MCP 绑定到了其他研究目录，请重新运行 `./start.sh <agent> <当前研究目录>` 绑定后再继续，严禁跨研究操作。
@@ -110,7 +110,7 @@ description: 从 ADaM、Tracker、Define-XML 和 TFL Shell 生成经过自动化
 - **高效修复（`detail="repair"`）**：
   - 收到 `AUTO_CHECK_FAILED` 时，调用 `tfl_task(action="get", tfl_id=..., detail="repair", language="r"|"sas")` 获取精简的失败阶段、诊断、草稿路径与语言契约（或用 `tfl_status(tfl_id=..., attempt_id=..., report_id=...)` 查分节详情）。
   - 代码实现问题直接修程序并用原 `shell_annotation_hash` 重提；若发现统计口径/分母/人群需要变更，必须切回 `detail="annotation"` 修订标注并重新送审。
-  - 达到单表尝试上限（`ATTEMPT_BUDGET_EXHAUSTED`）时，向研究方报告表号、语言、批准哈希、失败原因与返回的 `operator_script` / `operator_args` 追加命令（上限 20），同时继续批次中其他可执行表。
+  - 达到单表尝试上限（`ATTEMPT_BUDGET_EXHAUSTED`）时，**严禁 Agent 自行运行 `extend_attempts.py`**；必须停止提交该表该语言，向研究方报告表号、语言、批准哈希、失败原因与返回的 `operator_script` / `operator_args` 追加命令（供人类研究方决定是否手动执行，上限 20），同时继续批次中其他可执行表。
 - **不夸大验收边界**：`AUTO_VALIDATED` 仅代表通过自动结构、版式与关系校验，不等同独立统计 QC；独立数值复核须配置 `intermediate/analysis_acceptance/` 清单并可由 `tfl_revalidate` 复验。
 
 ---

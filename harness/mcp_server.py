@@ -111,7 +111,7 @@ def _tool_definitions(*, include_project_root: bool) -> list[dict[str, Any]]:
     return [
         {
             "name": "tfl_project",
-            "description": "查看、初始化或配置研究输入、发布目录与沙箱执行配额（status / init / configure / doctor）。四类研究输入（data/tracker/define/shell）只读。生成项目状态后锁定镜像及基础尝试次数；按表追加额度请使用 scripts/extend_attempts.py。",
+            "description": "查看、初始化或配置研究输入、发布目录与沙箱执行配额（status / init / configure / doctor）。四类研究输入（data/tracker/define/shell）只读。生成项目状态后锁定镜像及基础尝试次数；按表追加额度仅供人类研究方手动执行 scripts/extend_attempts.py（严禁 Agent 自行运行）。",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],

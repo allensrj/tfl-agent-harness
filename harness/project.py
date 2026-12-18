@@ -247,7 +247,7 @@ def initialize(root: str, paths=None, study_id=None, *, tracker_sheet=..., execu
             locked = sorted(key for key in {"max_attempts", "image", "sas_image"} & execution.keys()
                             if execution[key] != p.config["execution"][key])
             if locked and (p.state / "state.sqlite").exists():
-                raise HarnessError("EXECUTION_LOCKED", "项目已生成状态，镜像和基础尝试次数已锁定。按表追加次数请使用 scripts/extend_attempts.py。",
+                raise HarnessError("EXECUTION_LOCKED", "项目已生成状态，镜像和基础尝试次数已锁定。按表追加次数须由人类研究方手动执行 scripts/extend_attempts.py（严禁 Agent 自行调用）。",
                                    fields=locked, operator_script=str(HARNESS_ROOT / "scripts/extend_attempts.py"))
             config.setdefault("execution", {}).update(execution)
             _validate_execution(config["execution"])

@@ -349,6 +349,17 @@ def static_sas(code: str, *, require_header: bool = False, task_id: str | None =
         errors.append("SAS 中直接用 var1 || ' (' || var2 拼接字符变量会保留定长尾部空格导致单元格超宽或截断；请改用 strip(var1) || ' (' || strip(var2) || ')'，或直接调用预加载宏 %tfl_fmt_meansd / %tfl_fmt_minmax / %tfl_fmt_npct。")
     if re.search(r"\bcats\s*\([^;]*,\s*(['\"])\s+\1\s*,", text, re.I):
         errors.append("SAS 的 CATS() 会剥离所有参数的首尾空格，传入 ' ' 分隔符会被完全吞掉（导致如 2/86 + (2.3) 粘连错位）；请改用 CATX(' ', ...)、strip(a) || ' ' || strip(b)，或直接调用预加载宏 %tfl_fmt_npct / %tfl_fmt_ratio_npct。")
+    for block in re.findall(r"\bdata\b[^;]*;(.*?)\brun\s*;", masked_strings, re.I | re.S):
+        if re.search(r"\bif\s+_n_\s*=\s*1\s+then\s+set\b", block, re.I):
+            rest = re.sub(r"\bif\s+_n_\s*=\s*1\s+then\s+set\b[^;]*;", "", block, flags=re.I)
+            has_other_in = bool(re.search(r"(?:^|;)\s*(?:set|merge)\b", rest, re.I))
+            has_stop = bool(re.search(r"(?:^|;)\s*stop\s*;", rest, re.I))
+            if not has_other_in and not has_stop:
+                errors.append(
+                    "OpenSAS 中 DATA 步仅用 'if _N_=1 then set ...;' 读入单行数据集且末尾缺少 'stop;' 语句时，"
+                    "DATA 步会隐式多循环一轮导致所有行静默翻倍（如 21 行变 42 行）；请在 run; 前补写 stop;，或改为无条件 set <单行数据集>;"
+                )
+                break
     return errors
 
 
@@ -1107,11 +1118,12 @@ def _validate_required_row_labels(
     req_counts = Counter(required_norm)
     for orig_label, norm_label in zip(required_labels, required_norm):
         if actual_counts[norm_label] < req_counts[norm_label]:
-            raise ValueError(f"展示 XPT 缺少获批行标签，或行序有误：{orig_label}")
+            raise ValueError(f"展示 XPT 缺少获批行标签：{orig_label}")
 
     position = 0
     seq_failed_label = None
-    for orig_label, norm_label in zip(required_labels, required_norm):
+    seq_prev_label = None
+    for idx_req, (orig_label, norm_label) in enumerate(zip(required_labels, required_norm)):
         try:
             position = actual.index(norm_label, position) + 1
             if multi_stub is not None:
@@ -1119,6 +1131,7 @@ def _validate_required_row_labels(
                     position += 1
         except ValueError:
             seq_failed_label = orig_label
+            seq_prev_label = required_labels[idx_req - 1] if idx_req > 0 else None
             break
     label_depth = {}
     for norm, depth in zip(actual, row_depths):
@@ -1129,7 +1142,7 @@ def _validate_required_row_labels(
     for orig_label, norm_label in zip(required_labels, required_norm):
         depth = label_depth.get(norm_label)
         if depth is None:
-            raise ValueError(f"展示 XPT 缺少获批行标签，或行序有误：{orig_label}")
+            raise ValueError(f"展示 XPT 缺少获批行标签：{orig_label}")
         if groups and groups[-1][0] == depth:
             groups[-1][1].append((orig_label, norm_label))
         else:
@@ -1138,16 +1151,29 @@ def _validate_required_row_labels(
     if len(groups) < 2 or not all(a < b for (a, _), (b, _) in zip(groups, groups[1:])):
         if seq_failed_label is None:
             return
+        if seq_prev_label:
+            raise ValueError(
+                f"展示 XPT 缺少获批行标签，或行序有误：{seq_failed_label}"
+                f"（数据中 '{seq_failed_label}' 出现在 '{seq_prev_label}' 之前，但获批 required_row_labels 将 '{seq_prev_label}' 排在前面；"
+                "请检查数据分组顺序/子层级缩进，若系标注 required_row_labels 顺序误排请修订标注并重新送审）"
+            )
         raise ValueError(f"展示 XPT 缺少获批行标签，或行序有误：{seq_failed_label}")
 
     # Group 0 (top-most listed level): strict ordered subsequence at its depth.
     top_depth, top_items = groups[0]
     top_seq = [a for a, rd in zip(actual, row_depths) if a and rd == top_depth]
     pos = 0
-    for orig_label, norm_label in top_items:
+    for idx_top, (orig_label, norm_label) in enumerate(top_items):
         try:
             pos = top_seq.index(norm_label, pos) + 1
         except ValueError as exc:
+            prev_orig = top_items[idx_top - 1][0] if idx_top > 0 else None
+            if prev_orig and norm_label in top_seq:
+                raise ValueError(
+                    f"展示 XPT 缺少获批行标签，或行序有误：{orig_label}"
+                    f"（同层级深度 {top_depth} 中 '{orig_label}' 实际出现在 '{prev_orig}' 之前，但获批 required_row_labels 将 '{prev_orig}' 排在了前面；"
+                    "请检查子层级缩进或修订标注中 required_row_labels 的分组顺序）"
+                ) from exc
             raise ValueError(f"展示 XPT 缺少获批行标签，或行序有误：{orig_label}") from exc
 
     # Deeper groups: must repeat across >= 2 parent blocks and preserve order inside every block.
@@ -1526,6 +1552,105 @@ def validate_programming_note_parameters(
     return len(pn_params)
 
 
+def _is_listing_shell(shell: dict | None) -> bool:
+    if not isinstance(shell, dict):
+        return False
+    title = shell.get("title")
+    title_text = title.get("text", "") if isinstance(title, dict) else str(title or "")
+    number = str(shell.get("table_number") or (title.get("number") if isinstance(title, dict) else "") or "").strip()
+    return bool(re.search(r"\blisting\b", title_text, re.I) or re.match(r"^16\.2(?:\.|$)", number))
+
+
+def validate_no_duplicated_rows(
+    data: dict, names: list[str], shell: dict | None, *, allow_all_zero: bool = False,
+) -> int:
+    """Catch accidental whole-table row duplication in summary tables (e.g. OpenSAS if _N_=1 without stop;)."""
+    if allow_all_zero or not names or _is_listing_shell(shell):
+        return 0
+    table = (shell or {}).get("table") or {}
+    stub_count = max(1, int(table.get("row_label_columns") or 1))
+    if stub_count >= len(names):
+        return 0
+    n_rows = len(data.get(names[0], ()))
+    if n_rows < 2:
+        return 0
+    rows = [tuple(label_text(data[col][i]).strip() for col in names) for i in range(n_rows)]
+    nonempty = sum(1 for row in rows if any(row))
+    adj_dups: list[tuple[int, tuple[str, ...]]] = []
+    for i in range(1, n_rows):
+        row = rows[i]
+        if row == rows[i - 1] and any(row[:stub_count]) and any(row[stub_count:]):
+            adj_dups.append((i + 1, row))
+    if len(adj_dups) >= 2 or (len(adj_dups) == 1 and nonempty <= 4 and len(adj_dups) * 2 >= nonempty):
+        sample_row_num, sample_row = adj_dups[0]
+        sample_lbl = " / ".join(c for c in sample_row[:stub_count] if c)
+        raise ValueError(
+            f"汇总表展示 XPT 存在 {len(adj_dups)} 处相邻完全重复的非空数据行（如第 {sample_row_num} 行 {sample_lbl!r}）；"
+            "常见于 SAS DATA 步使用 'if _N_=1 then set ...;' 末尾缺少 'stop;' 导致整表行翻倍，或 MERGE/JOIN 扇出重复，请排查并去重。"
+        )
+    return n_rows
+
+
+def validate_programming_note_change_blocks(
+    data: dict, names: list[str], shell: dict | None, *, allow_all_zero: bool = False,
+) -> int:
+    """Ensure longitudinal tables whose Shell includes Change/Percent Change blocks output them across post-baseline visits."""
+    if allow_all_zero or not isinstance(shell, dict) or not names or _is_listing_shell(shell):
+        return 0
+    from ..specs import extract_programming_note_visits, normalize_visit_text
+
+    pn_visits = extract_programming_note_visits(shell.get("programming_note"))
+    post_visits = [
+        v for v in pn_visits
+        if not re.match(r"^(?:baseline|screening|worst)\b", v, re.I)
+    ]
+    if len(post_visits) < 3:
+        return 0
+    table = shell.get("table") or {}
+    stub_count = max(1, int(table.get("row_label_columns") or 1))
+    stub_cols = names[:min(stub_count, len(names))]
+    shell_stubs = [
+        " ".join(label_text(c) for c in (r.get("cells") or [])[:stub_count]).strip()
+        for r in (table.get("rows") or [])
+        if not r.get("is_header")
+    ]
+    pct_chg_re = re.compile(r"percent(?:\s*\(\s*%\s*\))?\s+change\s+from\s+baseline|%\s*change\s+from\s+baseline", re.I)
+    abs_chg_re = re.compile(r"change\s+from\s+baseline", re.I)
+    shell_has_pct = any(pct_chg_re.search(s) for s in shell_stubs)
+    shell_has_abs = any(abs_chg_re.search(s) and not re.search(r"percent|%", s, re.I) for s in shell_stubs)
+    if not (shell_has_abs or shell_has_pct):
+        return 0
+
+    n_rows = len(data.get(names[0], ()))
+    actual_stubs = [
+        normalize_visit_text(" ".join(label_text(data[c][i]) for c in stub_cols)).strip()
+        for i in range(n_rows)
+    ]
+    actual_abs = sum(1 for s in actual_stubs if abs_chg_re.search(s) and not re.search(r"percent|%", s, re.I))
+    actual_pct = sum(1 for s in actual_stubs if pct_chg_re.search(s))
+    expected_variants = 1 + int(shell_has_abs) + int(shell_has_pct)
+    visit_counts = {}
+    for v in post_visits:
+        pat = re.compile(rf"(?<!\w){re.escape(v.casefold())}(?!\w)")
+        visit_counts[v] = sum(1 for s in actual_stubs if pat.search(s.casefold()))
+
+    stacked_ok = sum(1 for c in visit_counts.values() if c >= expected_variants) >= max(2, len(post_visits) - 1)
+    abs_missing = shell_has_abs and actual_abs < len(post_visits) and not (actual_abs >= 1 and stacked_ok)
+    pct_missing = shell_has_pct and actual_pct < len(post_visits) and not (actual_pct >= 1 and stacked_ok)
+    if abs_missing or pct_missing:
+        thin_visits = [v for v, c in visit_counts.items() if c < expected_variants]
+        sample_v = "、".join(thin_visits[:5]) + (" 等" if len(thin_visits) > 5 else "")
+        kinds = " / ".join(
+            k for k, flag in (("Change from Baseline", abs_missing), ("Percent (%) Change from Baseline", pct_missing)) if flag
+        )
+        raise ValueError(
+            f"Shell 包含 {kinds} 统计子块且 programming_note 列出了 {len(post_visits)} 个基线后访视，"
+            f"但展示 XPT 仅对极少数访视输出了对应变化量子块（如 {sample_v} 缺失变化量子块）；"
+            "请为全部基线后计划访视完整输出 Observed 与变化量子块，切勿只对 Shell 示例访视输出。"
+        )
+    return len(post_visits)
+
+
 def render_report(
     xpt: Path, spec: ReportSpec, pdf: Path, *, shell: dict | None = None,
     layout: dict | None = None, expected: ExpectedReport | None = None,
@@ -1574,9 +1699,10 @@ def render_report(
         data, spec, shell, required_labels=display.get("required_row_labels", ()), annotation=annotation,
     ) if shell else 0
     if shell and not no_data:
-        validate_programming_note_parameters(
-            data, names, shell, schemas, allow_all_zero=bool(display.get("allow_all_zero")),
-        )
+        allow_zero = bool(display.get("allow_all_zero"))
+        validate_no_duplicated_rows(data, names, shell, allow_all_zero=allow_zero)
+        validate_programming_note_parameters(data, names, shell, schemas, allow_all_zero=allow_zero)
+        validate_programming_note_change_blocks(data, names, shell, allow_all_zero=allow_zero)
     group_limits = {}
     if display.get("check_subject_counts") or display.get("percentage_denominator"):
         stub_count = int((shell or {}).get("table", {}).get("row_label_columns") or 1)

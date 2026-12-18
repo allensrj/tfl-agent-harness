@@ -203,6 +203,32 @@ def render_tfl_pdf(data: dict, spec, headers: list[str], pdf: Path, *, shell: di
         for c in range(start_c, end_c):
             span_len_at[(r_idx, c)] = end_c - start_c
 
+    title_meta = (shell or {}).get("title")
+    title_str = title_meta.get("text", "") if isinstance(title_meta, dict) else str(title_meta or "")
+    tnum_str = str((shell or {}).get("table_number") or (title_meta.get("number") if isinstance(title_meta, dict) else "") or "").strip()
+    has_header_n = any(c.header_n is not None for c in spec.columns) or any(
+        re.search(r"\bN\s*=\s*(?:\d+|x+|\{N\})", str(h or ""), re.I) for h in headers
+    )
+    is_listing_table = (not has_header_n) and (
+        bool(re.search(r"\blisting\b", title_str, re.I))
+        or bool(re.match(r"^16\.2(?:\.|$)", tnum_str))
+        or len(names) >= 6
+    )
+    if layout and "wrap_columns" in layout:
+        wrap_cols = {int(c) for c in (layout.get("wrap_columns") or []) if stub_count <= int(c) < len(names)}
+    elif is_listing_table:
+        wrap_cols = set()
+        for col in range(stub_count, len(names)):
+            name = names[col]
+            if any(
+                len(line) >= 18 and len(re.findall(r"[A-Za-z]{3,}", line)) >= 2
+                for value in data[name]
+                for line in str(value if value is not None else "").split("\n")
+            ):
+                wrap_cols.add(col)
+    else:
+        wrap_cols = set()
+
     def _measure_for_scale(fs: float, pad_x: float, min_num: float):
         def w_at(text):
             return sum(pdfmetrics.stringWidth(char, font_for(char), fs) for char in str(text))
@@ -233,7 +259,10 @@ def render_tfl_pdf(data: dict, spec, headers: list[str], pdf: Path, *, shell: di
         scale_ratio = fs / float(FONT_SIZE)
         for col, name in enumerate(names):
             if col < stub_count:
-                smallest = (115.2 if stub_count == 1 else 72.0 if col == 0 else 43.2) * scale_ratio
+                if is_listing_table and stub_count == 1 and len(names) >= 7:
+                    smallest = 60.0 * scale_ratio
+                else:
+                    smallest = (115.2 if stub_count == 1 else 72.0 if col == 0 else 43.2) * scale_ratio
                 longest = col_data_w[col]
                 cap = (201.6 if col == 0 else 118.8) * scale_ratio
                 tokens = (token for value in chain((row[col] for row in bands), data[name])
@@ -241,6 +270,13 @@ def render_tfl_pdf(data: dict, spec, headers: list[str], pdf: Path, *, shell: di
                 token_width = max((w_at(token) + pad_x * 2 + 2.0 for token in tokens), default=0)
                 minimum.append(max(smallest, min(cap, token_width)))
                 preferred.append(max(minimum[-1], min(cap, longest)))
+            elif col in wrap_cols:
+                tokens = (token for value in chain((row[col] for row in bands), data[name])
+                          for token in str(value or "").split())
+                token_width = max((w_at(token) + pad_x * 2 + 2.0 for token in tokens), default=0)
+                col_min = max(min_num, min(140.0 * scale_ratio, token_width), min(72.0 * scale_ratio, col_hdr_tok_w[col]))
+                minimum.append(col_min)
+                preferred.append(max(col_min, min(260.0 * scale_ratio, max(col_data_w[col], col_hdr_w[col]))))
             else:
                 col_min = max(min_num, col_data_w[col], min(72.0 * scale_ratio, col_hdr_tok_w[col]))
                 minimum.append(col_min)
@@ -321,9 +357,11 @@ def render_tfl_pdf(data: dict, spec, headers: list[str], pdf: Path, *, shell: di
         raise ValueError("标题及脚注占用过多页面高度，无法容纳表格")
     timestamp = layout["generated_at"] if layout else datetime.now().astimezone().strftime("%Y-%m-%dT%H:%M:%S")
     resolved = {"template": TEMPLATE_VERSION, "paper": "letter", "orientation": orientation, "font_family": "Times", "font_file": font_file, "font_size": int(font_size) if font_size.is_integer() else font_size, "leading": leading, "titles": titles, "headers": bands, "stub_columns": stub_count, "left_margin": margin, "column_widths": widths, "generated_at": timestamp, "study_id": header, "footnote_placement": "page_bottom" if repeat_notes else "after_table"}
+    if wrap_cols:
+        resolved["wrap_columns"] = sorted(wrap_cols)
 
-    rows = [[paragraph(text, centered=col >= stub_count) for col, text in enumerate(row)] for row in bands]
-    rows += [[paragraph(data[name][i], centered=col >= stub_count, numeric=col >= stub_count) for col, name in enumerate(names)] for i in range(count)]
+    rows = [[paragraph(text, centered=col >= stub_count and col not in wrap_cols) for col, text in enumerate(row)] for row in bands]
+    rows += [[paragraph(data[name][i], centered=col >= stub_count and col not in wrap_cols, numeric=col >= stub_count and col not in wrap_cols) for col, name in enumerate(names)] for i in range(count)]
     header_count = len(bands)
     commands = [("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), pad_x), ("RIGHTPADDING", (0, 0), (-1, -1), pad_x), ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, header_count-1), 1.5), ("BOTTOMPADDING", (0, 0), (-1, header_count-1), 1.5), ("LINEABOVE", (0, 0), (-1, 0), .5, colors.black), ("LINEBELOW", (0, header_count-1), (-1, header_count-1), .5, colors.black)]
     # Explicit repeated parent headings become spanning headers; equal N labels

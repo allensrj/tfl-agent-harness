@@ -612,7 +612,9 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
     if not (source_run_id or reuse or config_only) and used >= limit:
         with store.db:
             store.db.execute("UPDATE task SET state='ESCALATED',updated_at=? WHERE id=?", (now(), task_id))
-        raise HarnessError("ATTEMPT_BUDGET_EXHAUSTED", f"{language.upper()} 本版规格已用完 {limit} 次尝试，请由研究方按表和语言追加额度。",
+        raise HarnessError("ATTEMPT_BUDGET_EXHAUSTED",
+                           f"{language.upper()} 本版规格已用完 {limit} 次尝试，请立即停止提交并向研究方汇报；"
+                           "以下 operator_script 仅供人类研究方在终端手动追加额度，严禁 Agent 自行执行。",
                            operator_script=str(HARNESS_ROOT / "scripts/extend_attempts.py"),
                            operator_args=[str(project.root), task_id, language, spec_hash],
                            limit=limit, used=used, language=language, validated_attempt=last_pass["attempt_id"] if last_pass else None)

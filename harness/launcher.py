@@ -132,6 +132,16 @@ _CLAUDE_STATIC_DENY_RULES = [
 
 _CLAUDE_GUARD_MATCHER = "Bash|Read|Edit|Write|MultiEdit|Glob|Grep|NotebookEdit"
 
+_OPENCODE_BASH_DENY_RULES = {
+    "*extend_attempts.py*": "deny",
+    "*approve_spec*": "deny",
+    "*approve-spec*": "deny",
+    "*harness.cli*": "deny",
+    "*harness.service*": "deny",
+    "*harness/cli.py*": "deny",
+    "*state.sqlite*": "deny",
+}
+
 
 def _harness_python() -> str:
     unix = HARNESS_ROOT / ".venv" / "bin" / "python"
@@ -815,6 +825,16 @@ def prepare_for_agent(
             "enabled": True,
             "timeout": DEFAULT_MCP_TIMEOUT_MS,
         }
+        perm_section = existing.setdefault("permission", {})
+        if not isinstance(perm_section, dict):
+            perm_section = {}
+            existing["permission"] = perm_section
+        bash_perms = perm_section.get("bash")
+        if not isinstance(bash_perms, dict):
+            bash_perms = {}
+        for pattern, effect in _OPENCODE_BASH_DENY_RULES.items():
+            bash_perms.setdefault(pattern, effect)
+        perm_section["bash"] = bash_perms
         _atomic_write_text(opencode_json, json.dumps(existing, ensure_ascii=False, indent=2) + "\n")
         oc_skill = sync_managed_skill(study / ".opencode" / "skills" / "tfl-workflow", force=force_skill)
         agents_skill = sync_managed_skill(study / ".agents" / "skills" / "tfl-workflow", force=force_skill)

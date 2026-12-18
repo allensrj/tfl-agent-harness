@@ -88,6 +88,7 @@ SAS 宏变量在单引号内不展开。宏内写 `libname out xport "/work/outp
 - **提前声明字符长度与去空格**：每个 DATA 步（包含元数据/行框架/映射表如 `work.spec`）第一行必须先声明所有字符变量长度（如 `length PARAMCD $20 CAT $40 col0-col5 $200;`），避免首个短赋值把后续长值截断（如 `'NORMAL'→'NOR'`、`'SYSBP'→'SYS'`、`'NE'→$2` 截断 SD）；严禁写 `var1 || ' (' || var2` 或 `cats(..., ' ', ...)`（`||` 保留定长空格，`cats` 吞掉空格导致 `2/86` 粘连为 `2/862`），优先直接调用 `%tfl_fmt_meansd` / `%tfl_fmt_minmax` / `%tfl_fmt_npct` / `%tfl_fmt_ratio_npct`；**绝对不要用 `best12.` 格式化连续统计量**（吞尾零）。
 - **`%tfl_precision` 仅传入原始观察值 `AVAL`**：严禁将派生 `CHG`/`PCHG` 叠进 `%tfl_precision` 输入，否则浮点减法尾差会把 `d` 误抬高 1 位导致 R/SAS 精度不一致。
 - **语法注意**：OpenSAS 不支持 `notmissing()`（用 `not missing()`）；`PROC TRANSPOSE` 中 `PREFIX=V` 是 PROC 选项而非独立语句；`ID` 和 `VAR` 才是独立语句。
+- **`if _N_=1 then set ...;` 必须配 `stop;`**：DATA 步若仅用 `if _N_=1 then set work.header;` 读入单行数据集且内部用多条 `output;` 构造行框架（无其他 `set`/`merge`），末尾**必须写 `stop;`**（或改为无条件 `set work.header;`），否则 OpenSAS 会多执行一轮循环导致整表行静默翻倍（如 21 行变 42 行）。
 - **空行标签用空串 `""` 而非缺失符 `.`**：分组续行或空行标签列必须声明为字符并赋值 `""`，严禁写入 SAS 数值缺失符 `.`；`RETAIN` 语句中不能写 `$200` 长度说明（长度写在 `LENGTH`）。
 - **避开不支持语法**：OpenSAS 不支持 `INPUT` 的 `&` 修饰符（用 DATA 步显式赋值加 `output` 构造元数据行框架），避免二维数组如 `array dn{3,4}` 与跨维度逗号参数传宏（改用一维数组或数据集 `MERGE`）。
 - **大数据集先筛后算防 OOM**：读取 `ADLB` 等大型数据集时，在第一个 DATA 步尽早用 `where` 筛选目标 `PARAMCD` 与人群，并 `keep` 必要变量后再做汇总与转置。

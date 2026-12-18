@@ -17,8 +17,9 @@ from harness.reused.program_header import (
 )
 from harness.reused.rounding_rules import ROUNDING_RULE_SPEC
 from harness.reused.sas_reports import (
-    DisplayMismatch, ReportSpec, _report_headers, align_spec_columns, static_sas,
-    validate_cell_patterns, validate_display_row_labels, validate_programming_note_parameters,
+    DisplayMismatch, ReportSpec, _report_headers, align_spec_columns, render_report, static_sas,
+    validate_cell_patterns, validate_display_row_labels, validate_no_duplicated_rows,
+    validate_programming_note_change_blocks, validate_programming_note_parameters,
     validate_summary_blocks_by_columns,
 )
 from harness.reused.statistical_checks import check_percentage, check_statistical_relationships
@@ -629,3 +630,170 @@ def test_programming_note_plural_visits_and_parameter_coverage():
     warns = annotation_warnings(partial_spec, schemas, task={"shell": lab_shell, "tracker": {}})
     assert any("Week 4" in w and "End of Treatment" in w for w in warns), warns
     assert any("ALB" in w and "AST" in w for w in warns), warns
+
+
+def test_opensas_if_n_eq_1_without_stop_and_duplicated_row_guards():
+    bad_sas = (
+        "data work.rows;\n"
+        "  length col0 $200;\n"
+        "  if _N_=1 then set work.header;\n"
+        "  ROWID=1; col0='Randomized'; output;\n"
+        "run;\n"
+    )
+    assert any("stop;" in e and "静默翻倍" in e for e in static_sas(bad_sas))
+    good_stop = bad_sas.replace("run;", "  stop;\nrun;")
+    assert static_sas(good_stop) == []
+    good_two_sets = (
+        "data work.x;\n"
+        "  if _N_=1 then set work.header;\n"
+        "  set work.body;\n"
+        "run;\n"
+    )
+    assert static_sas(good_two_sets) == []
+
+    summary_shell = {"table_number": "14.1.1", "title": {"text": "Subject Disposition"}, "table": {"row_label_columns": 1}}
+    dup_data = {
+        "COL0": ["Randomized", "Randomized", "Treated", "Treated"],
+        "COL1": ["86", "86", "86 (100)", "86 (100)"],
+    }
+    with pytest.raises(ValueError, match=r"2 处相邻完全重复的非空数据行"):
+        validate_no_duplicated_rows(dup_data, ["COL0", "COL1"], summary_shell)
+    clean_data = {"COL0": ["Randomized", "Treated"], "COL1": ["86", "86 (100)"]}
+    assert validate_no_duplicated_rows(clean_data, ["COL0", "COL1"], summary_shell) == 2
+    listing_shell = {"table_number": "16.2.7.1", "title": {"text": "Adverse Events Listing"}, "table": {"row_label_columns": 1}}
+    assert validate_no_duplicated_rows(dup_data, ["COL0", "COL1"], listing_shell) == 0
+    assert validate_no_duplicated_rows(dup_data, ["COL0", "COL1"], summary_shell, allow_all_zero=True) == 0
+
+
+def test_programming_note_change_blocks_guard():
+    wt_shell = {
+        "table_number": "14.3.3.2",
+        "title": {"text": "Body Weight over Time"},
+        "programming_note": "Include Baseline, Weeks 2, 4, 6, 8 and End of Treatment (AVISITN = 99).",
+        "table": {
+            "row_label_columns": 2,
+            "rows": [
+                {"is_header": True, "cells": ["Parameter", "Visit / Statistic", "Placebo (N=86)"]},
+                {"cells": ["Weight (kg)", "Baseline", ""]},
+                {"cells": ["", "Week 8", ""]},
+                {"cells": ["", "Week 8 Change from Baseline", ""]},
+                {"cells": ["", "Week 8 Percent (%) Change from Baseline", ""]},
+            ],
+        },
+    }
+    truncated = {
+        "P": ["Weight (kg)"] + [""] * 7,
+        "V": ["Baseline", "Week 2", "Week 4", "Week 6", "Week 8", "Week 8 Change from Baseline", "Week 8 Percent (%) Change from Baseline", "End of Treatment"],
+        "C1": ["", "62.1", "62.2", "62.3", "62.4", "0.3", "0.5", "62.5"],
+    }
+    with pytest.raises(ValueError, match=r"Change from Baseline / Percent \(%\) Change from Baseline"):
+        validate_programming_note_change_blocks(truncated, ["P", "V", "C1"], wt_shell)
+    assert validate_programming_note_change_blocks(truncated, ["P", "V", "C1"], wt_shell, allow_all_zero=True) == 0
+
+    # Complete per-visit layout passes
+    visits = ["Week 2", "Week 4", "Week 6", "Week 8", "End of Treatment"]
+    full_v = ["Baseline"]
+    for v in visits:
+        full_v.extend([v, f"{v} Change from Baseline", f"{v} Percent (%) Change from Baseline"])
+    full = {"P": ["Weight (kg)"] + [""] * (len(full_v) - 1), "V": full_v, "C1": ["62.0"] * len(full_v)}
+    assert validate_programming_note_change_blocks(full, ["P", "V", "C1"], wt_shell) == 5
+
+    # Stacked-section layout (Observed -> Change from Baseline -> Percent Change from Baseline) also passes
+    stacked_v = ["Baseline", *visits, "Change from Baseline", *visits, "Percent (%) Change from Baseline", *visits]
+    stacked = {"P": ["Weight (kg)"] + [""] * (len(stacked_v) - 1), "V": stacked_v, "C1": ["62.0"] * len(stacked_v)}
+    assert validate_programming_note_change_blocks(stacked, ["P", "V", "C1"], wt_shell) == 5
+
+
+def test_wide_listing_pdf_wraps_prose_columns_and_order_conflict_names_pair(tmp_path):
+    import pandas as pd
+    import pyreadstat
+    from harness.launcher import prepare_for_agent
+
+    # 1. Wide 8-column Listing 16.2.7.1 with 130-char SOC/PT/Verbatim renders cleanly without overflow
+    xpt = tmp_path / "ae_listing.xpt"
+    df = pd.DataFrame({
+        "C1": ["Participant ID 01-701-1015 Actual treatment Placebo Age / Sex / Race 63 / F / W", "1", "2"],
+        "C2": [
+            "",
+            "GENERAL DISORDERS AND ADMINISTRATION SITE CONDITIONS / APPLICATION SITE ERYTHEMA / APPLICATION SITE ERYTHEMA",
+            "SKIN AND SUBCUTANEOUS TISSUE DISORDERS / PRURITUS GENERALISED / GENERALIZED PRURITUS",
+        ],
+        "C3": ["", "2014-01-03 (2) / 2014-01-20 (19)", "2014-02-01 (31) / 2014-02-10 (40)"],
+        "C4": ["", "Y", "Y"],
+        "C5": ["", "MILD", "MODERATE"],
+        "C6": ["", "N", "N"],
+        "C7": ["", "PROBABLE", "POSSIBLE"],
+        "C8": ["", "NOT RECOVERED/NOT RESOLVED", "RECOVERED/RESOLVED"],
+    })
+    pyreadstat.write_xport(df, str(xpt), table_name="FINAL", file_format_version=5)
+    listing_shell = {
+        "table_number": "16.2.7.1",
+        "title": {"number": "16.2.7.1", "text": "Adverse Events", "population": "Safety Population"},
+        "table": {
+            "row_label_columns": 1,
+            "columns": [
+                {"header": "AE No."},
+                {"header": "System Organ Class / Preferred Term / Reported Term"},
+                {"header": "Start / End Date (Study Day)"},
+                {"header": "TEAE"},
+                {"header": "Severity"},
+                {"header": "SAE"},
+                {"header": "Relationship"},
+                {"header": "Outcome"},
+            ],
+            "rows": [
+                {"is_header": True, "cells": ["AE No.", "System Organ Class / Preferred Term / Reported Term", "Start / End Date (Study Day)", "TEAE", "Severity", "SAE", "Relationship", "Outcome"]},
+                {"cells": ["xx", "xxxx", "YYYY-MM-DD (xx)", "x", "xxxx", "x", "xxxx", "xxxx"]},
+            ],
+        },
+    }
+    spec = ReportSpec.model_validate({
+        "title": "Adverse Events",
+        "columns": [
+            {"name": "C1", "label": "AE No."},
+            {"name": "C2", "label": "System Organ Class /\nPreferred Term /\nReported Term"},
+            {"name": "C3", "label": "Start / End Date\n(Study Day)"},
+            {"name": "C4", "label": "TEAE"},
+            {"name": "C5", "label": "Severity"},
+            {"name": "C6", "label": "SAE"},
+            {"name": "C7", "label": "Relationship"},
+            {"name": "C8", "label": "Outcome"},
+        ],
+    })
+    out_pdf = tmp_path / "listing20.pdf"
+    res = render_report(xpt, spec, out_pdf, shell=listing_shell)
+    assert res["layout"]["pages"] >= 1
+    assert res["layout"]["wrap_columns"] == [1, 7]
+    # Saved layout round-trip also succeeds
+    out_pdf2 = tmp_path / "listing20_replay.pdf"
+    res2 = render_report(xpt, spec, out_pdf2, shell=listing_shell, layout=res["layout"])
+    assert res2["layout"]["pages"] == res["layout"]["pages"]
+
+    # 2. required_row_labels order-conflict message names the exact inverted pair
+    sh_ord = {
+        "table": {
+            "row_label_columns": 1,
+            "rows": [
+                {"is_header": True, "cells": ["Parameter", "Arm"]},
+                {"cells": ["Hematology", ""]},
+                {"cells": ["Basophils (GI/L)", "10"]},
+                {"cells": ["Chemistry", ""]},
+            ],
+        }
+    }
+    data_ord = {"P": ["Hematology", "Basophils (GI/L)", "Chemistry"], "A": ["", "10", ""]}
+    with pytest.raises(ValueError, match=r"'Basophils \(GI/L\)' .*'Chemistry'"):
+        validate_display_row_labels(
+            data_ord, ["P", "A"], sh_ord,
+            required_labels=["Hematology", "Chemistry", "Basophils (GI/L)"],
+        )
+
+    # 3. OpenCode prepare_for_agent writes hard permission.bash deny rules for extend_attempts.py and state.sqlite
+    study_dir = tmp_path / "oc_study"
+    study_dir.mkdir()
+    prepare_for_agent("opencode", study_dir)
+    import json
+    oc_cfg = json.loads((study_dir / "opencode.json").read_text(encoding="utf-8"))
+    assert oc_cfg["permission"]["bash"]["*extend_attempts.py*"] == "deny"
+    assert oc_cfg["permission"]["bash"]["*state.sqlite*"] == "deny"
+    assert oc_cfg["permission"]["bash"]["*harness.cli*"] == "deny"
