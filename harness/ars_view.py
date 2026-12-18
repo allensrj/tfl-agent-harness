@@ -11,6 +11,7 @@ import json
 import re
 from typing import Any
 
+from .reused.shell_parser import output_kind
 from .common import canonical, digest
 from .row_definitions import shell_rows_with_ids
 from .specs import shell_for_display
@@ -784,7 +785,7 @@ def build_study_ars_bundle(study_id: str, tasks: list[dict]) -> dict[str, Any]:
         ars_output = {
             "id": output_id,
             "version": ARS_STANDARD_VERSION,
-            "name": f"Table {tnum}",
+            "name": f"{output_kind(shell)} {tnum}",
             "label": title,
             "categoryIds": [str(annotation.get("family") or "General")],
             "fileSpecifications": [
@@ -796,7 +797,7 @@ def build_study_ars_bundle(study_id: str, tasks: list[dict]) -> dict[str, Any]:
                     "order": 1,
                     "display": {
                         "id": f"DISP_{_slug(tid)}",
-                        "name": f"Table {tnum}",
+                        "name": f"{output_kind(shell)} {tnum}",
                         "displayTitle": title,
                         "displaySections": display_sections,
                     },
@@ -805,7 +806,7 @@ def build_study_ars_bundle(study_id: str, tasks: list[dict]) -> dict[str, Any]:
         }
         ars_outputs.append(ars_output)
         toc_items.append({
-            "name": f"Table {tnum} - {title}",
+            "name": f"{output_kind(shell)} {tnum} - {title}",
             "order": order_idx,
             "level": 1,
             "outputId": output_id,
@@ -816,13 +817,13 @@ def build_study_ars_bundle(study_id: str, tasks: list[dict]) -> dict[str, Any]:
         table_gfs = [gf_col, *row_grouping_refs]
         per_table_ars[tid] = _strip_private({
             "id": f"RE_{_slug(study_id, 'STUDY')}_{_slug(tid)}",
-            "name": f"{study_id} · Table {tnum}",
+            "name": f"{study_id} · {output_kind(shell)} {tnum}",
             "version": ARS_STANDARD_VERSION,
             "referenceDocuments": [
                 {"id": "DOC_SHELL", "name": str(shell.get("source_document") or "shell.docx")},
                 {"id": "DOC_SPEC", "name": f"shell_annotation:{tid}"},
             ],
-            "mainListOfContents": {"name": f"Table {tnum}", "contentsList": {"listItems": [toc_items[-1]]}},
+            "mainListOfContents": {"name": f"{output_kind(shell)} {tnum}", "contentsList": {"listItems": [toc_items[-1]]}},
             "analysisSets": [as_obj],
             "dataSubsets": task_subset_objs,
             "analysisGroupings": table_gfs,

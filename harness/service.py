@@ -28,7 +28,7 @@ from .work_context import VALID_DETAILS, project_task_package
 
 LANGUAGES = ("r", "sas")
 # Bump when the deterministic output rules change. Missing versions require revalidation.
-VALIDATOR_VERSION = "2.4"
+VALIDATOR_VERSION = "2.5"
 _UI_ONLY_FILES = frozenset({"review.py", "review_page.py", "annotation_archive.py", "mcp_server.py", "launcher.py"})
 
 
@@ -485,7 +485,7 @@ def _previous_execution(reports, key, task_dir, language, sections):
 
 
 def submit(project, store, task_id, spec_hash, code=None, program_path=None, host_context=None, *,
-           language="r", report_spec=None, additional_reports=..., source_run_id=None, preflight_only=False):
+           language="r", report_spec=None, additional_reports=..., source_run_id=None, preflight_only=False, source_model=None):
     from pydantic import ValidationError
 
     from .reused.r_static import run_static_r_checks
@@ -534,12 +534,16 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
     config = {"report_spec": report_spec, "additional_reports": additional_reports} if use_report_spec else {}
     if len(canonical(config).encode()) > 1024 * 1024:
         raise HarnessError("INVALID_REPORT_CONFIG", "报告配置不得超过 1 MiB。", errors=["report_spec / additional_reports 超限"])
+    expected_model = source_model if source_run_id else (host_context or {}).get("model")
     sas_reports = []
     if language == "sas":
-        static, sas_reports = sas_workflow.prepare(code, config, task, expectations, require_header=True)
+        static, sas_reports = sas_workflow.prepare(
+            code, config, task, expectations, require_header=True, expected_model=expected_model,
+        )
     elif use_report_spec:
         static = run_static_r_checks(
-            code, task_id=task_id, require_header=True, expected_orientation=PDF_ORIENTATION, report_spec_mode=True, task_payload=task["payload"],
+            code, task_id=task_id, require_header=True, expected_model=expected_model,
+            expected_orientation=PDF_ORIENTATION, report_spec_mode=True, task_payload=task["payload"],
         )
         spec_errors, sas_reports = sas_workflow.prepare_report_spec(config, task, expectations)
         if spec_errors:
@@ -549,7 +553,10 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
             static["counts"]["error"] += len(spec_errors)
             static["status"] = "error"
     else:
-        static = run_static_r_checks(code, task_id=task_id, require_header=True, expected_orientation=PDF_ORIENTATION, task_payload=task["payload"])
+        static = run_static_r_checks(
+            code, task_id=task_id, require_header=True, expected_model=expected_model,
+            expected_orientation=PDF_ORIENTATION, task_payload=task["payload"],
+        )
         primary = expectations.reports["primary"] if expectations else None
         needs_variants = expectations and (
             set(expectations.reports) != {"primary"} or primary.analysis_method or primary.parameter
@@ -567,7 +574,7 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
     rules = rule_checks.rules_for(task["spec"], task["payload"])
     if rules and not static["counts"]["error"]:
         provided = {name for name, _, _ in sas_reports} if use_report_spec else {"primary"}
-        missing = {cell.section for cell in rules.cells} - provided
+        missing = {rule.section for rule in [*rules.cells, *rules.categories]} - provided
         if missing:
             raise HarnessError("INVALID_REPORT_CONFIG", f"缺少获批核验分节 {sorted(missing)}。")
     if preflight_only:
@@ -582,7 +589,7 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
     implementation = implementation_hash()
     fingerprint = digest({"snapshot": task["snapshot"], "spec_hash": spec_hash, "language": language,
                           "execution": project.config["execution"], "environment": environment,
-                          "implementation": implementation, "report_config": config,
+                          "implementation": implementation, "report_config": config, "author_model": expected_model,
                           "acceptance_sha256": acceptance_hash})
     code_hash = digest(code)
     reports = attempts_for(store.attempts(task_id), task, language)
@@ -630,6 +637,7 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
               "status": "AUTO_CHECK_FAILED", "fingerprint": fingerprint,
               "language": language, "static": static, "environment": environment, "attempt_directory": str(directory),
               "host_context": host_context or {"host": "local-cli"}, "source_run_id": source_run_id,
+              "author_model": expected_model,
               "validated_attempt": last_pass["attempt_id"] if last_pass else None,
               "execution_key": execution_key, "config_only": config_only,
               "render_source": reuse["attempt_id"] if reuse else None,
@@ -788,7 +796,8 @@ def revalidate(project, store, task_id, language, host_context):
             if item.get("report_spec") is not None:
                 item["report_spec"]["orientation"] = PDF_ORIENTATION
     return submit(project, store, task_id, task["spec_hash"], code=code, language=language,
-                  host_context=host_context, source_run_id=report["attempt_id"], **config)
+                  host_context=host_context, source_run_id=report["attempt_id"],
+                  source_model=report.get("author_model", (report.get("host_context") or {}).get("model")), **config)
 
 
 def select_tasks(tasks, ids):
@@ -928,6 +937,11 @@ def merge(project, store, task_ids=None, *, language="r", require_match=False):
         })
         entries.append({"tfl_id": task["id"], "attempt_id": report["attempt_id"], "report_id": "primary",
                         "unresolved_placeholders": sorted(placeholders),
+                        "statistical_warnings": [i["message"] for stage in ("static", "output_check")
+                                                 for i in report.get(stage, {}).get("issues", [])
+                                                 if i.get("severity") == "warning" and
+                                                 (i.get("check") or i.get("category")) in
+                                                 {"statistical_review", "sas_format"}],
                         "latest_attempt": reports[-1]["attempt_id"], "latest_status": reports[-1]["status"],
                         "approved_rule_checks": report["output_check"].get("approved_rule_checks", {"status": "not_configured"}),
                         "pdf_sha256": artifact["sha256"], "pages": len(source_pages),
@@ -966,6 +980,7 @@ def merge(project, store, task_ids=None, *, language="r", require_match=False):
                   "cover_pages": cover_pages, "toc_pages": cover_pages,
                   "comparison": comparison, "validator_version": VALIDATOR_VERSION, "note": "正式发布前仍需审阅。"}
         bundle["review_pending"] = {
+            "statistical_warnings": [e["tfl_id"] for e in entries if e["statistical_warnings"]],
             "placeholders": [e["tfl_id"] for e in entries if e["unresolved_placeholders"]],
             "independent_qc": [e["tfl_id"] for e in entries if e["statistical_acceptance"] != "passed"],
             "rule_checks": [e["tfl_id"] for e in entries if e["approved_rule_checks"]["status"] != "passed"],

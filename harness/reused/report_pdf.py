@@ -25,6 +25,7 @@ from reportlab.platypus import BaseDocTemplate, Frame, LongTable, PageBreak, Pag
 
 from ..specs import PDF_ORIENTATION
 from .row_labels import label_text
+from .shell_parser import output_kind
 
 TEMPLATE_VERSION = "r-reporter-v2"
 FONT_SIZE = 10
@@ -95,7 +96,7 @@ def report_title_text(text: str, shell: dict | None) -> str:
     _, number, population = _title_context(shell)
     text = text.strip()
     if number:
-        text = re.sub(r"^\s*(?:Table\s*)?" + re.escape(number) + r"(?=\s|[:.\-]|$)\s*[:.\-]?\s*", "", text, flags=re.I)
+        text = re.sub(r"^\s*(?:(?:Table|Listing|Figure)\s*)?" + re.escape(number) + r"(?=\s|[:.\-]|$)\s*[:.\-]?\s*", "", text, flags=re.I)
     if population:
         text = re.sub(r"\(\s*" + re.escape(population) + r"\s*\)", "", text, flags=re.I)
         text = re.sub(
@@ -114,7 +115,7 @@ def title_lines(spec, shell: dict | None) -> list[str]:
         text += f" - {method}"
     if spec.parameter and spec.parameter.casefold() not in text.casefold():
         text += f" - {spec.parameter}"
-    return [value for value in [f"Table {number}" if number else "", text, population] if value]
+    return [value for value in [f"{output_kind(shell)} {number}" if number else "", text, population] if value]
 
 
 def header_rows(headers: list[str], spec, shell: dict | None, stub_count: int) -> list[list[str]]:
@@ -203,17 +204,10 @@ def render_tfl_pdf(data: dict, spec, headers: list[str], pdf: Path, *, shell: di
         for c in range(start_c, end_c):
             span_len_at[(r_idx, c)] = end_c - start_c
 
-    title_meta = (shell or {}).get("title")
-    title_str = title_meta.get("text", "") if isinstance(title_meta, dict) else str(title_meta or "")
-    tnum_str = str((shell or {}).get("table_number") or (title_meta.get("number") if isinstance(title_meta, dict) else "") or "").strip()
     has_header_n = any(c.header_n is not None for c in spec.columns) or any(
         re.search(r"\bN\s*=\s*(?:\d+|x+|\{N\})", str(h or ""), re.I) for h in headers
     )
-    is_listing_table = (not has_header_n) and (
-        bool(re.search(r"\blisting\b", title_str, re.I))
-        or bool(re.match(r"^16\.2(?:\.|$)", tnum_str))
-        or len(names) >= 6
-    )
+    is_listing_table = not has_header_n and (output_kind(shell) == "Listing" or len(names) >= 6)
     if layout and "wrap_columns" in layout:
         wrap_cols = {int(c) for c in (layout.get("wrap_columns") or []) if stub_count <= int(c) < len(names)}
     elif is_listing_table:

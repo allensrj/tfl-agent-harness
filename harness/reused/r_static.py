@@ -992,10 +992,10 @@ def _check_r_haven_date_origin(code_no_comments: str) -> list[Issue]:
 
 def run_static_r_checks(
     code: str, expected_orientation: str | None = None, *, report_spec_mode: bool = False,
-    task_payload: dict | None = None, require_header: bool = False, task_id: str | None = None,
+    task_payload: dict | None = None, require_header: bool = False, task_id: str | None = None, expected_model=None,
 ) -> dict[str, Any]:
     """Return deterministic R issues and a conservative summary status."""
-    issues = validate_program_header(code, "r", task_id=task_id) if require_header else []
+    issues = validate_program_header(code, "r", task_id=task_id, expected_model=expected_model) if require_header else []
     if not code.strip():
         issues.append(
             _issue("error", "content", 1, "R 程序为空。", "提供待检查的 R 代码。")
@@ -1040,6 +1040,18 @@ def run_static_r_checks(
     issues.extend(_check_observed_catalog(code_no_comments, task_payload))
     issues.extend(_check_sas_char_is_na(code_no_comments, task_payload))
     issues.extend(_check_lazy_closure_factory(masked_code))
+    if re.search(r"\b(?:head|slice_head|top_n)\s*\(", masked_code):
+        from .statistical_checks import _AE_PLACEHOLDER_RE
+        shell = (task_payload or {}).get("shell") or {}
+        table = shell.get("table") or {}
+        stubs = int(table.get("row_label_columns") or 1)
+        if (any(_AE_PLACEHOLDER_RE.fullmatch(str(c).strip()) for row in table.get("rows", [])
+                for c in row.get("cells", [])[:stubs])
+                and not re.search(r"\b(?:top|first)\s+\d+\b", str(shell.get("title")) + " " +
+                                  str(shell.get("programming_note")), re.I)):
+            issues.append(_issue("warning", "statistical_review", None,
+                                 "动态分类表使用了截取函数，请检查是否仅保留前几项或把剩余类别合并到末项。",
+                                 "按获批筛选条件和未舍入阈值展开全部类别，Shell 示例行数不限定输出行数。"))
     issues.extend(_check_r_haven_date_origin(code_no_comments))
     if not report_spec_mode:
         issues.extend(_check_reporter_api(code_no_comments, masked_code))

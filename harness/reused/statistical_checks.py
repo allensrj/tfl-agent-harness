@@ -318,7 +318,12 @@ def check_statistical_relationships(data, columns, shell, display, *, group_limi
             if match := RATIO.fullmatch(value):
                 checked += 1
                 numerator, denominator = map(int, match.groups()[:2])
-                check_percentage(numerator, denominator, match[3], f"第 {line} 行")
+                if (display.get("check_subject_counts") and limit is not None and denominator > limit
+                        and not _EVENT_ONLY_LABEL.fullmatch(labels.strip())
+                        and not re.search(r"\b(?:person[- ]years?|observations?|assessments?|visits? with data)\b", labels, re.I)):
+                    raise ValueError(f"{column} 第 {line} 行受试者分母 {denominator} 超过表头 N={limit}。"
+                                     "检查重复连接、受试者去重和参数/访视键。")
+                check_percentage(numerator, denominator, match[3], f"{column} 第 {line} 行")
         is_n = any(str(label or "").strip().casefold() == "n" for label in row[:stubs])
         is_non_additive = not is_n and bool(NON_ADDITIVE_LABEL.search(labels))
         if blocks and not is_non_additive and (has_category_total or shift_partition):

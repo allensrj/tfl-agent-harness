@@ -53,7 +53,7 @@ def validate_ironclad_percentage(n, denominator, printed, location):
     if int(n) != n or int(denominator) != denominator:
         raise ValueError(f"{location} subject counts must be integers.")
     n, denominator = int(n), int(denominator)
-    if n < 0 or denominator < 0 or (denominator and n > denominator):
+    if n < 0 or denominator < 0 or n > denominator:
         raise ValueError(f"{location} invalid subject count {n}/{denominator}.")
     if denominator == 0:
         expected = "NE"

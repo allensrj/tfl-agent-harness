@@ -568,13 +568,14 @@ def check_outputs(directory: Path, task: dict, spec: dict, *, acceptance=None) -
         )
         validate_cell_patterns(data, display_cols, shell, direct_reporter=True)
         check_display_rows(reader, data, shell, required_labels=spec["display"].get("required_row_labels", ()), annotation=spec)
-        if not is_no_data_display(data, display_cols):
+        no_data = is_no_data_display(data, display_cols)
+        if not no_data:
             allow_zero = bool(spec["display"].get("allow_all_zero"))
             validate_nonblank_data_columns(data, display_cols, shell, allow_all_zero=allow_zero)
             validate_no_duplicated_rows(data, display_cols, shell, allow_all_zero=allow_zero)
             validate_programming_note_parameters(data, display_cols, shell, task.get("schemas"), allow_all_zero=allow_zero)
             validate_programming_note_change_blocks(data, display_cols, shell, allow_all_zero=allow_zero)
-        if spec["display"].get("allow_all_zero") and is_no_data_display(data, display_cols):
+        if spec["display"].get("allow_all_zero") and no_data:
             issues = [issue for issue in issues if issue["check"] != "missing_programming_note_visits"]
         pdf_headers, pdf_limits = _extract_pdf_header_ns(reader, display_cols, stub_count, shell.get("table"))
         for idx in sorted(required_header_ns(shell.get("table", {}))):
@@ -587,6 +588,10 @@ def check_outputs(directory: Path, task: dict, spec: dict, *, acceptance=None) -
                 schemas=task.get("schemas"), allow_all_zero=bool(spec["display"].get("allow_all_zero")),
             )
         group_limits = pdf_limits if (spec["display"].get("check_subject_counts") or spec["display"].get("percentage_denominator")) else None
+        from .reused.display_diagnostics import display_diagnostics
+        if not no_data:
+            for message in display_diagnostics(data, display_cols, shell, spec["display"], group_limits, annotation=spec):
+                issues.append({"check": "statistical_review", "severity": "warning", "message": message})
         relationships = check_statistical_relationships(data, display_cols, shell, spec["display"], group_limits=group_limits)
         summary_blocks = validate_summary_blocks_by_columns(
             data, display_cols, shell, group_limits=group_limits,

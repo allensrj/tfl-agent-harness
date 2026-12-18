@@ -189,6 +189,14 @@ def _annotation_projection(
     }
     if not package["spec"]:
         result["spec_template"] = package["spec_template"]
+        result["annotation_examples"] = {
+            "note": "仅示意字段结构，请按实际材料填写。动态分类应按全部符合条件的类别展开，不按示例行数截断。",
+            "filter_variables": [{"dataset": "DS", "variable": "FLAG", "reason": "分析人群",
+                                  "condition": {"op": "eq", "variable": "FLAG", "value": "Y"}}],
+            "sources": [{"field": "population", "source": "SHELL", "location": "段落位置", "quote": "原文"}],
+            "analysis.qc_rules": {"cohorts": {"eligible": {"dataset": "DS", "filters": {"FLAG": ["Y"]}}},
+                                  "categories": [{"cohort": "eligible", "variable": "CATEGORY", "stub": 1}]},
+        }
     if "previous_shell_annotation" in package:
         result["previous_shell_annotation"] = package["previous_shell_annotation"]
     if "supplemental_evidence" in package:

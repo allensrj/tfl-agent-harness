@@ -592,7 +592,7 @@ def template(task: dict) -> dict:
     has_header_n = _shell_has_header_n(task.get("shell"))
     result = {"schema_version": "1.0", "tfl_id": task["id"], "family": task["category"],
             "analysis": {"datasets": task["datasets"], "subject_key": "USUBJID", "count_unit": "",
-                         "population": {"dataset": dataset, "variable": None, "description": ""},
+                         "population": {"dataset": dataset, "variable": None, "values": [], "description": ""},
                          "treatment": {"dataset": dataset, "variable": ""}, "denominator": "", "methods": "",
                          "missing_rule": "", "total_rule": ""},
             "display": {"title": task["shell"]["title"]["text"], "orientation": PDF_ORIENTATION,

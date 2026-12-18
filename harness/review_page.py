@@ -7,6 +7,7 @@ from hashlib import sha256
 from html import escape
 
 from .ars_view import build_study_ars_bundle, human_condition
+from .reused.shell_parser import output_kind
 from .common import safe_id
 from .shell_annotation import review_fields
 
@@ -647,7 +648,15 @@ def render_rule_checks(analysis, shell):
             conditions.append(values(cohort["treatment_variables"]) + " 任一命中 " + values(cohort["treatment_values"]))
         cohorts.append(f'<dl class="count-item"><dt>{escape(name)}</dt><dd>{escape("，".join(conditions))}</dd></dl>')
     rows = []
-    for cell in rules["cells"]:
+    for category in rules.get("categories", []):
+        threshold = (f"（未舍入发生率 ≥ {category['min_percent']}%）"
+                     if category.get("min_percent") is not None else "")
+        column = f"第 {category['column']} 列去重人数" if category.get("column") else "仅核对覆盖"
+        parts = [category.get("section", "primary"), f"标签列 {category.get('stub', 1)}",
+                 column, f"{category['variable']} 非空分类覆盖{threshold}",
+                 category["cohort"], category.get("denominator_ref") or "—"]
+        rows.append("<tr>" + "".join(f"<td>{escape(str(v))}</td>" for v in parts) + "</tr>")
+    for cell in rules.get("cells", []):
         col = cell["column"]
         hdr = headers[col-1].get("header", "") if 0 < col <= len(headers) else ""
         rid = cell.get("row_id")
@@ -817,7 +826,7 @@ def render_task(
         export_btn = f'<a class="btn-export subtle" href="{escape(f"{review_path}/ars/{raw_tid}.json?download=1", quote=True)}">导出本表 ARS JSON</a>'
 
     return f"""<article id="{task_id}"{initial_class}><section class="table-title">
-      <div><div class="mono">Table {escape(payload["number"])} · {escape(ars_view["ars_ids"]["analysis_id"])}</div>
+      <div><div class="mono">{output_kind(payload.get("shell"))} {escape(payload["number"])} · {escape(ars_view["ars_ids"]["analysis_id"])}</div>
       <h2>{escape(payload["number"])} · {escape(annotation["display"]["title"])}</h2></div>
       <div class="title-meta">{export_btn}<span class="pill {style}">{escape(status)}</span></div>
       </section>{form}<section class="panels">{"".join(parts)}</section>

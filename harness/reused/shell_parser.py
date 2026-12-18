@@ -25,6 +25,26 @@ from docx.table import Table
 from docx.text.paragraph import Paragraph
 
 
+def output_kind(shell: dict | None) -> str:
+    """Prefer the parsed heading. Older snapshots did not persist tfl_type."""
+    shell = shell or {}
+    kind = str(shell.get("tfl_type") or "").strip().capitalize()
+    if kind in {"Table", "Figure", "Listing"}:
+        return kind
+    raw = re.match(r"\s*(Table|Figure|Listing)\b", shell.get("raw_title") or "", re.I)
+    if raw:
+        return raw[1].capitalize()
+    title = shell.get("title") or {}
+    text = title.get("text", "") if isinstance(title, dict) else str(title)
+    # Legacy snapshots may have only the participant-level column headings.
+    columns = (shell.get("table") or {}).get("columns") or []
+    first = columns[0].get("header", "") if columns else ""
+    if re.search(r"\blisting\b", text or "", re.I) or re.fullmatch(
+            r"\s*(?:(?:participant|subject|patient)\s+(?:id|identifier)|(?:u)?subjid)\s*", first or "", re.I):
+        return "Listing"
+    return "Table"
+
+
 TABLE_RE = re.compile(
     r"^\s*(Table|Figure|Listing)\s+(\d+(?:[.\-]\d+)+(?:[A-Za-z](?![A-Za-z]))?(?:\s*\([A-Za-z0-9]+\))?)\s*[:.\-–—]?\s*(.*?)\s*$",
     re.IGNORECASE,

@@ -4,7 +4,8 @@ from hashlib import sha256
 
 from .common import HarnessError, atomic_json
 from .reused.pdf_checks import non_landscape_pages, text_outside_page, verify_pdf
-from .reused.sas_reports import render_report, report_set, static_sas, validate_report_shell
+from .reused.sas_data_steps import formatting_warnings
+from .reused.sas_reports import _strip_sas_comments, render_report, report_set, static_sas, validate_report_shell
 from .reused.statistical_acceptance import StatisticalAcceptance
 from .specs import shell_for_display
 
@@ -49,13 +50,18 @@ def prepare_report_spec(config, task, expectations):
     return errors, reports
 
 
-def prepare(code, config, task, expectations, *, require_header: bool = True):
-    errors = static_sas(code, require_header=require_header, task_id=task.get("id"))
+def prepare(code, config, task, expectations, *, require_header: bool = True, expected_model=None):
+    errors = static_sas(code, require_header=require_header, task_id=task.get("id"), expected_model=expected_model)
     spec_errors, reports = prepare_report_spec(config, task, expectations)
     issues = [{"check": check, "severity": "error", "message": message}
               for check, messages in (("sas_preflight", errors), ("sas_report_spec", spec_errors))
               for message in messages]
-    return {"counts": {"error": len(issues)}, "issues": issues}, reports
+    counts = {"error": len(issues)}
+    warnings = formatting_warnings(_strip_sas_comments(code), task["payload"]["shell"].get("programming_note"))
+    if warnings:
+        counts["warning"] = len(warnings)
+        issues.extend({"check": "sas_format", "severity": "warning", "message": msg} for msg in warnings)
+    return {"counts": counts, "issues": issues}, reports
 
 
 def consolidate_sections(render_dir, sections):
@@ -176,6 +182,8 @@ def check(
         totals = {key: sum(m["statistical_checks"][key] for m in metrics.values()) for key in ("cells", "headers")}
         statistics.update(status="failed" if issues else "passed" if any(totals.values()) else "variants_only",
                           reference=expectations.reference, **totals)
-    return {"status": "fail" if issues else "pass", "issues": issues, "reports": metrics,
+    warnings = [{"check": "statistical_review", "severity": "warning", "message": message, "report_id": name}
+                for name, metric in metrics.items() for message in metric.get("statistical_warnings", [])]
+    return {"status": "fail" if issues else "pass", "issues": issues + warnings, "reports": metrics,
             "statistical_acceptance": statistics}, sources
 

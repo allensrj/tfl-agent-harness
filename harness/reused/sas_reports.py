@@ -13,9 +13,11 @@ import pyreadstat
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from ..specs import PDF_ORIENTATION
+from .sas_data_steps import data_step_errors
 from .program_header import validate_program_header
 from .rounding_rules import EVENT_PATTERN, decimal_places, validate_cell_by_rounding_rule
 from .row_labels import label_text, normalize_row_label as _normalize_row_label
+from .shell_parser import output_kind
 from .statistical_checks import check_paired_counts, check_statistical_relationships, is_baseline_heading, summary_headings
 from .statistical_acceptance import ExpectedReport, StatisticalAcceptance, verify_expected_values
 
@@ -295,8 +297,8 @@ def _strip_sas_comments(code: str) -> str:
     return "".join(out)
 
 
-def static_sas(code: str, *, require_header: bool = False, task_id: str | None = None) -> list[str]:
-    errors = [issue["message"] for issue in validate_program_header(code, "sas", task_id=task_id)] if require_header else []
+def static_sas(code: str, *, require_header: bool = False, task_id: str | None = None, expected_model=None) -> list[str]:
+    errors = [issue["message"] for issue in validate_program_header(code, "sas", task_id=task_id, expected_model=expected_model)] if require_header else []
     if not code.strip():
         return errors + ["SAS 程序为空"]
     if len(code) > 1_000_000:
@@ -314,6 +316,7 @@ def static_sas(code: str, *, require_header: bool = False, task_id: str | None =
             errors.append("OpenSAS XPORT 库引用重绑定会指向最后一个文件：多次调用的宏请为每个输出使用唯一 LIBREF，如 LIBNAME &mem XPORT \"/work/output/data/&xpt\"; DATA &mem..final;，不要重复绑定同一个 dout/outx")
     # Mask string literals when scanning for statement-level dangerous commands so strings/PUT args don't false-positive.
     masked_strings = re.sub(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"", "' '", text)
+    errors.extend(data_step_errors(masked_strings))
     if re.search(r"(?:^|;)\s*(?:x|systask)\s+['\"]|%sysexec\b|(?:^|;)\s*filename\b[^;]*\b(?:pipe|url|socket)\b|%include\b", masked_strings, re.I):
         errors.append("程序包含不允许的系统命令、网络或 include")
     if re.search(r"\bif\s+missing\s*\(\s*(\w+)\s*\)\s+then\s+\1\s*=\s*(['\"])\s*\2", text, re.I):
@@ -1045,6 +1048,7 @@ def _validate_stub_layout(rows, shell, annotation, required_norm, has_values):
             continue
         parents = [c for c in range(anchors[-1]) if not cells[c] and fixed(path[c])]
         groups = [c for c in range(anchors[-1]) if path[c] and path[c] not in conditional]
+        start = cursor
         while cursor < len(output):
             actual, lineage = output[cursor]
             cursor += 1
@@ -1055,7 +1059,15 @@ def _validate_stub_layout(rows, shell, annotation, required_norm, has_values):
                 break
         else:
             name = " / ".join(filter(None, path))
-            raise ValueError(f"XPT 缺少 Shell 要求的行标签、行序或分组归属错误：{name}。")
+            hits = [i for i, (actual, _) in enumerate(output) if all(actual[c] == cells[c] for c in anchors)]
+            reason = "未找到对应标签"
+            if hits:
+                later = next((i for i in hits if i >= start), None)
+                reason = (f"仅在前面第 {hits[-1]+1} 行匹配，检查顺序或重复分组" if later is None
+                          else f"第 {later+1} 行标签匹配但上级分组不符，检查前导列及续行留空")
+            expected = "，".join(f"第 {c+1} 列={cells[c]}" for c in anchors)
+            raise ValueError(f"XPT 缺少 Shell 要求的行标签、行序或分组归属错误：{name}。"
+                             f"从第 {start+1} 行起要求 {expected}；{reason}。")
     return checked
 
 
@@ -1600,16 +1612,14 @@ def validate_programming_note_parameters(
             f"Shell programming_note 明确列出的 {len(pn_params)} 个参数未全部出现在展示 XPT 中"
             f"（缺失 {len(missing)}/{len(pn_params)} 项：{sample}）；请完整输出全部指定参数，不要只输出 Shell 示例行。"
         )
+    if not _is_listing_shell(shell):
+        from .display_diagnostics import check_parameter_digits
+        check_parameter_digits(data, names, stub_count, shell["programming_note"], pn_params, _STAT_BLOCK_FOLLOWERS)
     return len(pn_params)
 
 
 def _is_listing_shell(shell: dict | None) -> bool:
-    if not isinstance(shell, dict):
-        return False
-    title = shell.get("title")
-    title_text = title.get("text", "") if isinstance(title, dict) else str(title or "")
-    number = str(shell.get("table_number") or (title.get("number") if isinstance(title, dict) else "") or "").strip()
-    return bool(re.search(r"\blisting\b", title_text, re.I) or re.match(r"^16\.2(?:\.|$)", number))
+    return output_kind(shell) == "Listing"
 
 
 def validate_nonblank_data_columns(
@@ -1705,28 +1715,70 @@ def validate_programming_note_change_blocks(
         normalize_visit_text(" ".join(label_text(data[c][i]) for c in stub_cols)).strip()
         for i in range(n_rows)
     ]
-    actual_abs = sum(1 for s in actual_stubs if abs_chg_re.search(s) and not re.search(r"percent|%", s, re.I))
-    actual_pct = sum(1 for s in actual_stubs if pct_chg_re.search(s))
-    expected_variants = 1 + int(shell_has_abs) + int(shell_has_pct)
-    visit_counts = {}
-    for v in post_visits:
-        pat = re.compile(rf"(?<!\w){re.escape(v.casefold())}(?!\w)")
-        visit_counts[v] = sum(1 for s in actual_stubs if pat.search(s.casefold()))
+    def variant(label):
+        if pct_chg_re.search(label):
+            return "Percent (%) Change from Baseline"
+        if abs_chg_re.search(label):
+            return "Change from Baseline"
+        return "Observed"
 
-    stacked_ok = sum(1 for c in visit_counts.values() if c >= expected_variants) >= max(2, len(post_visits) - 1)
-    abs_missing = shell_has_abs and actual_abs < len(post_visits) and not (actual_abs >= 1 and stacked_ok)
-    pct_missing = shell_has_pct and actual_pct < len(post_visits) and not (actual_pct >= 1 and stacked_ok)
-    if abs_missing or pct_missing:
-        thin_visits = [v for v, c in visit_counts.items() if c < expected_variants]
-        sample_v = "、".join(thin_visits[:5]) + (" 等" if len(thin_visits) > 5 else "")
-        kinds = " / ".join(
-            k for k, flag in (("Change from Baseline", abs_missing), ("Percent (%) Change from Baseline", pct_missing)) if flag
-        )
-        raise ValueError(
-            f"Shell 包含 {kinds} 统计子块且 programming_note 列出了 {len(post_visits)} 个基线后访视，"
-            f"但展示 XPT 仅对极少数访视输出了对应变化量子块（如 {sample_v} 缺失变化量子块）；"
-            "请为全部基线后计划访视完整输出 Observed 与变化量子块，切勿只对 Shell 示例访视输出。"
-        )
+    required = ["Observed"]
+    if shell_has_abs:
+        required.append("Change from Baseline")
+    if shell_has_pct:
+        required.append("Percent (%) Change from Baseline")
+    # One layout repeats the visit on every variant. Others put visits under
+    # section headers, or unqualified variant labels below each visit.
+    patterns = [(v, re.compile(rf"(?<!\w){re.escape(v)}(?!\w)", re.I))
+                for v in sorted(post_visits, key=len, reverse=True)]
+    # Restrict coverage when the note explicitly scopes a variant to one visit.
+    expected = {kind: post_visits for kind in required}
+    for sentence in re.split(r"[.;]", shell.get("programming_note") or ""):
+        kind = variant(sentence)
+        if kind != "Observed" and re.search(r"\bonly\b", sentence, re.I):
+            selected = [v for v, pat in patterns if pat.search(sentence)]
+            if selected:
+                expected[kind] = selected
+
+    groups = {}
+    group = ""
+    headers = table.get("columns") or []
+    by_parameter = stub_count > 1 and headers and re.fullmatch(
+        r"(?:parameter|(?:lab(?:oratory)? )?test|paramcd)(?:\s*\(units?\))?",
+        str(headers[0].get("header") or "").strip(), re.I)
+    for idx, text in enumerate(actual_stubs):
+        if by_parameter:
+            group = label_text(data[stub_cols[0]][idx]).strip() or group
+        visit = next((v for v, pat in patterns if pat.search(text)), None)
+        groups.setdefault(group, []).append((text, visit, variant(text)))
+    for group, entries in groups.items():
+        first_change = next((i for i, (_, _, k) in enumerate(entries) if k != "Observed"), len(entries))
+        stacked = (all(kind == "Observed" for _, v, kind in entries if v)
+                   and len({v for _, v, _ in entries[:first_change] if v}) >= 2)
+        seen = set()
+        section = "Observed"
+        visit = None
+        for text, v, kind in entries:
+            if v:
+                visit = v
+                seen.add((visit, section if stacked else kind))
+            elif kind != "Observed":
+                if stacked:
+                    section = kind
+                elif visit:
+                    seen.add((visit, kind))
+            elif re.fullmatch(r"(?:observed|baseline)", text, re.I):
+                section = "Observed"
+                visit = None
+        if not seen and len(groups) > 1:
+            continue
+        missing = {k: [v for v in visits if (v, k) not in seen] for k, visits in expected.items()}
+        missing = {k: vs for k, vs in missing.items() if vs}
+        if missing:
+            detail = "；".join(f"{k} 缺少 {'、'.join(vs[:5])}" for k, vs in missing.items())
+            location = f"{group} " if group else ""
+            raise ValueError(f"{location}Shell 包含 {' / '.join(missing)} 统计子块，展示 XPT 未逐访视覆盖。{detail}。"
+                             "请逐一核对计划访视，重复其他访视不能替代缺失子块。")
     return len(post_visits)
 
 
@@ -1794,6 +1846,9 @@ def render_report(
             if column.header_n is None or match is None or not re.search(r"\bN\s*=\s*\{N\}", column.label, re.I):
                 raise ValueError(f"{column.name} 启用了受试者人数检查，须提供动态表头 N。")
             group_limits[column.name] = int(match[1])
+    from .display_diagnostics import display_diagnostics
+    warnings = (display_diagnostics(data, names, shell, display, group_limits, annotation=annotation)
+                if shell and not no_data else [])
     checked_cells = validate_display_data(data, spec, shell) if shell and not no_data else 0
     checked_relationships = check_statistical_relationships(data, names, shell or {}, display,
                                                                group_limits=group_limits or None)
@@ -1811,7 +1866,7 @@ def render_report(
     displayed_headers = ["\n".join(row[col] for row in resolved["headers"] if row[col]) for col in range(len(names))]
     stub_count = int((shell or {}).get("table", {}).get("row_label_columns") or 1)
     nonzero = has_nonzero_display_value(value for name in names[stub_count:] for value in data[name])
-    return {"rows": row_count, "columns": meta.column_names, "rendered_headers": displayed_headers,
+    return {"rows": row_count, "statistical_warnings": warnings, "columns": meta.column_names, "rendered_headers": displayed_headers,
             "subject_limit_columns": list(group_limits), "format_checked_cells": checked_cells,
             "required_rows_checked": checked_rows, "summary_blocks_checked": checked_summaries,
             "paired_count_checks": paired, "layout": resolved, "statistical_relationships_checked": checked_relationships,

@@ -1,0 +1,184 @@
+"""Checks on displayed values shared by direct PDF and report-spec paths."""
+import re
+from collections import Counter
+
+from .row_labels import label_text, normalize_row_label
+from .shell_parser import output_kind
+from .statistical_checks import RATIO, as_count, _AE_PLACEHOLDER_RE, _AE_SEVERITY_CHILD_RE
+
+
+def check_listing_days(data, columns, headers):
+    number = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?"
+    for col, header in zip(columns, headers):
+        day = re.search(r"\bstudy\s*days?\b|\bA(?:ST|EN)?DY\b", header, re.I)
+        if not day:
+            continue
+        standalone = re.fullmatch(r"(?:study\s*days?|A(?:ST|EN)?DY)\s*(?:\[\d+\])?", header.strip(), re.I)
+        for i, value in enumerate(data[col], 1):
+            text = label_text(value).strip()
+            tokens = re.findall(rf"\(\s*({number})\s*\)", text)
+            if standalone and isinstance(value, str) and re.fullmatch(number + r"\*?", text):
+                tokens.append(text.rstrip("*"))
+            if any(re.search(r"[Ee.]", token) for token in tokens):
+                raise ValueError(f"第 {i} 行 {col} 的 Study Day 必须显示为完整整数，检测到科学计数法或小数。"
+                                 "检查日期差和输出宽度，SAS 可使用 strip(put(day,best32.))。")
+
+
+def check_max_severity(data, columns, stubs, context):
+    """Only consecutive, distinct categories immediately under a counted parent."""
+    if re.search(r"\b(?:not|except|exclude)\s+(?:the\s+)?(?:max(?:imum)?|worst|highest)\b", context, re.I):
+        return
+    if not re.search(r"\b(?:max(?:imum)?|worst|highest)\s+(?:(?:ae|toxicity|adverse event)\s+)?"
+                     r"(?:severity|aesev|grade)\b", context, re.I):
+        return
+    labels = [normalize_row_label(x) for x in data[columns[stubs-1]]]
+    for start, label in enumerate(labels):
+        if not label or _AE_SEVERITY_CHILD_RE.fullmatch(label):
+            continue
+        end = start + 1
+        while end < len(labels) and _AE_SEVERITY_CHILD_RE.fullmatch(labels[end]):
+            if any(label_text(data[c][end]).strip() for c in columns[:stubs-1]):
+                break
+            end += 1
+        levels = labels[start+1:end]
+        if len(set(levels)) != len(levels) or len(levels) < 2:
+            continue
+        if not (all(re.fullmatch(r"grade\s*[1-5]", x) for x in levels)
+                or set(levels) <= {"mild", "moderate", "severe", "life threatening", "life-threatening", "fatal"}):
+            continue
+        for col in columns[stubs:]:
+            total, *parts = [as_count(x) for x in data[col][start:end]]
+            if total is not None and None not in parts and sum(parts) > total:
+                raise ValueError(f"{col} 第 {start+1} 行人数 {total}，第 {start+2}–{end} 行互斥最高严重程度合计 "
+                                 f"{sum(parts)} 超过父行。请在当前层级按受试者取最高等级，"
+                                 "将严重程度放入去重键（如 NODUPKEY）仍会重复计人。")
+
+
+def display_diagnostics(data, columns, shell, display, limits, *, annotation=None):
+    table = shell.get("table") or {}
+    headers = [str(c.get("header") or "") for c in table.get("columns", ())]
+    if output_kind(shell) == "Listing":
+        check_listing_days(data, columns, headers)
+        return []
+    stubs = int(table.get("row_label_columns") or 1)
+    if stubs >= len(columns):
+        return []
+    note = shell.get("programming_note") or ""
+    title = shell.get("title") or {}
+    context = " ".join(str(item or "") for item in (
+        title.get("text") if isinstance(title, dict) else title, display.get("title"), note,
+    ))
+    check_max_severity(data, columns, stubs, context)
+    if display.get("allow_all_zero"):
+        return []
+    rows = [r.get("cells", []) for r in table.get("rows", ()) if not r.get("is_header")]
+    warnings = []
+    values = columns[stubs:]
+    if limits and display.get("check_subject_counts"):
+        # Comparable required arm columns only. Leave optional/comparison columns alone.
+        for j, col in enumerate(columns[stubs:], stubs):
+            if not limits.get(col) or any(label_text(v).strip() for v in data[col]):
+                continue
+            if any(len(r) > j and re.fullmatch(r"x+(?:\s*/\s*x+)?\s*\(x+(?:\.x+)?%?\)",
+                                                label_text(r[j]).strip(), re.I) for r in rows):
+                if any(limits.get(c) and any(label_text(v).strip() for v in data[c]) for c in values):
+                    raise ValueError(f"{col} 表头 N={limits[col]} 且 Shell 要求人数及百分比，但整列为空。"
+                                     "检查分组键、转置与列映射，零例请显式输出 0。")
+    vectors = Counter()
+    distinct = set()
+    for row in zip(*(data[c] for c in columns)):
+        vector = tuple(label_text(x).strip() for x in row[stubs:])
+        if any((m := RATIO.fullmatch(v)) and int(m[1]) for v in vector):
+            vectors[vector] += 1
+            distinct.add(tuple(map(normalize_row_label, row[:stubs])))
+    if len(vectors) == 1 and len(distinct) >= 5:
+        warnings.append("多个不同分组的非零比率逐列完全相同，请复核行序号是否重置、连接键及分母。")
+    qc = ((annotation or {}).get("analysis") or {}).get("qc_rules") or {}
+    if (not qc.get("categories") and not re.search(r"\b(?:top|first)\s+\d+\b", context, re.I)
+            and any(_AE_PLACEHOLDER_RE.fullmatch(normalize_row_label(c)) for r in rows for c in r[:stubs])):
+        if len(data[columns[0]]) <= len(rows):
+            warnings.append("动态分类行数未超过 Shell 示例。请确认未截取前几项或将其余类别并入末项，"
+                            "可用 analysis.qc_rules.categories 按获批人群复算。")
+    from ..specs import extract_programming_note_visits
+    if re.search(r"\bshift\b", context, re.I):
+        # A zero matrix can be legitimate for a visit without evaluable subjects.
+        totals = []
+        for i, label in enumerate(data[columns[stubs-1]]):
+            if normalize_row_label(label) == "total":
+                counts = [as_count(data[c][i]) for c in values]
+                if None not in counts:
+                    totals.append((i+1, sum(counts)))
+        empty = [str(i) for i, total in totals if total == 0]
+        if empty and any(total for _, total in totals):
+            warnings.append("Shift 表部分分块 Total 全零（行 " + "、".join(empty[:5]) +
+                            "），请复核有效访视、基线配对和分组键。")
+    visits = extract_programming_note_visits(note)
+    if len(visits) >= 2:
+        planned = {normalize_row_label(v) for v in visits}
+        actual = {normalize_row_label(v) for c in columns[:stubs] for v in data[c]}
+        extras = {v for v in actual - planned if re.fullmatch(r"(?:week|month|cycle|visit)\s*\d+|end of treatment", v)}
+        extras -= {normalize_row_label(c) for r in rows for c in r[:stubs]}
+        if extras:
+            warnings.append("展示含编程说明列表以外的访视，请复核是否获批：" + "、".join(sorted(extras)[:5]))
+    return warnings
+
+
+def parameter_digits(note, parameters):
+    """Only resolve a single explicit d assignment to catalogued parameter codes."""
+    clauses = re.findall(r"\bd\s*=\s*([0-3]\s+for\s+[^.;]+)", note, re.I)
+    if len(clauses) != 1:
+        return {}
+    codes = {code for code, _ in parameters}
+    digits = {}
+    default = None
+    for item in re.split(r"(?:,\s*(?:and\s+)?|\s+and\s+)(?=[0-3]\s+for\b)", clauses[0], flags=re.I):
+        match = re.fullmatch(r"([0-3])\s+for\s+(.+)", item.strip(), re.I)
+        if not match:
+            return {}
+        d, targets = int(match[1]), match[2]
+        if re.fullmatch(r"(?:(?:all|the)\s+)?other\s+(?:listed\s+)?(?:tests|parameters)", targets, re.I):
+            if default is not None:
+                return {}
+            default = d
+            continue
+        for code in re.split(r"\s*,\s*(?:and\s+)?|\s+and\s+", targets, flags=re.I):
+            if code not in codes or code in digits:
+                return {}
+            digits[code] = d
+    if default is not None:
+        for code in codes:
+            digits.setdefault(code, default)
+    return digits
+
+
+def check_parameter_digits(data, columns, stubs, note, parameters, stat_labels):
+    from .rounding_rules import decimal_places
+
+    digits = parameter_digits(note, parameters)
+    if not digits:
+        return
+    aliases = {}
+    for code, name in parameters:
+        for alias in (code, name, re.sub(r"\s*\([^()]+\)$", "", name)):
+            key = normalize_row_label(alias)
+            aliases.setdefault(key, set()).add(code)
+    active = None
+    for i, row in enumerate(zip(*(data[c] for c in columns)), 1):
+        labels = [normalize_row_label(v) for v in row[:stubs]]
+        hits = set().union(*(aliases.get(label, set()) for label in labels if label))
+        if hits:
+            active = next(iter(hits)) if len(hits) == 1 else None
+        elif stubs > 1 and labels[0]:
+            active = None
+        stat = labels[-1]
+        if active not in digits or stat not in stat_labels:
+            continue
+        d = digits[active]
+        for col, val in zip(columns[stubs:], row[stubs:]):
+            places = decimal_places(label_text(val))
+            for j, actual in enumerate(places):
+                raw = stat.startswith(("min", "max")) or (stat == "median (min, max)" and j > 0)
+                expected = d if raw else d + 1
+                if actual != expected:
+                    raise ValueError(f"{active} 第 {i} 行 {col} {stat} 精度不符，编程说明 d={d}，"
+                                     f"按 rounding_rule 应为 {expected} 位小数，实际 {actual} 位。请逐参数设置精度并保留尾零。")

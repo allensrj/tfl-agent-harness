@@ -86,7 +86,7 @@ def extract_leading_header_comment(code, language) -> str | None:
     return "\n".join(lines) or None
 
 
-def validate_program_header(code, language, *, task_id=None) -> list[dict]:
+def validate_program_header(code, language, *, task_id=None, expected_model=None) -> list[dict]:
     issues = []
 
     def fail(message):
@@ -121,6 +121,8 @@ def validate_program_header(code, language, *, task_id=None) -> list[dict]:
     author = re.fullmatch(r"(.+?)\s+\(tfl-agent-harness\)", fields.get("author", ""))
     if not author or not _valid_model(author[1].strip()):
         fail("Author must identify the active model followed by (tfl-agent-harness).")
+    elif expected_model and author[1].strip() != expected_model:
+        fail(f"Model mismatch. Use Author: {expected_model} (tfl-agent-harness).")
     created = fields.get("create date", "")
     try:
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", created):

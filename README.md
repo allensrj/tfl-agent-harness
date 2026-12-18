@@ -147,6 +147,15 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 - `display.check_subject_counts=true` 核对有明确表头人数的受试者计数，包括独立 n 行，且人数加事件数格式须满足事件数不小于人数。只有全表人数百分比均以表头 N 为分母时，才设 `display.percentage_denominator="header_n"`。混用可评价人群等分母时，用下方单格规则指定。
 - `paired_count_checks` 记录 Change 的基线配对核验数及未核验原因。若必须从展示行找到基线，设 `display.paired_count_source="displayed"`。获批配对来源在表外时可设为 `"external"`，基线项会标记为未核验，仍检查已显示的观察人数上限。
 
+### 统计验收与问题定位
+
+验收器 2.5 对 R 直接绘制的 PDF 和两种语言的统一渲染路径执行相同的展示数据检查。旧版本通过的项目需复验。复验沿用原程序的模型署名，执行复验的宿主另行记录。
+
+- 受试者比率的分母不得大于该组表头 N。仅对明确要求最高严重程度、且连续子行表示互斥等级的表检查子行人数之和是否超过父行。
+- 按访视核对 Observed、Change 和 Percent Change。若编程说明明确逐参数指定 d，且参数能与冻结目录唯一对应，按统一舍入规则核对展示精度。
+- SAS 预检报告静态 BY 键错误。动态宏无法解析时跳过该项。疑似重复的非零比率、局部全零的 Shift 表、额外访视和有风险的格式覆盖会产生复核提示。合并清单在 `review_pending.statistical_warnings` 列出相关任务，详情见各条目的 `statistical_warnings`。
+- 批量提交的 `issues` 优先列出错误，最多返回四条。完整反馈仍可按任务和语言读取。
+
 ### 让核心独立复算获批计数
 
 在送审前可把以下对象放入 `analysis.qc_rules`。示例中的变量、取值、行号与列号需按本表材料确定。规则随标注一起审批并参与哈希。补充或改变规则须重新送审。旧审批不会自动增加规则。
@@ -173,6 +182,10 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
   ]
 }
 ```
+
+动态分类可以单独使用或与 `cells` 一起配置。例如在上述对象中加入 `"categories": [{"cohort":"event","variable":"AEDECOD","stub":1,"column":3,"min_percent":5,"denominator_ref":"active"}]`，可核验每个未舍入发生率达到 5% 的非空类别，以及相应展示人数。
+
+`stub` 从 1 起算，指向显示原分类名称的标签列。省略 `min_percent` 和 `denominator_ref` 时检查全部非空类别。若同一类别可出现在多个父组下，应省略 `column`，只核对名称覆盖。指定 `column` 要求每个类别能唯一定位，核对该人群内每类去重人数。其他标题行和额外类别不参与核验。该规则适用于直接显示原始分类名称的表，不适用于自定义映射、合并分类或仅展示排名前几项的表。
 
 - 每个队列的 `population_scope` 默认 `table`，须在同一数据集按表级人群变量和相同取值筛选，或用 `within` 继承。额外限制表级标志取值时用 `subset`，有意独立定义人群时用 `independent`。同一数据集的治疗分组应含获批治疗变量，另有分组依据时须显式声明 `treatment_scope="independent"`。审阅页修改人群、治疗变量或受试者键时，请退回更新核验规则，再送审。
 - `filters` 同一字段内取并集，不同字段之间取交集。`nonmissing` 列出必须非缺失的字段。多个治疗变量中任一个命中允许的治疗值即入组。`within` 用 `analysis.subject_key` 限定人群，可跨已声明数据集。各人群分别计算去重人数与命中记录数。事件数等于命中记录数，要求每条命中记录代表一个事件。

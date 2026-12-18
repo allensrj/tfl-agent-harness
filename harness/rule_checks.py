@@ -1,5 +1,6 @@
 """Small, non-executable statistical contract. No input rows or keys are returned."""
-from collections import Counter
+from collections import Counter, defaultdict
+from decimal import Decimal
 from graphlib import CycleError, TopologicalSorter
 from typing import Literal
 
@@ -57,13 +58,32 @@ class Cell(StrictModel):
         return self
 
 
+class Category(StrictModel):
+    """Every eligible nonblank category must occur in the indicated stub."""
+    section: str = "primary"
+    cohort: str
+    variable: str
+    stub: int = Field(default=1, ge=1)
+    column: int | None = Field(default=None, ge=1)
+    min_percent: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    denominator_ref: str | None = None
+
+
 class RuleSet(StrictModel):
     cohorts: dict[str, Cohort] = Field(default_factory=dict, max_length=128)
-    cells: list[Cell] = Field(min_length=1, max_length=2000)
+    cells: list[Cell] = Field(default_factory=list, max_length=2000)
+    categories: list[Category] = Field(default_factory=list, max_length=32)
 
     @model_validator(mode="after")
     def dependencies(self):
         # Serialization sorts JSON keys. Cohort semantics must not depend on insertion order.
+        if not self.cells and not self.categories:
+            raise ValueError("独立核验至少需要一个单元格或动态分类。")
+        for category in self.categories:
+            if (category.cohort not in self.cohorts or not category.variable.strip()
+                    or (category.min_percent is None) != (category.denominator_ref is None)
+                    or category.denominator_ref is not None and category.denominator_ref not in self.cohorts):
+                raise ValueError("动态分类须引用有效人群，min_percent 与 denominator_ref 须成对指定。")
         graph = {}
         for name, cohort in self.cohorts.items():
             if not name.strip() or cohort.within is not None and cohort.within not in self.cohorts:
@@ -161,6 +181,13 @@ def rules_for(spec, payload):
                 cell.row_id is not None and cell.row_id not in rows):
             raise HarnessError("QC_RULE_INVALID", f"无效或重复的独立核验位置或人群 {key}。")
         seen.add(key)
+    for category in rules.categories:
+        dataset = rules.cohorts[category.cohort].dataset
+        variables = {v["name"] for v in payload["schemas"][dataset]["variables"]}
+        if (category.variable not in variables or category.variable == analysis["subject_key"]
+                or category.stub > int(table.get("row_label_columns") or 1)
+                or (category.column or 0) > width):
+            raise HarnessError("QC_RULE_INVALID", f"{dataset} 动态分类变量或列位置无效，请核对 variable、stub 和 column。")
     return rules
 
 
@@ -176,6 +203,10 @@ def compute(rules, subject, paths):
     required = {}
     for rule in rules.cohorts.values():
         required.setdefault(rule.dataset, {subject}).update(rule.filters, rule.nonmissing, rule.treatment_variables)
+    groups = {}
+    for category in rules.categories:
+        required[rules.cohorts[category.cohort].dataset].add(category.variable)
+        groups[category.cohort, category.variable] = defaultdict(set)
     loaded = None
     for name, rule in rules.cohorts.items():
         # Share one projection for consecutive cohorts without retaining multiple large datasets.
@@ -187,6 +218,7 @@ def compute(rules, subject, paths):
                                            disable_datetime_conversion=True)
             if not fields <= data.keys():
                 raise ValueError(f"独立核验 {name} 的数据集缺少必要变量。")
+        categories = [(var, levels) for (cohort, var), levels in groups.items() if cohort == name]
         ids = set()
         events = 0
         filters = {k: set(v) for k, v in rule.filters.items()}
@@ -203,13 +235,28 @@ def compute(rules, subject, paths):
                 continue
             if key in (None, ""):
                 raise ValueError(f"独立核验 {name} 命中的记录存在空受试者键。")
+            for var, levels in categories:
+                label = normalize_row_label(_scalar(data[var][i]))
+                if label:
+                    levels[label].add(key)
             ids.add(key)
             events += 1
         subjects[name], records[name] = ids, events
     for cell in rules.cells:
         if cell.numerator and cell.denominator_ref and not subjects[cell.numerator] <= subjects[cell.denominator_ref]:
             raise ValueError(f"{cell.row_id} 分子人群不属于指定分母。")
-    return {k: (len(v), records[k]) for k, v in subjects.items()}
+    counts = {k: (len(v), records[k]) for k, v in subjects.items()}
+    for idx, category in enumerate(rules.categories):
+        levels = groups[category.cohort, category.variable]
+        cutoff = Decimal(0)
+        if category.denominator_ref is not None:
+            denom = subjects[category.denominator_ref]
+            if not denom or not subjects[category.cohort] <= denom:
+                raise ValueError("动态分类阈值的分母为空或未覆盖分子人群。")
+            cutoff = Decimal(str(category.min_percent)) * len(denom)
+        # Tuple keys cannot collide with approved cohort names. Do not persist source labels or IDs.
+        counts["categories", idx] = {k: len(v) for k, v in levels.items() if len(v)*100 >= cutoff}
+    return counts
 
 
 def _positions(rules, section, data, columns, shell):
@@ -284,6 +331,31 @@ def verify(rules, counts, section, data, columns, limits, shell, *, progress=Non
             progress["failed"] += 1
             raise
         progress["passed"] += 1
+    for idx, category in enumerate(rules.categories):
+        if category.section != section:
+            continue
+        expected = counts["categories", idx]
+        positions = defaultdict(list)
+        for i, value in enumerate(data[columns[category.stub-1]]):
+            positions[normalize_row_label(value)].append(i)
+        missing = len(expected.keys() - positions.keys())
+        location = f"{section} {category.variable} 标签列 {category.stub}"
+        if missing:
+            raise ValueError(f"{location} 应覆盖 {len(expected)} 个非空分类，缺少 {missing} 个。"
+                             "核对筛选、未舍入阈值及完整分组，不要截取 Shell 示例数或合并到末项。")
+        if category.column:
+            col = columns[int(shell["table"].get("row_label_columns") or 1)+category.column-1]
+            for label, n in expected.items():
+                indices = positions[label]
+                if len(indices) != 1:
+                    raise ValueError(f"{location} 不能唯一定位分类计数，请核对层级或取消逐类人数检查。")
+                row = indices[0]
+                actual = as_count(data[col][row])
+                if actual != n:
+                    raise ValueError(f"{location} 第 {row+1} 行 {col} 去重人数应为 {n}，实为 {actual}。"
+                                     "请检查是否用其他分类的并集替代本项。")
+        progress["categories"] += 1
+        progress["levels"] += len(expected)
     return len(resolved)
 
 
@@ -294,6 +366,8 @@ def audit(rules, counts, sections, shell, result):
         return
     coverage = {"cells_requested": len(rules.cells),
                 "requested_by_format": dict(Counter(cell.format for cell in rules.cells))}
+    if rules.categories:
+        coverage.update(categories_requested=len(rules.categories), categories_checked=0, levels_checked=0)
     if result["status"] == "fail":
         result["approved_rule_checks"] = {**coverage, "status": "not_run", "cells_checked": 0,
                                           "cells_failed": 0, "cells_not_run": len(rules.cells)}
@@ -316,12 +390,14 @@ def audit(rules, counts, sections, shell, result):
             limits = {col: int(m[1]) for col, header in zip(columns, headers)
                       if (m := re.search(r"\bN\s*=\s*(\d+)", header, re.I))}
             verify(rules, counts, name, data, columns, limits, shell, progress=progress)
-        if progress["passed"] != len(rules.cells):
+        if progress["passed"] != len(rules.cells) or progress["categories"] != len(rules.categories):
             raise ValueError("有获批核验项未执行，请检查分节。")
     except (ValueError, KeyError, IndexError) as exc:
         result["status"] = "fail"
         result["issues"].append({"check": "approved_rule_checks", "severity": "error", "message": str(exc)})
+    if rules.categories:
+        coverage.update(categories_checked=progress["categories"], levels_checked=progress["levels"])
     result["approved_rule_checks"] = {"status": "failed" if result["status"] == "fail" else "passed",
                                       "cells_checked": progress["passed"], "cells_failed": progress["failed"],
-                                      "cells_not_run": len(rules.cells) - sum(progress.values()),
+                                      "cells_not_run": len(rules.cells) - progress["passed"] - progress["failed"],
                                       **coverage}

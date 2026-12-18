@@ -182,7 +182,7 @@ def _tool_definitions(*, include_project_root: bool) -> list[dict[str, Any]]:
                     "include_image": {"type": "boolean", "description": "detail=get 时是否附带表壳 PNG（默认 true；重复读取建议 false）"},
                     "row_draft_token": {"type": "string", "description": "update_rows 乐观锁 token，或 save_shell_annotation 合并行草稿时使用"},
                     "rows": {"description": "update_rows 的逐行更新：{row_id: {...}} 映射或含 row_id 的对象数组"},
-                    "shell_annotation": {"type": "object", "description": "按冻结 row_id 填写的标注对象。可选 analysis.qc_rules 包含 cohorts 和 cells，供获批后逐格复算。"},
+                    "shell_annotation": {"type": "object", "description": "按冻结 row_id 填写的标注对象。可选 analysis.qc_rules 包含 cohorts 及 cells 或 categories，供获批后逐格或逐类别复算。"},
                 }),
             },
         },
@@ -673,7 +673,20 @@ class TflMcpServer:
                 resp = self._call_core(project_root, "submit", {**item, "language": language, "compact": True, "host_context": {**self._host_context(), "batch_id": batch_id}})
                 if resp.get("ok"):
                     r = resp["result"]
+                    issues = [issue for stage in ("static", "output_check")
+                              for issue in (r.get(stage) or {}).get("issues", [])]
+                    run = r.get("run") or {}
+                    for field in ("errors", "critical_warnings", "warnings"):
+                        if run.get(field):
+                            issues.append({"check": field, "severity": "warning" if field == "warnings" else "error",
+                                           "message": run[field][0]})
+                            break
+                    if r.get("error"):
+                        issues.append({**r["error"], "severity": "error"})
+                    issues.sort(key=lambda issue: issue.get("severity") != "error")
                     results.append({
+                        "issues": [{key: issue[key] for key in ("check", "category", "severity", "report_id", "message")
+                                    if key in issue} for issue in issues[:4]],
                         "tfl_id": tid,
                         "status": r.get("status"),
                         "attempt_id": r.get("attempt_id"),
