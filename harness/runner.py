@@ -562,9 +562,14 @@ def check_outputs(directory: Path, task: dict, spec: dict, *, acceptance=None) -
         display_cols = list(data)[-width:] if data else []
         stub_count = int(shell.get("table", {}).get("row_label_columns") or 1)
         _check_r_xpt_value_sanity(data, display_cols, stub_count)
-        from .reused.sas_reports import validate_cell_patterns
+        from .reused.sas_reports import validate_cell_patterns, validate_programming_note_parameters
         validate_cell_patterns(data, display_cols, shell, direct_reporter=True)
         check_display_rows(reader, data, shell, required_labels=spec["display"].get("required_row_labels", ()), annotation=spec)
+        if not is_no_data_display(data, display_cols):
+            validate_programming_note_parameters(
+                data, display_cols, shell, task.get("schemas"),
+                allow_all_zero=bool(spec["display"].get("allow_all_zero")),
+            )
         if spec["display"].get("allow_all_zero") and is_no_data_display(data, display_cols):
             issues = [issue for issue in issues if issue["check"] != "missing_programming_note_visits"]
         pdf_headers, pdf_limits = _extract_pdf_header_ns(reader, display_cols, stub_count, shell.get("table"))

@@ -18,12 +18,14 @@ from harness.reused.program_header import (
 from harness.reused.rounding_rules import ROUNDING_RULE_SPEC
 from harness.reused.sas_reports import (
     DisplayMismatch, ReportSpec, _report_headers, align_spec_columns, static_sas,
-    validate_cell_patterns, validate_display_row_labels, validate_summary_blocks_by_columns,
+    validate_cell_patterns, validate_display_row_labels, validate_programming_note_parameters,
+    validate_summary_blocks_by_columns,
 )
 from harness.reused.statistical_checks import check_percentage, check_statistical_relationships
 from harness.rule_checks import _verify_cell
 from harness.runner import _check_r_xpt_value_sanity
 from harness.service import dispatch
+from harness.specs import annotation_warnings, extract_programming_note_parameters, extract_programming_note_visits
 from scripts.create_demo import demo_program
 from test_workflow import approved, demo_r_report, prepared, study
 
@@ -311,6 +313,9 @@ def test_r_display_helpers():
               tfl_infer_precision(c(NA_real_, NaN)) == 0, tfl_infer_precision(numeric(0)) == 0)
     stopifnot(identical(tfl_fmt_num(c(-4.125, 4.125, -.0001, NA), 2),
                         c("-4.13", "4.13", "0.00", "NE")))
+    # SAS ROUND() 1e-12 tie-fuzz parity on real IEEE-754 summed half-ties without distorting genuine non-ties
+    stopifnot(identical(tfl_fmt_num(c(-0.028499999999999834, 0.178499999999999215, 0.178499, -0.028499), 3),
+                        c("-0.029", "0.179", "0.178", "-0.028")))
     n <- c(0, 0, 0, 1, 1, 1, 12, 999, 1999, 50)
     N <- c(0, NA, 2, 1001, 1000, 16, 48, 1000, 2000, 50)
     expected <- c("(NE)", "(NE)", "", "(<0.1)", "(0.1)", "(6.3)", "(25.0)", "(99.9)", "(>99.9)", "(100)")
@@ -436,11 +441,13 @@ def test_static_sas_and_r_lazy_closure_and_padding_guards(tmp_path):
     from harness.reused.r_static import run_static_r_checks
     from harness.reused.sas_reports import render_report
 
-    # 1. static_sas catches notmissing(), standalone prefix statement, and unstripped var || ' (' || var
+    # 1. static_sas catches notmissing(), standalone prefix statement, unstripped var || ' (' || var, and cats(..., ' ', ...)
     assert any("notmissing" in e for e in static_sas("data work.a; x = notmissing(y); run;"))
     assert any("PREFIX" in e for e in static_sas("proc transpose data=work.a out=work.b; prefix V; id g; var v; run;"))
     assert any("strip(" in e for e in static_sas("data work.a; v = ms || ' (' || ss || ')'; run;"))
     assert static_sas("data work.a; v = strip(ms) || ' (' || strip(ss) || ')'; run;") == []
+    assert any("CATS()" in e for e in static_sas("data work.a; v = cats(NN, '/', DN, ' ', PCT); run;"))
+    assert static_sas("data work.a; v = catx(' ', cats(NN, '/', DN), PCT); run;") == []
 
     # 2. render_report rejects excessive internal space padding BEFORE PDF width error
     xpt = tmp_path / "padded.xpt"
@@ -516,3 +523,109 @@ def test_ae_hierarchy_completeness_pigeonhole_guard():
         "C2": ["218 (85.8)", "30 (11.8)"],
     }
     check_statistical_relationships(valid_thresh, ["ROW", "C1", "C2"], thresh_shell, {})
+
+
+def test_programming_note_plural_visits_and_parameter_coverage():
+    assert extract_programming_note_visits(
+        "Include Baseline, Weeks 2, 4, 6, 8 and End of Treatment (AVISITN = 99)."
+    ) == ["Baseline", "Week 2", "Week 4", "Week 6", "Week 8", "End of Treatment"]
+    assert extract_programming_note_visits(
+        "Show Worst first, then Weeks 2, 4 and End of Treatment by AVISITN."
+    ) == ["Week 2", "Week 4", "End of Treatment"]
+    assert extract_programming_note_visits(
+        "Use ABLFL = Y for Baseline and AVISITN for Weeks 2, 4 and 6."
+    ) == ["Week 2", "Week 4", "Week 6"]
+    assert extract_programming_note_visits(
+        "Use only ANL01FL = Y at AVISITN 2, 4, 6 without repeating rows."
+    ) == []
+
+    schemas = {
+        "ADLBC": {
+            "variables": [{"name": "PARAMCD"}, {"name": "PARAM"}],
+            "analysis_catalog": {
+                "parameters": {
+                    "values": [
+                        {"PARAMCD": "ALT", "PARAM": "Alanine Aminotransferase (U/L)"},
+                        {"PARAMCD": "ALB", "PARAM": "Albumin (g/L)"},
+                        {"PARAMCD": "AST", "PARAM": "Aspartate Aminotransferase (U/L)"},
+                        {"PARAMCD": "ALP", "PARAM": "Alkaline Phosphatase (U/L)"},
+                        {"PARAMCD": "GGT", "PARAM": "Gamma Glutamyl Transferase (U/L)"},
+                        {"PARAMCD": "BILI", "PARAM": "Bilirubin (umol/L)"},
+                        {"PARAMCD": "ANISO", "PARAM": "Anisocytosis"},
+                        {"PARAMCD": "MACROCY", "PARAM": "Macrocytes"},
+                    ]
+                }
+            },
+        },
+        "ADVS": {
+            "variables": [{"name": "PARAMCD"}, {"name": "PARAM"}],
+            "analysis_catalog": {
+                "parameters": {
+                    "values": [
+                        {"PARAMCD": "SYSBP", "PARAM": "Systolic Blood Pressure (mmHg)"},
+                        {"PARAMCD": "DIABP", "PARAM": "Diastolic Blood Pressure (mmHg)"},
+                        {"PARAMCD": "PULSE", "PARAM": "Pulse Rate (beats/min)"},
+                    ]
+                }
+            },
+        },
+    }
+
+    p1 = extract_programming_note_parameters(
+        "Show ALT, ALB and AST in this order. Exclude ANISO, MACROCY.", schemas
+    )
+    assert [c for c, _ in p1] == ["ALT", "ALB", "AST"]
+
+    p2 = extract_programming_note_parameters(
+        "Take ALT, BILI from ADLBHY and ALP, GGT from ADLBC.", schemas
+    )
+    assert [c for c, _ in p2] == ["ALT", "BILI", "ALP", "GGT"]
+
+    p3 = extract_programming_note_parameters(
+        "Include PARAMCD in (SYSBP, DIABP, PULSE) at all scheduled visits.", schemas
+    )
+    assert [c for c, _ in p3] == ["SYSBP", "DIABP", "PULSE"]
+
+    lab_shell = {
+        "programming_note": "Show ALT, ALB and AST in this order. Include Baseline, Weeks 2, 4 and End of Treatment.",
+        "table": {
+            "row_label_columns": 2,
+            "columns": [{"header": "Parameter"}, {"header": "Visit"}, {"header": "Placebo (N=86)"}],
+            "rows": [
+                {"is_header": True, "cells": ["Parameter", "Visit", "Placebo (N=86)"]},
+                {"cells": ["Alanine Aminotransferase (U/L)", "Baseline", "xx.x"]},
+                {"cells": ["…", "…", "…"]},
+            ],
+        },
+    }
+    truncated = {
+        "COL0": ["Alanine Aminotransferase (U/L)", ""],
+        "COL1": ["Baseline", "Week 2"],
+        "COL2": ["20.1", "21.3"],
+    }
+    with pytest.raises(ValueError, match=r"缺失 2/3 项：ALB、AST"):
+        validate_programming_note_parameters(truncated, ["COL0", "COL1", "COL2"], lab_shell, schemas)
+    assert validate_programming_note_parameters(
+        truncated, ["COL0", "COL1", "COL2"], lab_shell, schemas, allow_all_zero=True
+    ) == 0
+
+    complete = {
+        "COL0": [
+            "Alanine Aminotransferase (U/L)",
+            "Albumin (g/L)",
+            "Aspartate Aminotransferase (U/L)",
+        ],
+        "COL1": ["Baseline", "Baseline", "Baseline"],
+        "COL2": ["20.1", "42.0", "22.5"],
+    }
+    assert validate_programming_note_parameters(complete, ["COL0", "COL1", "COL2"], lab_shell, schemas) == 3
+
+    # Phase 1 annotation_warnings flags partial required_row_labels missing visits or parameters
+    partial_spec = {
+        "analysis": {"datasets": ["ADLBC"]},
+        "display": {"required_row_labels": ["Alanine Aminotransferase (U/L) / Baseline", "Week 2"]},
+        "row_definitions": [],
+    }
+    warns = annotation_warnings(partial_spec, schemas, task={"shell": lab_shell, "tracker": {}})
+    assert any("Week 4" in w and "End of Treatment" in w for w in warns), warns
+    assert any("ALB" in w and "AST" in w for w in warns), warns

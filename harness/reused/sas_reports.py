@@ -347,6 +347,8 @@ def static_sas(code: str, *, require_header: bool = False, task_id: str | None =
             break
     if re.search(r"(?<![A-Za-z0-9_)])\b([A-Za-z_]\w*)\s*\|\|\s*['\"]\s*(?:\(|,)\s*['\"]\s*\|\|\s*([A-Za-z_]\w*)(?!\s*\()", text):
         errors.append("SAS 中直接用 var1 || ' (' || var2 拼接字符变量会保留定长尾部空格导致单元格超宽或截断；请改用 strip(var1) || ' (' || strip(var2) || ')'，或直接调用预加载宏 %tfl_fmt_meansd / %tfl_fmt_minmax / %tfl_fmt_npct。")
+    if re.search(r"\bcats\s*\([^;]*,\s*(['\"])\s+\1\s*,", text, re.I):
+        errors.append("SAS 的 CATS() 会剥离所有参数的首尾空格，传入 ' ' 分隔符会被完全吞掉（导致如 2/86 + (2.3) 粘连错位）；请改用 CATX(' ', ...)、strip(a) || ' ' || strip(b)，或直接调用预加载宏 %tfl_fmt_npct / %tfl_fmt_ratio_npct。")
     return errors
 
 
@@ -1483,6 +1485,47 @@ def validate_summary_blocks_by_columns(
     return checked
 
 
+def validate_programming_note_parameters(
+    data: dict, names: list[str], shell: dict | None, schemas: dict | None, *, allow_all_zero: bool = False,
+) -> int:
+    """Ensure tables whose programming_note enumerates >=2 known PARAMCDs do not omit parameters."""
+    if allow_all_zero or not isinstance(shell, dict) or not isinstance(schemas, dict):
+        return 0
+    from ..specs import extract_programming_note_parameters, match_programming_note_parameter
+
+    pn_params = extract_programming_note_parameters(shell.get("programming_note"), schemas)
+    if len(pn_params) < 2:
+        return 0
+    table = shell.get("table") or {}
+    stub_count = max(1, int(table.get("row_label_columns") or 1))
+    stub_cols = names[:min(stub_count, len(names))]
+    if not stub_cols:
+        return 0
+    stub_blob = " ".join(label_text(val) for col in stub_cols for val in data.get(col, ()))
+    matched = [code for code, lbl in pn_params if match_programming_note_parameter(code, lbl, stub_blob)]
+    shell_stub_blob = " ".join(
+        label_text(cell)
+        for row in (table.get("rows") or [])
+        if not row.get("is_header")
+        for cell in (row.get("cells") or [])[:stub_count]
+    )
+    looks_param_table = (
+        stub_count >= 2
+        or bool(matched)
+        or bool(re.search(r"\b(?:parameter|lab\s*test)\s*\d|\bxxxx\s*\(xx\)", shell_stub_blob, re.I))
+    )
+    if not looks_param_table:
+        return 0
+    missing = [code for code, _ in pn_params if code not in matched]
+    if missing:
+        sample = "、".join(missing[:8]) + (" 等" if len(missing) > 8 else "")
+        raise ValueError(
+            f"Shell programming_note 明确列出的 {len(pn_params)} 个参数未全部出现在展示 XPT 中"
+            f"（缺失 {len(missing)}/{len(pn_params)} 项：{sample}）；请完整输出全部指定参数，不要只输出 Shell 示例行。"
+        )
+    return len(pn_params)
+
+
 def render_report(
     xpt: Path, spec: ReportSpec, pdf: Path, *, shell: dict | None = None,
     layout: dict | None = None, expected: ExpectedReport | None = None,
@@ -1530,6 +1573,10 @@ def render_report(
     checked_rows = validate_shell_rows(
         data, spec, shell, required_labels=display.get("required_row_labels", ()), annotation=annotation,
     ) if shell else 0
+    if shell and not no_data:
+        validate_programming_note_parameters(
+            data, names, shell, schemas, allow_all_zero=bool(display.get("allow_all_zero")),
+        )
     group_limits = {}
     if display.get("check_subject_counts") or display.get("percentage_denominator"):
         stub_count = int((shell or {}).get("table", {}).get("row_label_columns") or 1)

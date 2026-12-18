@@ -127,6 +127,26 @@ _PROG_NOTE_VISITS_RE = re.compile(
     r"\bVisits?(?:\s+for\s+[^.;:]{1,90})?\s+include\s+([^.;]+)",
     re.IGNORECASE,
 )
+_PROG_NOTE_INCLUDE_VISITS_RE = re.compile(
+    r"\bInclude\s+((?:Baseline|Screening|Worst|Weeks?|Days?|Months?|Visits?|Cycles?)\b[^.;]+)",
+    re.IGNORECASE,
+)
+_PROG_NOTE_SHOW_VISITS_RE = re.compile(
+    r"\bShow\s+((?:Worst|Baseline)\b[^.;]*\b(?:Weeks?|Days?|Months?|Visits?|Cycles?)\b[^.;]+)",
+    re.IGNORECASE,
+)
+_PROG_NOTE_PLURAL_VISITS_RE = re.compile(
+    r"\b(?:for|at)\s+((?:Weeks|Days|Months|Cycles)\s+\d+(?:\s*,\s*\d+)*(?:\s*,?\s*and\s+\d+)?"
+    r"(?:\s*,?\s*and\s+End\s+of\s+(?:Treatment|Study))?)",
+    re.IGNORECASE,
+)
+_PLURAL_VISIT_UNITS = {
+    "weeks": "Week",
+    "days": "Day",
+    "months": "Month",
+    "cycles": "Cycle",
+    "visits": "Visit",
+}
 _TIMEPOINT_CUE_RE = re.compile(r"\b(?:predose|post[- ]?dose|\d+\s*(?:h|hr|hrs|hour|hours|min))\b", re.IGNORECASE)
 
 
@@ -137,25 +157,96 @@ def normalize_visit_text(text: str) -> str:
 
 
 def extract_programming_note_visits(programming_note: str | None) -> list[str]:
-    """Extract explicit visit names enumerated by ``Visits include ...`` in Shell programming notes."""
+    """Extract explicit visit names enumerated in Shell programming notes (including plural 'Weeks 2, 4, ...')."""
     text = str(programming_note or "").strip()
     if not text:
         return []
+    clauses: list[str] = []
+    for pattern in (
+        _PROG_NOTE_VISITS_RE,
+        _PROG_NOTE_INCLUDE_VISITS_RE,
+        _PROG_NOTE_SHOW_VISITS_RE,
+        _PROG_NOTE_PLURAL_VISITS_RE,
+    ):
+        for match in pattern.finditer(text):
+            clauses.append(match.group(1))
     visits: list[str] = []
-    for match in _PROG_NOTE_VISITS_RE.finditer(text):
-        clause = match.group(1)
-        # Strip parenthetical notes like "(both Change from Baseline and Change from Predose)"
+    for clause in clauses:
+        # Strip parenthetical notes like "(AVISITN = 99)" or "(both Change from Baseline and Change from Predose)"
         clause = re.sub(r"\([^)]*\)", "", clause)
+        clause = re.sub(r"\b(?:by\s+AVISITN|in\s+this\s+order|first|then)\b", " ", clause, flags=re.IGNORECASE)
         raw_parts = re.split(r",\s*(?:and\s+)?|\s+and\s+", clause)
+        active_unit: str | None = None
         for part in raw_parts:
             cleaned = normalize_visit_text(part).strip(" ,.;:")
             if not cleaned or len(cleaned) > 60:
                 continue
+            plural_match = re.match(r"^(Weeks|Days|Months|Cycles|Visits)\s+(\d+)$", cleaned, re.IGNORECASE)
+            if plural_match:
+                active_unit = _PLURAL_VISIT_UNITS[plural_match.group(1).lower()]
+                visit = f"{active_unit} {plural_match.group(2)}"
+                if visit not in visits:
+                    visits.append(visit)
+                continue
+            if active_unit and re.fullmatch(r"\d+", cleaned):
+                visit = f"{active_unit} {cleaned}"
+                if visit not in visits:
+                    visits.append(visit)
+                continue
+            active_unit = None
             if not re.search(r"\b(?:baseline|day|week|month|visit|cycle|screening|early\s*term|follow|end\s+of)\b", cleaned, re.I):
                 continue
             if cleaned not in visits:
                 visits.append(cleaned)
     return visits
+
+
+def extract_programming_note_parameters(programming_note: str | None, schemas: dict | None) -> list[tuple[str, str]]:
+    """Extract explicitly enumerated (PARAMCD, PARAM) pairs from programming_note verified against frozen schemas."""
+    text = str(programming_note or "").strip()
+    if not text or not isinstance(schemas, dict):
+        return []
+    known: dict[str, str] = {}
+    for info in schemas.values():
+        if not isinstance(info, dict):
+            continue
+        catalog = (info.get("analysis_catalog") or {}).get("parameters") or {}
+        for item in catalog.get("values") or []:
+            if isinstance(item, dict) and item.get("PARAMCD") and item.get("PARAM"):
+                known[str(item["PARAMCD"]).upper()] = str(item["PARAM"])
+    if not known:
+        return []
+    clauses: list[str] = []
+    for sentence in re.split(r"(?<=[.!?;])\s+", text):
+        if re.match(r"^\s*Exclude\b", sentence, re.IGNORECASE):
+            continue
+        for match in re.finditer(r"\bShow\s+([A-Z0-9_]+(?:\s*,\s*[A-Z0-9_]+)+(?:\s*,?\s*and\s+[A-Z0-9_]+)?)", sentence):
+            clauses.append(match.group(1))
+        for match in re.finditer(r"\bTake\s+([A-Z0-9_]+(?:\s*(?:,|and)\s*[A-Z0-9_]+)+)\s+from\b", sentence):
+            clauses.append(match.group(1))
+        for match in re.finditer(r"\bfrom\s+[A-Z0-9_]+\s+and\s+([A-Z0-9_]+(?:\s*(?:,|and)\s*[A-Z0-9_]+)*)\s+from\b", sentence):
+            clauses.append(match.group(1))
+        for match in re.finditer(r"\bPARAMCD\s+in\s*\(([^)]+)\)", sentence, re.IGNORECASE):
+            clauses.append(match.group(1))
+    seen: list[str] = []
+    for clause in clauses:
+        for token in re.findall(r"\b[A-Z][A-Z0-9_]{0,15}\b", clause):
+            if token in known and token not in seen:
+                seen.append(token)
+    return [(code, known[code]) for code in seen]
+
+
+def match_programming_note_parameter(code: str, param_label: str, text_blob: str) -> bool:
+    """Check whether a known ADaM parameter (or its PARAMCD) appears in stub/label text."""
+    norm_blob = re.sub(r"\s+", " ", text_blob).casefold()
+    base = re.sub(r"\s*\([^)]*\)\s*", " ", param_label).strip()
+    base = re.sub(r"\s+", " ", base).casefold()
+    if base and base in norm_blob:
+        return True
+    if re.search(rf"(?<!\w){re.escape(code.casefold())}(?!\w)", norm_blob):
+        return True
+    words = [w for w in re.findall(r"[a-z]{4,}", base) if w not in {"from", "with", "total", "value"}]
+    return len(words) >= 2 and all(w in norm_blob for w in words[:2])
 
 
 def _shell_has_header_n(shell: dict | None) -> bool:
@@ -278,18 +369,33 @@ def annotation_warnings(spec, schemas, task: dict | None = None) -> list[str]:
                 has_visit_placeholder = any(
                     re.match(r"^visit\s*(?:1|\d+|…|\.{2,})$", lbl, re.I) for lbl in shell_body_norm
                 )
+                has_ellipsis_placeholder = any(
+                    re.match(r"^(?:…|\.{3,})$", lbl) for lbl in shell_body_norm
+                )
+                req_labels = display.get("required_row_labels") or []
                 req_norm = {
                     normalize_visit_text(part).casefold()
-                    for lbl in (display.get("required_row_labels") or [])
+                    for lbl in req_labels
                     for part in ([str(lbl), *str(lbl).split(" / ")] if stub_count > 1 else [str(lbl)])
                 }
-                if has_visit_placeholder:
+                if has_visit_placeholder or (has_ellipsis_placeholder and req_labels):
                     missing_req = [v for v in pn_visits if v.casefold() not in req_norm]
                     if missing_req:
                         sample = "、".join(missing_req[:5]) + (" 等" if len(missing_req) > 5 else "")
                         warnings.append(
                             f"Shell 使用 Visit 占位行且 programming_note 明确列出 {len(pn_visits)} 个访视，但 display.required_row_labels 未包含：{sample}；建议补入以防编程漏访视。"
                         )
+            pn_params = extract_programming_note_parameters(task["shell"].get("programming_note"), schemas)
+            req_labels = display.get("required_row_labels") or []
+            if len(pn_params) >= 2 and req_labels:
+                req_blob = " ".join(str(x) for x in req_labels)
+                present_params = [c for c, lbl in pn_params if match_programming_note_parameter(c, lbl, req_blob)]
+                if present_params and len(present_params) < len(pn_params):
+                    missing_p = [c for c, _ in pn_params if c not in present_params]
+                    sample_p = "、".join(missing_p[:6]) + (" 等" if len(missing_p) > 6 else "")
+                    warnings.append(
+                        f"Shell programming_note 明确列出了 {len(pn_params)} 个参数，但 display.required_row_labels 仅包含其中 {len(present_params)} 个（缺少 {sample_p}），易导致编程阶段漏掉其余参数。"
+                    )
 
     uncertainties = spec.get("uncertainties")
     if isinstance(uncertainties, list) and any(isinstance(u, str) and u.strip() for u in uncertainties):

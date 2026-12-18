@@ -42,7 +42,8 @@
 %mend;
 
 /* Infer one precision per PARAMN across all treatments/visits from ORIGINAL
-   analysis values, before stacking CHG or rounding. Cap d at 3. */
+   observed analysis values ONLY (NEVER pass stacked CHG/PCHG records, whose
+   floating-point subtraction tails can spuriously inflate d). Cap d at 3. */
 %macro tfl_precision(data=, var=AVAL, out=work.prec, digits=AUTO);
   data work._tf_dp;
     set &data;

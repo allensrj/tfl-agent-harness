@@ -85,7 +85,8 @@ SAS 宏变量在单引号内不展开。宏内写 `libname out xport "/work/outp
 
 - **先 `PROC SORT` 再 `BY`**：每次 `MERGE ...; BY ...;`、`PROC MEANS/FREQ/TRANSPOSE ...; BY ...;` 前都必须先对所有输入数据集按完全相同的 `BY` 变量显式排序。
 - **`PROC TRANSPOSE` 语法**：`ID` 和 `VAR` 是独立语句，不能写在 `PROC TRANSPOSE` 语句选项中（应写 `proc transpose data=... out=... prefix=V; by ...; id grp; var val; run;`）。
-- **提前声明字符长度与去空格**：构造展示列及所有临时字符变量前先声明 `length ... $200;`（避免未声明变量被 `else ST='NE'` 锁成 `$2` 截断成 `0.`/`9.`/`12`，或默认 8 字节截断如 `2/86(2.3`）；严禁直接写 `var1 || ' (' || var2`（SAS `||` 会保留尾部定长空格导致超宽），须套 `strip()` 或直接调用预加载宏 `%tfl_fmt_meansd` / `%tfl_fmt_minmax` / `%tfl_fmt_npct`；**绝对不要用 `best12.` 格式化连续统计量**（`best12.` 会吞掉小数尾零）。
+- **提前声明字符长度与去空格**：每个 DATA 步（包含元数据/行框架/映射表如 `work.spec`）第一行必须先声明所有字符变量长度（如 `length PARAMCD $20 CAT $40 col0-col5 $200;`），避免首个短赋值把后续长值截断（如 `'NORMAL'→'NOR'`、`'SYSBP'→'SYS'`、`'NE'→$2` 截断 SD）；严禁写 `var1 || ' (' || var2` 或 `cats(..., ' ', ...)`（`||` 保留定长空格，`cats` 吞掉空格导致 `2/86` 粘连为 `2/862`），优先直接调用 `%tfl_fmt_meansd` / `%tfl_fmt_minmax` / `%tfl_fmt_npct` / `%tfl_fmt_ratio_npct`；**绝对不要用 `best12.` 格式化连续统计量**（吞尾零）。
+- **`%tfl_precision` 仅传入原始观察值 `AVAL`**：严禁将派生 `CHG`/`PCHG` 叠进 `%tfl_precision` 输入，否则浮点减法尾差会把 `d` 误抬高 1 位导致 R/SAS 精度不一致。
 - **语法注意**：OpenSAS 不支持 `notmissing()`（用 `not missing()`）；`PROC TRANSPOSE` 中 `PREFIX=V` 是 PROC 选项而非独立语句；`ID` 和 `VAR` 才是独立语句。
 - **空行标签用空串 `""` 而非缺失符 `.`**：分组续行或空行标签列必须声明为字符并赋值 `""`，严禁写入 SAS 数值缺失符 `.`；`RETAIN` 语句中不能写 `$200` 长度说明（长度写在 `LENGTH`）。
 - **避开不支持语法**：OpenSAS 不支持 `INPUT` 的 `&` 修饰符（用 DATA 步显式赋值加 `output` 构造元数据行框架），避免二维数组如 `array dn{3,4}` 与跨维度逗号参数传宏（改用一维数组或数据集 `MERGE`）。

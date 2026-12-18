@@ -47,12 +47,12 @@ tfl_n_subjects <- function(id, include = rep(TRUE, length(id))) {
   length(unique(selected))
 }
 
-# Round the final display value only. Ties go away from zero, as with SAS ROUND.
+# Round the final display value only. Ties go away from zero, matching SAS ROUND() 1e-12 fuzz.
 tfl_round_display <- function(x, digits = 1L) {
   stopifnot(is.numeric(x), length(digits) == 1L, digits %in% 0:12)
   scale <- 10^digits
   z <- abs(x) * scale
-  delta <- pmin(1e-9, 4 * .Machine$double.eps * pmax(1, z))
+  delta <- pmin(1e-9, 1e-12 * pmax(1, z))
   value <- sign(x) * floor(z + 0.5 + delta) / scale
   value[!is.na(value) & value == 0] <- 0
   value
