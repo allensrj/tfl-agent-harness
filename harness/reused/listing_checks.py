@@ -16,6 +16,53 @@ def identity_column(headers):
     return None
 
 
+def event_columns(headers):
+    """Only explicit event sequence headers qualify as a participant subkey."""
+    return [i for i, header in enumerate(headers) if re.fullmatch(
+        r"(?:AESEQ|(?:AE|(?:adverse\s+)?event)\s*(?:seq(?:uence)?\.?|number|no\.?|#))"
+        r"(?:\s*\[\d+\])?", (header or "").strip(), re.I)]
+
+
+def event_serial(value):
+    """Normalize padding only on explicit numeric ordinals, never subject IDs."""
+    text = label_text(value).strip()
+    return (text.lstrip("0") or "0") if re.fullmatch(r"[0-9]+", text) else text
+
+
+def listing_date_columns(data, columns, headers, table):
+    """Only an unambiguous date-only pattern can reject a misplaced column."""
+    rows = [row["cells"] for row in table.get("rows", []) if not row.get("is_header") and row.get("cells")]
+    warnings = []
+    misplaced = []
+    undated_columns = 0
+    for j, (col, header) in enumerate(zip(columns, headers)):
+        patterns = [label_text(r[j]).strip() for r in rows if len(r) > j and label_text(r[j]).strip()]
+        if not patterns or not all(re.search(r"yyyy-mm-dd", p, re.I) for p in patterns):
+            continue
+        values = [label_text(x).strip() for x in data[col] if normalize_row_label(x) not in
+                  {"", ".", "-", "--", "n/a", "na", "ne", "unknown", "missing", "ongoing", "not applicable"}]
+        if not values:
+            continue
+        dated = [v for v in values if re.search(r"\b\d{4}-\d{2}-\d{2}\b", v)]
+        if not dated:
+            undated_columns += 1
+            pure = all(re.fullmatch(r"yyyy-mm-dd(?:\s*\(x+\))?", p, re.I) for p in patterns)
+            if (pure and re.search(r"\bdate\b", header, re.I)
+                    and all(re.fullmatch(r"[a-z ]+", v, re.I) for v in values)
+                    and len(set(values)) >= 2):
+                misplaced.append(col)
+            warnings.append(f"Listing {col} 未找到 Shell 所示 YYYY-MM-DD，请核对列映射和部分日期。")
+        elif (re.search(r"\bstudy day\b", header, re.I)
+              and all(re.search(r"yyyy-mm-dd\s*\(x+\)", p, re.I) for p in patterns)
+              and not any(re.search(r"\(\s*[+-]?\d+\s*\)", v) for v in dated)):
+            warnings.append(f"Listing {col} 日期均缺少 Shell 所示 Study Day，请核对参考日及展示格式。")
+    if misplaced and undated_columns > 1:
+        col = misplaced[0]
+        raise ValidationIssue("LISTING_DATE_COLUMN", f"Listing {col} 要求 YYYY-MM-DD，整列仅有文字分类，"
+                              "且其他日期列也与 Shell 不符。核对 XPT 列次序和日期字段映射。", column=col)
+    return warnings
+
+
 def listing_diagnostics(data, columns, headers):
     warnings = []
     identity = identity_column(headers)
@@ -34,7 +81,7 @@ def listing_diagnostics(data, columns, headers):
         if col != key and all(normalize_row_label(v) in blank for v in data[col]):
             warnings.append(f"Listing {col} 全列缺失。请核对筛选、关联键及该字段是否允许全空。")
     # A blank key may be a continuation row. Do not assume every row needs its own ID.
-    sequence = [i for i, h in enumerate(headers) if re.fullmatch(r"(?:AESEQ|event\s*(?:sequence|number))", h.strip(), re.I)]
+    sequence = event_columns(headers)
     days = [i for i, h in enumerate(headers) if re.search(r"\bstudy\s*day\b", h, re.I)]
     seen = Counter()
     anchors = {}
@@ -48,7 +95,7 @@ def listing_diagnostics(data, columns, headers):
         for i in sequence:
             value = label_text(row[i]).strip()
             if value.casefold() not in blank:
-                seen[current, i, value] += 1
+                seen[current, i, event_serial(value)] += 1
         for i in days:
             for stamp, day in re.findall(r"(\d{4}-\d\d-\d\d)\s*\(([+-]?\d+)\)", label_text(row[i])):
                 try:

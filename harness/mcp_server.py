@@ -282,7 +282,7 @@ def _tool_definitions(*, include_project_root: bool) -> list[dict[str, Any]]:
         },
         {
             "name": "tfl_finalize",
-            "description": "自动收尾。按目标语言合并全部有效产物、核对版本及哈希，列出未完成任务和剩余额度。双语自动对账。用户已要求生成对比稿时传 compare_pdf=true。不会提交或扩额。",
+            "description": "自动收尾。按目标语言合并全部有效产物、核对版本及哈希，列出未完成任务和剩余额度。resume_count 非零时继续处理 resume 中的任务后重新收尾。双语自动对账。用户已要求生成对比稿时传 compare_pdf=true。不会提交或扩额。",
             "inputSchema": {"type": "object", "properties": with_root({
                 "target_languages": {"type": "array", "minItems": 1, "uniqueItems": True,
                                      "items": {"type": "string", "enum": ["r", "sas"]}},

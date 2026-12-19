@@ -57,6 +57,10 @@ def finalize(project, store, payload):
             remaining = state["remaining_attempts"]
             if not task.get("approved_at"):
                 reason, action = "APPROVAL_REQUIRED", "review_annotation"
+            elif (stale or not accepted) and history and history[-1].get("failure_stage") in {
+                    "approved_rules", "infrastructure"}:
+                reason = history[-1]["failure_stage"]
+                action = "review_approved_rules" if reason == "approved_rules" else "check_environment"
             elif stale:
                 reason, action = stale, "tfl_revalidate"
                 if stale == "REVALIDATION_FAILED":
@@ -111,8 +115,20 @@ def finalize(project, store, payload):
                 risks.append({"language": lang, "tfl_id": tid, "code": field.upper()})
     status = "INCOMPLETE" if pending else (
         "REVIEW_REQUIRED" if comparison["status"] == "review_required" or risks else "DRAFT_COMPLETE")
+    resumable = [p for p in pending if p["next_action"] in
+                 {"tfl_submit_r", "tfl_submit_sas", "tfl_task:repair", "tfl_revalidate"}]
+    resume = {lang: [p["tfl_id"] for p in resumable if p["language"] == lang] for lang in languages}
+    if resumable:
+        next_action = "按 pending 的 next_action 继续可执行项，跳过额度耗尽项，完成后按原范围再次收尾。"
+    elif pending:
+        next_action = "无可自动续做的缺项。报告额度耗尽、待审批或需人工处理项，不自行扩额。"
+    elif status == "REVIEW_REQUIRED":
+        next_action = "核对 comparison.review 和 risks，修复后按原范围再次收尾。"
+    else:
+        next_action = "审阅稿已收齐，按 checks 确认独立核验覆盖范围。"
     target = finalization_path(project)
-    summary = {"status": status, "generated_at": now(), "validator_version": VALIDATOR_VERSION,
+    summary = {"status": status, "next_action": next_action, "resume": resume,
+               "resume_count": len(resumable), "generated_at": now(), "validator_version": VALIDATOR_VERSION,
                "snapshot": manifest["snapshot"], "target_languages": languages,
                "tasks": [t["id"] for t in tasks], "bundles": bundles, "comparison": comparison,
                "pending": pending, "pending_by_reason": dict(Counter(x["reason"] for x in pending)),

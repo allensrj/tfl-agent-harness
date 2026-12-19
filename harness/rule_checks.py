@@ -20,6 +20,7 @@ class StrictModel(BaseModel):
 class Cohort(StrictModel):
     dataset: str
     within: str | None = None
+    event_key: list[str] = Field(default_factory=list, max_length=8)
     population_scope: Literal["table", "subset", "independent"] = "table"
     treatment_scope: Literal["table", "independent"] = "table"
     # Filters are conjunctive. Treatment is a union across columns and doses.
@@ -30,6 +31,8 @@ class Cohort(StrictModel):
 
     @model_validator(mode="after")
     def complete(self):
+        if len(set(self.event_key)) != len(self.event_key) or any(not k.strip() for k in self.event_key):
+            raise ValueError("event_key 需要不重复的非空字段名。")
         if bool(self.treatment_variables) != bool(self.treatment_values) or not all(self.filters.values()):
             raise ValueError("治疗变量和值须同时指定，filters 不允许空列表。")
         return self
@@ -41,7 +44,7 @@ class Cell(StrictModel):
     # No row_id means a displayed header.
     row_id: str | None = None
     preceding_labels: list[str] = Field(default_factory=list, max_length=8)
-    format: Literal["header_n", "blank", "count_only", "n_pct", "n_pct_events"]
+    format: Literal["header_n", "blank", "count_only", "event_count", "n_pct", "n_pct_events"]
     numerator: str | None = None
     denominator_ref: str | None = None
 
@@ -52,7 +55,7 @@ class Cell(StrictModel):
         elif self.format == "blank":
             ok = self.row_id and self.numerator is None and self.denominator_ref is None
         else:
-            ok = self.row_id and self.numerator and ((self.format == "count_only") == (self.denominator_ref is None))
+            ok = self.row_id and self.numerator and ((self.format in {"count_only", "event_count"}) == (self.denominator_ref is None))
         if not ok or any(not label.strip() for label in self.preceding_labels):
             raise ValueError("请核对单元格类型、row_id、numerator 和 denominator_ref。")
         return self
@@ -191,8 +194,10 @@ def rules_for(spec, payload):
                 raise HarnessError("QC_RULE_CONFLICT", f"{name} 的治疗字段与表级治疗变量 {treatment['variable']} 不一致。"
                                    "请同步规则，独立口径请声明 treatment_scope。")
         variables = {v["name"] for v in payload["schemas"][cohort.dataset]["variables"]}
+        if cohort.event_key == [analysis["subject_key"]]:
+            raise HarnessError("QC_RULE_INVALID", f"{name} 的 event_key 仅含受试者键，须指定事件区分字段。")
         missing = {analysis["subject_key"], *cohort.filters, *cohort.nonmissing,
-                   *cohort.treatment_variables} - variables
+                   *cohort.treatment_variables, *cohort.event_key} - variables
         if missing:
             raise HarnessError("QC_RULE_INVALID", f"{name} 缺少变量 {sorted(missing)}。")
     table = payload["shell"]["table"]
@@ -240,7 +245,8 @@ def compute(rules, subject, paths):
     subjects, records = {}, {}
     required = {}
     for rule in rules.cohorts.values():
-        required.setdefault(rule.dataset, {subject}).update(rule.filters, rule.nonmissing, rule.treatment_variables)
+        required.setdefault(rule.dataset, {subject}).update(
+            rule.filters, rule.nonmissing, rule.treatment_variables, rule.event_key)
     groups = {}
     projections = {}
     for idx, record in enumerate(rules.records):
@@ -264,6 +270,7 @@ def compute(rules, subject, paths):
         records_here = [(r, projections["records", j]) for j, r in enumerate(rules.records) if r.cohort == name]
         ids = set()
         events = 0
+        distinct_events = set()
         filters = {k: set(v) for k, v in rule.filters.items()}
         for i, value in enumerate(data[subject]):
             key = _scalar(value)
@@ -287,8 +294,14 @@ def compute(rules, subject, paths):
                 if label:
                     levels[label].add(key)
             ids.add(key)
-            events += 1
-        subjects[name], records[name] = ids, events
+            if rule.event_key:
+                seq = tuple(_scalar(data[v][i]) for v in rule.event_key)
+                if any(v in (None, "") for v in seq):
+                    raise ValueError(f"独立核验 {name} 命中空事件键，请核对 event_key 和 nonmissing。")
+                distinct_events.add((key, *seq))
+            else:
+                events += 1
+        subjects[name], records[name] = ids, len(distinct_events) if rule.event_key else events
     for cell in rules.cells:
         if cell.numerator and cell.denominator_ref and not subjects[cell.numerator] <= subjects[cell.denominator_ref]:
             raise ValueError(f"{cell.row_id} 分子人群不属于指定分母。")
@@ -356,6 +369,10 @@ def _verify_cell(rule, location, counts, data, limits, row, column):
             raise ValueError(f"{location} 应为空白。")
         return
     n, events = counts[rule.numerator]
+    if rule.format == "event_count":
+        if "(" in value or "[" in value or as_count(raw) != events:
+            raise ValueError(f"{location} 应仅显示事件数 {events}。请按获批事件键计数，不能仅按受试者去重。")
+        return
     if rule.format == "count_only":
         if "(" in value or "[" in value or as_count(raw) != n:
             raise ValueError(f"{location} 应仅显示去重人数 {n}。")

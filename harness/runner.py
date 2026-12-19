@@ -183,12 +183,11 @@ def _extract_r_errors(log: str, returncode: int) -> list[str]:
     return errors
 
 
-def sas_note_diagnostics(log):
+def sas_note_diagnostics(log, program=""):
     """Only inspect engine NOTE records, never echo source values or PDV dumps."""
     signals = [
         (r"invalid (?:numeric )?data\b", "SAS_INVALID_DATA", True, "检查输入格式、变量类型与隐式转换"),
         (r".*\b_ERROR_\s*=\s*1\b", "SAS_DATA_STEP_ERROR", True, "检查 DATA step 的赋值、LENGTH 与 RETAIN"),
-        (r"variable \w+ is uninitialized\b", "SAS_UNINITIALIZED", True, "核对 KEEP、RENAME 和变量拼写"),
         (r"missing values were generated", "SAS_MISSING_GENERATED", False, "检查缺失值传播和分母"),
         (r"merge statement .*repeats of by values", "SAS_REPEATED_BY", False, "检查多对多连接和 BY 键"),
         (r"(?:character|numeric) values have been converted", "SAS_CONVERSION", False, "核对字符和数值类型"),
@@ -197,10 +196,23 @@ def sas_note_diagnostics(log):
     notes = re.findall(r"(?im)^[ \t]*NOTE:[ \t]*([^\r\n]+)", log)
     # Some engines emit the PDV as a separate unprefixed record.
     notes.extend(re.findall(r"(?im)^(?![ \t]*NOTE:)(?=[^\n]*\b_N_\s*=\s*\d+)[^\n]*\b_ERROR_\s*=\s*1\b", log))
-    return [{"code": code, "severity": "error" if block else "warning", "message": hint,
-             "repair_target": "program", "occurrences": hits}
-            for pattern, code, block, hint in signals
-            if (hits := sum(bool(re.match(pattern, note, re.I)) for note in notes))]
+    result = [{"code": code, "severity": "error" if block else "warning", "message": hint,
+               "repair_target": "program", "occurrences": hits}
+              for pattern, code, block, hint in signals
+              if (hits := sum(bool(re.match(pattern, note, re.I)) for note in notes))]
+    uninitialized = [m[1] for note in notes if (m := re.match(r"variable (\w+) is uninitialized\b", note, re.I))]
+    if uninitialized:
+        from .reused.sas_data_steps import unused_note_inputs
+        unused = unused_note_inputs(program)
+        names = sorted({v.upper() for v in uninitialized if re.fullmatch(r"[a-zA-Z_]\w{0,31}", v, re.ASCII)})[:12]
+        dead = all(v.lower() in unused for v in uninitialized)
+        hint = ("仅影响未保留且未再使用的赋值，请清理无用分支。" if dead else
+                "核对 SET 输入、KEEP、RENAME 和变量拼写。可选变量须显式初始化，勿用常量替代源数据。")
+        result.append({"code": "SAS_UNINITIALIZED", "severity": "warning" if dead else "error",
+                       "variables": names, "occurrences": len(uninitialized), "repair_target": "program",
+                       "message": "未初始化变量 " + "、".join(names) + "。" + hint})
+        result.sort(key=lambda issue: issue["severity"] != "error")
+    return result
 
 
 def execute(project: Project, directory: Path, environment: dict, data_dir: Path, spec_path: Path, *, language: str) -> dict:
@@ -256,7 +268,12 @@ def execute(project: Project, directory: Path, environment: dict, data_dir: Path
         warnings = re.findall(r"(?im)^\s*WARNING\b[^\n]*", log)
         critical_warnings = [w for w in warnings if _CRITICAL_SAS_WARNING_RE.search(w)]
         errors = re.findall(r"(?im)^\s*(?:ERROR|UNSUPPORTED)\b[^\n]*", log)
-        notes = sas_note_diagnostics(log)
+        program = directory / "program.sas"
+        notes = sas_note_diagnostics(log, program.read_text() if program.is_file() else "")
+        if any(re.search(r"\bfile .+? does not exist", error, re.I) for error in errors):
+            notes.insert(0, {"code": "SAS_FILE_NOT_FOUND", "severity": "error", "repair_target": "program",
+                             "message": "输入库请照 contract.xport_inputs 逐文件绑定，文件名区分大小写，"
+                                        "SET 使用文件内成员名。WORK 表请检查上游 DATA/PROC 输出及执行顺序。"})
         for note in notes:
             destination = errors if note["severity"] == "error" else warnings
             destination.append(f"{note['code']} ({note['occurrences']}) {note['message']}")

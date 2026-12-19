@@ -319,3 +319,179 @@ def test_no_evidence_is_not_a_pass():
     assert check["source_checks"] == check["relationships"] == "not_checked"
     assert check["paired_unverified"] == 3
     assert check["statistical_acceptance"] == "not_configured"
+
+
+def test_composite_evaluable_counts_require_proven_partition():
+    data = {"row": ["Day 8 – Protein, evaluable (N2) [1]"], "a": ["5"], "b": ["3"], "all": ["8"]}
+    def check(n):
+        return check_statistical_relationships(data, list(data), shell("Test", "A", "B", "Total"),
+                                               {"check_subject_counts": True},
+                                               group_limits={"a": 7, "b": 4, "all": n})
+    assert check(11)
+    data["all"] = ["6"]
+    with pytest.raises(ValidationIssue, match="互斥"):
+        check(11)
+    check(9)  # overlapping arms
+    data["row"] = ["Visits evaluable (N2)"]
+    check(11)
+    data["row"] = ["Evaluable subjects (N1)"]
+    data["a"] = ["8"]
+    with pytest.raises(ValidationIssue, match="超过"):
+        check(11)
+
+
+def test_catalog_visit_parentheses_and_composite_headings():
+    schemas = {"LAB": {"analysis_catalog": {"visits": {"values": [
+        {"AVISITN": n, "AVISIT": f"Day {n}"} for n in [1, 10, 12]]}}}}
+    spec = dict(shell("Visit", "Group"), programming_note="at each AVISITN (1, 10, 12)")
+    data = {"v": ["Day 10 – Calcium", "Day 12 / Calcium"], "a": ["2", "1"]}
+    def warnings():
+        return display_diagnostics(data, list(data), spec, {}, {}, schemas=schemas)
+    assert "[1]" in warnings()[0]
+    data["v"].append("Day 1 - Calcium")
+    data["a"].append("1")
+    assert not warnings()
+    data["v"].pop()
+    spec["programming_note"] = "AVISITN not in (1, 10, 12)"
+    assert not warnings()
+
+
+@pytest.mark.parametrize("header", ["AE No.", "Adverse Event Number", "Event Seq [2]", "AESEQ"])
+def test_numeric_event_keys_preserve_strict_format_and_ambiguity(header):
+    headers = ["Participant ID", header, "Result"]
+    spec = shell(*headers, listing=True)
+    def compare(keys):
+        def section(values):
+            return [{"section": "primary", "headers": headers,
+                     "rows": [("private" if i == 0 else "", k, "low") for i, k in enumerate(values)]}]
+        return table_plan(section(["1", "2"]), section(keys), spec, 1)[0]
+    result = compare(["01", "02"])
+    assert result["status"] == "different" and "private" not in str(result)
+    aligned = result["alignment"]["primary"]
+    assert aligned["status"] == "aligned" and aligned["common"] == 2 and not aligned["different_cells"]
+    assert compare(["01", "1"])["alignment"]["primary"]["ambiguous_keys"] == 1
+    assert compare(["01", "."])["alignment"]["primary"]["unkeyed_rows"]["sas"] == 1
+    headers[2] = "Event number"
+    assert compare(["1", "2"])["alignment"]["primary"]["status"] == "unalignable"
+
+
+def test_listing_date_column_displacement_and_missing_study_day():
+    spec = shell("Subject ID", "Start Date (Study Day)", "End Date", listing=True)
+    spec["table"]["rows"] = [{"cells": ["xx", "YYYY-MM-DD (xxx)", "YYYY-MM-DD"]}]
+    data = {"id": ["AA", "BB"], "start": ["2022-04-06 (1)", ""], "end": ["Ongoing", "Unknown"]}
+    check = lambda: display_diagnostics(data, list(data), spec, {}, {})
+    assert not check()
+    data["start"] = ["2022-04-06", "2022-04-07"]
+    assert "Study Day" in check()[0]
+    data["start"] = ["2022-04", "2022"]
+    assert len(check()) == 1
+    data["start"], data["end"] = ["low", "very high"], ["Red", "Blue"]
+    with pytest.raises(ValidationIssue) as caught:
+        check()
+    assert caught.value.details["code"] == "LISTING_DATE_COLUMN"
+    assert "Red" not in str(caught.value)
+
+
+def test_event_warning_is_not_a_statistical_rejection():
+    data = {"row": ["At least one AE", "Number of AEs [3]"], "a": ["2 (50.0)", "2"], "b": ["1 (25.0)", "1"]}
+    check = lambda: display_diagnostics(data, list(data), shell("Event", "A", "B"), {}, {})
+    assert "event_key" in check()[0]
+    data["a"][1] = "3"
+    assert not check()
+    data["row"][0] = "At least one TEAE"
+    data["a"][1] = "2"
+    assert not check()
+
+
+def test_event_count_distinguishes_subjects_records_and_unique_pairs(monkeypatch):
+    source = {"ID": ["A", "A", "A", "B", "C"], "SEQ": [1, 1, 2, 1, None], "FLAG": ["Y"]*4 + ["N"]}
+    monkeypatch.setattr(rule_checks, "dataset_reader", lambda path: lambda *a, **k: (source, None))
+    rules = rule_checks.RuleSet.model_validate({
+        "cohorts": {"events": {"dataset": "X", "event_key": ["SEQ"], "filters": {"FLAG": ["Y"]}},
+                    "rows": {"dataset": "X", "filters": {"FLAG": ["Y"]}}},
+        "cells": [{"column": 1, "row_id": "row_0", "format": "event_count", "numerator": "events"}]})
+    counts = rule_checks.compute(rules, "ID", {"X": "synthetic"})
+    assert counts == {"events": (2, 3), "rows": (2, 4)}
+    data = {"row": ["Episodes"], "arm": ["3"]}
+    spec = {"table": {"rows": [{"cells": ["Episodes", "xxx"]}]}}
+    check = lambda: rule_checks.verify(rules, counts, "primary", data, list(data), {}, spec)
+    assert check() == 1
+    for bad in ["2", "4", "3 (100)", "3 [3]"]:
+        data["arm"] = [bad]
+        with pytest.raises(ValueError, match="事件数"):
+            check()
+    source["FLAG"][-1] = "Y"
+    with pytest.raises(ValueError, match="空事件键"):
+        rule_checks.compute(rules, "ID", {"X": "synthetic"})
+
+
+def test_sas_optional_variable_downgrade_requires_dead_branch():
+    code = "data work.out; score=1; if missing(opt) then do; marker=1; end; keep score; run;"
+    note = "NOTE: Variable opt is uninitialized.\n"
+    issue, = sas_note_diagnostics(note * 2, code)
+    assert issue["severity"] == "warning" and issue["occurrences"] == 2
+    assert issue["variables"] == ["OPT"] and "OPT" in issue["message"]
+    for mutated in [code.replace("marker", "score"), code.replace("keep score;", ""),
+                    code.replace("keep score", "keep score marker"), code.replace("marker=1", "delete"),
+                    code.replace("keep", "score=marker; keep"), code + "data y; value=opt; run;",
+                    code + "%dynamic;", code.replace("score=1", "score=opt")]:
+        assert sas_note_diagnostics(note, mutated)[0]["severity"] == "error"
+    combined = sas_note_diagnostics(note + "NOTE: Variable bad is uninitialized.\n", code)[0]
+    assert combined["severity"] == "error" and combined["variables"] == ["BAD", "OPT"]
+
+
+def test_xport_bindings_and_actionable_finalize(pipeline):
+    from harness.sas_workflow import xport_inputs
+    schema = {"X": {"file": "Mixed.XpT", "sas_member": "TRIAL"}, "Y": {"file": "Other.xpt"},
+              "Z": {"file": "unmounted.xpt"}, "BAD": {"file": "a&b.xpt"}}
+    hints = xport_inputs({"schemas": schema}, {"analysis": {"datasets": ["X", "Y", "BAD"]}})
+    assert list(hints) == ["X", "Y"] and hints["Y"]["member"] == "src2.Y"
+    assert hints["X"]["member"] == "src1.TRIAL" and "/Mixed.XpT" in hints["X"]["libname"]
+    op, send, _, tid = pipeline
+    assert "ADSL" in op("get-task", tfl_id=tid)["sas_contract"]["xport_inputs"]
+    send()
+    result = op("finalize")
+    assert result["resume_count"] == 1 and result["resume"] == {"r": [], "sas": [tid]}
+    assert not op("finalize", target_languages=["r"])["resume_count"]
+
+
+def test_row_order_diagnostic_locates_prior_hit_and_missing_child():
+    spec = shell("Parameter", "Arm")
+    spec["table"]["rows"] = [{"cells": [v, "xx"]} for v in ["Visit A", "Positive", "Visit B", "Positive"]]
+    data = {"label": ["Visit A", "Visit B", "Positive"], "arm": ["4", "5", "1"]}
+    with pytest.raises(ValidationIssue) as caught:
+        validate_display_row_labels(data, list(data), spec)
+    assert caught.value.details["code"] == "ROW_ORDER"
+    assert caught.value.details["earlier_rows"] == [2]
+    assert caught.value.details["search_from"] == 4
+    assert "positive" in str(caught.value)
+    data["label"][1] = "unapproved"
+    with pytest.raises(ValidationIssue) as missing:
+        validate_display_row_labels(data, list(data), spec)
+    assert missing.value.details["code"] == "ROW_MISSING"
+    assert "unapproved" not in str(missing.value)
+
+
+def test_failed_replay_after_upgrade_does_not_loop(pipeline, monkeypatch):
+    op, send, _, tid = pipeline
+    send()
+    monkeypatch.setattr("harness.service.VALIDATOR_VERSION", "next")
+    def pending():
+        return op("finalize", target_languages=["r"])["pending"][0]
+    assert pending()["next_action"] == "tfl_revalidate"
+    monkeypatch.setattr("harness.runner.execute_r", lambda *a: {"status": "failed", "returncode": 1})
+    assert op("revalidate", tfl_id=tid, language="r")["status"] == "AUTO_CHECK_FAILED"
+    assert pending()["next_action"] == "tfl_task:repair"
+    monkeypatch.setattr("harness.service.VALIDATOR_VERSION", "later")
+    assert pending()["next_action"] == "tfl_revalidate"
+
+
+def test_continuous_repair_distinguishes_missing_and_inconsistent_precision():
+    def issue(value):
+        return validate_cell_by_rounding_rule(value, ["Mean (SD)"], "", [])
+    assert "n=0" in issue("NaN (NA)")
+    assert "d+1" in issue("5.6 (1.23)") and "R tfl_fmt_num" in issue("5.6 (1.23)")
+    data = {"label": ["n", "Mean (SD)", "Min, Max"], "arm": ["3", "2.00 (1.00)", "1, 3"]}
+    with pytest.raises(ValidationIssue) as caught:
+        validate_summary_blocks_by_columns(data, list(data), {})
+    assert caught.value.details["inferred_digits"] == [0, 1]

@@ -325,6 +325,9 @@ def test_conflict_is_not_infrastructure_or_code_failure(pipeline, monkeypatch):
     repair = op("get-task", tfl_id=tid, detail="repair", language="r")
     assert "送审" in repair["next_action"]
     assert repair["language_status"]["remaining_attempts"] == 5
+    closed = op("finalize")
+    assert closed["resume"] == {"r": [], "sas": [tid]}
+    assert closed["pending"][0]["next_action"] == "review_approved_rules"
 
 
 def test_stale_counterpart_blocks_strict_merge_only(pipeline):

@@ -284,6 +284,14 @@ def check_statistical_relationships(data, columns, shell, display, *, group_limi
         partition = group_indices is not None and len(group_indices) >= 3
     checked = 0
     for line, row in enumerate(zip(*(data[name] for name in columns)), 1):
+        stat = next(filter(None, map(normalize_row_label, reversed(row[:stubs]))), "")
+        stat = re.sub(r"\s*\[\d+\]$", "", stat)
+        # A denominator suffix on an evaluable-subject row also denotes a count.
+        # Exclude ratios, change statistics and observation/event counts.
+        evaluable = bool(re.search(r"\bevaluable(?: (?:subjects|patients|participants))?\s*\(n\d+\)$", stat)
+                         and not NON_ADDITIVE_LABEL.search(stat)
+                         and not re.search(r"\b(?:events?|observations?|samples?|assessments?)\b|"
+                                           r"\bvisits?\s+evaluable\b|/", stat))
         labels = " ".join(str(value or "").strip() for value in row[:stubs])
         values = [str(value if value is not None else "").strip() for value in row[stubs:]]
         check_ci = bool(re.search(r"\bCI\b|confidence interval", labels, re.I))
@@ -307,7 +315,7 @@ def check_statistical_relationships(data, columns, shell, display, *, group_limi
                 checked += 1
             elif display.get("check_subject_counts") and limit is not None and re.fullmatch(r"[+-]?\d+(?:\.0+)?", value):
                 label = next((str(x).strip() for x in reversed(row[:stubs]) if str(x or "").strip()), "")
-                if re.fullmatch(r"n1?|(?:total )?(?:number of )?(?:subjects|patients)(?:\s+.*)?|受试者人数", label, re.I):
+                if evaluable or re.fullmatch(r"n1?|(?:total )?(?:number of )?(?:subjects|patients)(?:\s+.*)?|受试者人数", label, re.I):
                     if Decimal(value) < 0:
                         raise ValueError(f"{column} 第 {line} 行受试者人数不能为负数。")
                     if Decimal(value) > limit:
@@ -329,10 +337,8 @@ def check_statistical_relationships(data, columns, shell, display, *, group_limi
                     raise ValueError(f"{column} 第 {line} 行受试者分母 {denominator} 超过表头 N={limit}。"
                                      "检查重复连接、受试者去重和参数/访视键。")
                 check_percentage(numerator, denominator, match[3], f"{column} 第 {line} 行")
-        stat = next(filter(None, map(normalize_row_label, reversed(row[:stubs]))), "")
-        stat = re.sub(r"\s*\[\d+\]$", "", stat)
-        is_n = stat == "n" or (bool(group_limits) and stat in {
-            "n1", "number of subjects", "number of patients", "受试者人数"})
+        is_n = stat == "n" or (bool(group_limits) and (evaluable or stat in {
+            "n1", "number of subjects", "number of patients", "受试者人数"}))
         is_non_additive = not is_n and bool(NON_ADDITIVE_LABEL.search(labels))
         if blocks and not is_non_additive and (has_category_total or shift_partition):
             counts_by_arm = [[as_count(row[i]) for i in indices] for _, _, indices in blocks]

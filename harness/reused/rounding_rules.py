@@ -190,11 +190,12 @@ def validate_cell_by_rounding_rule(value, row_labels, col_header, patterns, *, i
             shape = NUMBER
         low = 0 if _EXTREME.search(stat) else 1
         if not re.fullmatch(shape, value, re.I) or not _uniform_precision(value, low, low+3):
-            return (
-                f"Expected matching decimal places ({low}..{low+3}) for {stat} "
-                "(retain trailing zeros via fixed-decimal format e.g. %tfl_fmt_num / put(round(x,...), 12.2), "
-                "never best12., and declare character LENGTH >= $40)."
-            )
+            if re.search(r"\b(?:NaN|NA|Inf)\b", value, re.I):
+                return (f"{stat} 含非有限值或 NA。先检查有效 n 和缺失筛选。n=0 用 NE 或获批缺失标志，"
+                        "n=1 时样本 SD 用 NE，勿将缺失替换为零。")
+            return (f"{stat} 格式或精度不符，实际各数值小数位 {decimal_places(value)[:6]}，"
+                    f"应统一为 {'d+1' if low else 'd'} 位（{low}–{low+3}）。按参数跨组、访视确定 d，"
+                    "用 R tfl_fmt_num 或 SAS %tfl_fmt_num 保留尾零。")
         return None
     if count_only or (is_count_row and not category):
         value = normalize_count(value)

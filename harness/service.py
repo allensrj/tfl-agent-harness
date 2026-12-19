@@ -28,7 +28,7 @@ from .work_context import VALID_DETAILS, project_task_package
 
 LANGUAGES = ("r", "sas")
 # Bump when the deterministic output rules change. Missing versions require revalidation.
-VALIDATOR_VERSION = "2.6"
+VALIDATOR_VERSION = "2.7"
 _UI_ONLY_FILES = frozenset({"review.py", "review_page.py", "annotation_archive.py", "mcp_server.py", "launcher.py"})
 
 
@@ -119,12 +119,18 @@ def validation_state(project, task_id, language, history):
     report = accepted(history)
     if not report:
         return None, None, None
-    if report.get("validator_version") != VALIDATOR_VERSION:
-        return report, None, "VALIDATOR_CHANGED"
     try:
         expectations, current = load_acceptance(project, task_id, language=language)
     except (HarnessError, OSError):
         return report, None, "ACCEPTANCE_INVALID"
+    # A failed replay under today's contract needs repair, even when the
+    # retained last pass still has the old validator/acceptance fingerprint.
+    if any(item.get("source_run_id") == report["attempt_id"] and item["status"] == "AUTO_CHECK_FAILED"
+           and item.get("validator_version") == VALIDATOR_VERSION and item.get("acceptance_sha256") == current
+           for item in history):
+        return report, None, "REVALIDATION_FAILED"
+    if report.get("validator_version") != VALIDATOR_VERSION:
+        return report, None, "VALIDATOR_CHANGED"
     if current != report.get("acceptance_sha256"):
         return report, None, "ACCEPTANCE_CHANGED"
     if failed_revalidation(history, report):
@@ -228,7 +234,7 @@ def feedback_summary(report):
 
 
 def _build_task_package(project, store, task_id, targets=None, host_context=None):
-    from .sas_workflow import acceptance_path, load_acceptance
+    from .sas_workflow import acceptance_path, load_acceptance, xport_inputs
 
     task = active_task(project, store, task_id, fast_hash=True)
     attempts = store.attempts(task_id)
@@ -304,6 +310,7 @@ def _build_task_package(project, store, task_id, targets=None, host_context=None
                                          "tfl_fmt_pvalue", "tfl_fmt_ratio", "tfl_fmt_ci", "tfl_fmt_date"],
                              "note": "Runner 自动加载 R/tfl_io.R；不要 source、安装包或自行调用 Rscript。格式化 ADaM 日期列请直接用 tfl_fmt_date(x)（haven 已解码为 R Date，严禁 as.Date(as.numeric(x), origin='1960-01-01')）。"},
               "sas_contract": {"engine": "OpenSAS 0.9.1", "data": "/work/input_file/Dataset",
+                               "xport_inputs": xport_inputs(payload, task["spec"]),
                                "xpt": "/work/output/data/final.xpt", "statistical_acceptance": acceptance,
                                "reference_tool": "tfl_reference(language=sas, tfl_id=...)",
                                "helpers": ["%tfl_population", "%tfl_header", "%tfl_precision",
@@ -756,7 +763,7 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
                 report["next_action"] = "复验失败，查看结构化反馈。上次通过的产物仍可查看。"
             else:
                 report["next_action"] = ("根据结构化反馈修改程序或报告配置后，再提交同一种语言。" if report["remaining_attempts"]
-                                         else "本语言执行额度已用完，修改程序须按表追加。可对原执行结果修正报告配置。")
+                                         else "本语言执行额度已用完，停止改写并报告该项，继续其他可执行任务。可对原执行结果修正报告配置。")
     except (KeyboardInterrupt, SystemExit):
         report.update(status="CANCELLED", failure_stage="cancelled", next_action="用户取消，可在同一项目继续。")
         raise

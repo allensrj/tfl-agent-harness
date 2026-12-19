@@ -50,6 +50,23 @@ def prepare_report_spec(config, task, expectations):
     return errors, reports
 
 
+def xport_inputs(payload, spec):
+    """Offer usable libref/member pairs only for files mounted for this task."""
+    import re
+    bindings = {}
+    for dataset in (spec or {}).get("analysis", {}).get("datasets", []):
+        schema = payload.get("schemas", {}).get(dataset, {})
+        file = schema.get("file") or ""
+        member = schema.get("sas_member") or dataset
+        if (not re.fullmatch(r"[\w .-]+\.xpt", file, re.I)
+                or not re.fullmatch(r"[a-zA-Z_]\w{0,31}", member, re.ASCII)):
+            continue
+        ref = f"src{len(bindings)+1}"
+        bindings[dataset] = {"libname": f'libname {ref} xport "/work/input_file/Dataset/{file}";',
+                             "member": f"{ref}.{member}"}
+    return bindings
+
+
 def prepare(code, config, task, expectations, *, require_header: bool = True, expected_model=None):
     errors = static_sas(code, require_header=require_header, task_id=task.get("id"), expected_model=expected_model)
     spec_errors, reports = prepare_report_spec(config, task, expectations)

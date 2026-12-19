@@ -56,13 +56,35 @@ def check_max_severity(data, columns, stubs, context, warnings):
                                  "将严重程度放入去重键（如 NODUPKEY）仍会重复计人。")
 
 
+def event_count_warning(data, columns, stubs):
+    """An exact match across multiple populated arms is suspicious, not a proof."""
+    subjects, events = {}, {}
+    for i, raw in enumerate(data[columns[stubs-1]]):
+        label = re.sub(r"\s*\[\d+\]$", "", normalize_row_label(raw))
+        match = re.fullmatch(r"(at least one|number of|total number of) (teae|ae|adverse event|event)s?", label)
+        if not match:
+            continue
+        values = tuple(as_count(data[c][i]) for c in columns[stubs:])
+        if None in values or sum(v > 0 for v in values) < 2:
+            continue
+        key = match[2], values
+        if match[1] == "at least one":
+            subjects[key] = i+1
+        else:
+            events[key] = i+1
+    return [f"第 {events[key]} 行事件数与第 {subjects[key]} 行至少一次事件的人数逐列相同。"
+            "请核对是否误按受试者去重，可用 event_count 和 event_key 独立复算。"
+            for key in events if key in subjects]
+
+
 def display_diagnostics(data, columns, shell, display, limits, *, annotation=None, schemas=None):
     table = shell.get("table") or {}
     headers = [str(c.get("header") or "") for c in table.get("columns", ())]
     if output_kind(shell) == "Listing":
-        from .listing_checks import listing_diagnostics
+        from .listing_checks import listing_diagnostics, listing_date_columns
         check_listing_days(data, columns, headers)
         warnings = listing_diagnostics(data, columns, headers)
+        warnings.extend(listing_date_columns(data, columns, headers, table))
         for position in display.get("required_listing_columns", []):
             col = columns[position-1]
             if not any(normalize_row_label(x) not in {"", ".", "-", "--", "n/a", "na", "ne"} for x in data[col]):
@@ -78,6 +100,7 @@ def display_diagnostics(data, columns, shell, display, limits, *, annotation=Non
         title.get("text") if isinstance(title, dict) else title, display.get("title"), note,
     ))
     warnings = check_child_counts(data, columns, stubs, display)
+    warnings.extend(event_count_warning(data, columns, stubs))
     check_max_severity(data, columns, stubs, context, warnings)
     if display.get("allow_all_zero"):
         return warnings
@@ -246,7 +269,7 @@ def visit_coverage_warning(data, columns, shell, schemas):
         return []
     note = shell.get("programming_note") or ""
     requested = set()
-    for values in re.findall(r"\bAVISITN\s+in\s*\(([\d,\s]+)\)", note, re.I):
+    for values in re.findall(r"\bAVISITN\s*(?:in\s*)?\((\s*\d+(?:[\s,]+\d+)*\s*)\)", note, re.I):
         requested.update(map(int, re.findall(r"\d+", values)))
     ranges = [(int(a), int(b)) for a, b in re.findall(
         r"\bAVISITN\s+(?:between\s+)?(\d+)\s*(?:to|through|-|and)\s*(\d+)", note, re.I)]
@@ -268,6 +291,12 @@ def visit_coverage_warning(data, columns, shell, schemas):
     stubs = int(shell["table"].get("row_label_columns") or 1)
     actual = {normalize_row_label(v) for c in columns[:stubs] for v in data[c]}
     names = {next(iter(v)) for v in by_number.values() if len(v) == 1}
+    # Composite stubs may place the visit before or after the parameter.
+    # Use whole components so Day 1 cannot match Day 10.
+    actual.update(part for v in tuple(actual) for part in re.split(r"\s+[-/|]\s+|,\s+", v))
     if names & actual and names - actual:
-        return [f"AVISITN 范围内有 {len(names - actual)} 个访视未见同名行，请核对无数据访视、别名和展开范围。"]
+        missing = sorted(int(n) for n, labels in by_number.items()
+                         if len(labels) == 1 and labels.isdisjoint(actual) and n.is_integer())
+        return [f"AVISITN 范围内有 {len(names - actual)} 个访视未见同名行（编号示例 {missing[:8]}），"
+                "请核对无数据访视、别名和展开范围。"]
     return []

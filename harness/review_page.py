@@ -628,7 +628,7 @@ def render_rule_checks(analysis, shell):
     table = shell["table"]
     stubs = int(table.get("row_label_columns") or 1)
     headers = (table.get("columns") or [])[stubs:]
-    kinds = {"header_n": "表头人数", "blank": "留空", "count_only": "去重人数",
+    kinds = {"header_n": "表头人数", "blank": "留空", "count_only": "去重人数", "event_count": "事件数",
              "n_pct": "人数及百分比", "n_pct_events": "人数、百分比及事件数"}
     def values(items):
         return "、".join(map(str, items))
@@ -642,6 +642,11 @@ def render_rule_checks(analysis, shell):
             conditions.append(f'限定于 {cohort["within"]} 的受试者')
         for key, allowed in cohort.get("filters", {}).items():
             conditions.append(f"{key} 取 {values(allowed)}")
+        if cohort.get("event_key"):
+            conditions.append("按受试者及 " + values(cohort["event_key"]) + " 去重计事件")
+        elif any(cell.get("numerator") == name and cell.get("format") in {"event_count", "n_pct_events"}
+                 for cell in rules.get("cells", [])):
+            conditions.append("每条符合条件的记录计一次事件")
         if cohort.get("nonmissing"):
             conditions.append(values(cohort["nonmissing"]) + " 均非缺失")
         if cohort.get("treatment_variables"):

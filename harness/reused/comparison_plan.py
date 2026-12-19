@@ -196,15 +196,17 @@ def table_plan(left, right, shell, stubs, limit=12):
 
 def listing_alignment(left, right):
     """Supplement strict display diff. Never match ambiguous keys by occurrence number."""
-    from .listing_checks import identity_column
+    from .listing_checks import event_columns, event_serial, identity_column
 
     def index(section):
         headers = section["headers"]
         identity = identity_column(headers)
         if identity is None:
             return None
-        seq = next((i for i, h in enumerate(headers) if re.fullmatch(
-            r"AESEQ|event\s*(?:sequence|number)", h.strip(), re.I)), None)
+        sequences = event_columns(headers)
+        if len(sequences) > 1:
+            return None
+        seq = sequences[0] if sequences else None
         entries = {}
         duplicates = set()
         subject = ""
@@ -218,10 +220,11 @@ def listing_alignment(left, right):
             if raw:
                 subject = raw
             serial = _clean_text(row[seq]) if seq is not None else ""
-            if not subject or (seq is not None and not serial) or (seq is None and not raw):
+            if (not subject or (seq is not None and serial.casefold() in {"", ".", "-", "--", "n/a", "na", "ne"})
+                    or (seq is None and not raw)):
                 orphan += 1
                 continue
-            key = (subject, serial)
+            key = (subject, event_serial(serial))
             if key in entries:
                 duplicates.add(key)
             entries[key] = tuple(_clean_text(v) for j, v in enumerate(row) if j not in (identity, seq))

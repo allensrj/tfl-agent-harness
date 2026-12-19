@@ -1396,11 +1396,20 @@ def validate_display_row_labels(data, names, shell, *, required_labels=(), annot
         )
     else:
         position = 0
-        for label in expected:
+        for index, label in enumerate(expected):
+            start = position
             while position < len(actual) and actual[position] != label:
                 position += 1
             if position == len(actual):
-                raise ValueError(f"XPT 缺少 Shell 要求的行或行序错误：{label}；不能以仅有部分明细行替代汇总/分组行；实际前20个非空行标签：{[v for v in actual if v][:20]}")
+                from ..diagnostics import ValidationIssue
+                hits = [i+1 for i, v in enumerate(actual) if v == label]
+                reason = ("仅在前面第 " + str(hits[-1]) + " 行出现，检查前一分组是否漏了同名子行，导致匹配跨组。"
+                          if hits else "整列未找到此标签，请检查分组标题、筛选和标签拼写。")
+                previous = f"上一个要求的标签 {expected[index-1]} 匹配到第 {start} 行。" if index else ""
+                raise ValidationIssue("ROW_ORDER" if hits else "ROW_MISSING",
+                                      f"XPT 缺少 Shell 要求的行或行序错误：{label}。{previous}"
+                                      f"从第 {start+1} 行起查找，{reason}",
+                                      column=names[stub], search_from=start+1, earlier_rows=hits[-5:])
             position += 1
         if stub == 0 and expected and not first_nonempty_dynamic and next((label for label in actual if label), None) != expected[0]:
             raise ValueError(f"报告首个非空行必须为 Shell 要求的 {expected[0]}，不能把明细排在汇总行前")
@@ -1576,8 +1585,11 @@ def validate_summary_blocks_by_columns(
                 from .statistical_checks import check_summary_order
                 check_summary_order(data, col_name, followers, i + 1)
             if len(precision) > 1:
-                raise ValueError(f"{col_name} 第{i+1}行: inconsistent continuous precision; "
-                                 "use d for Min/Max and d+1 for all other summary statistics.")
+                from ..diagnostics import ValidationIssue
+                raise ValidationIssue("SUMMARY_PRECISION", f"{col_name} 第{i+1}行统计块精度不一致 "
+                                      f"(inconsistent continuous precision)，反推 d 为 {sorted(precision)}。"
+                                      "按参数统一 d，Min/Max 用 d，Mean、SD、Median 及四分位数用 d+1。",
+                                      row=i+1, column=col_name, inferred_digits=sorted(precision))
     check_paired_counts(data, col_names, stub_count, source=paired_source, coverage=paired_coverage)
     if not allow_all_zero and baseline_counts and any(all_counts) and not any(baseline_counts):
         raise ValueError(

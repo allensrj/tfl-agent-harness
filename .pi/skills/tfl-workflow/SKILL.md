@@ -61,6 +61,7 @@ No Data 仅在材料规定的触发条件成立时显示。条件型提示记入
 
 **可独立核验的统计口径**
 
+- 送审前对照编程说明区分人数、记录数与去重事件数。口径明确时优先在 `analysis.qc_rules.cells` 用 `count_only` 核验去重人数，用 `event_count` 核验事件总数。后者默认按记录计数，要求按受试者与事件序号去重时，在分子 cohort 用 `event_key` 列出受试者键以外的事件字段。不要猜测去重键。
 - 动态类别按实际符合筛选条件的数据展开，禁止按 Shell 示例行数截断或把其余类别并入最后一个具名类别。能确定类别来源和范围时，送审前使用 `analysis.qc_rules.categories` 指定 `cohort`、`variable`、标签列 `stub` 和可选数据列 `column`。发生率阈值用 `min_percent` 与 `denominator_ref` 配对声明。详见 README。
 - 新标注按 `body_rows[].row_id` 覆盖冻结行，保留各列 `cell_patterns` 中的空白、纯人数和百分比区别。若获批依据能够确定分母、去重人数和事件计数，可在送审前填写 `analysis.qc_rules`。核验人群默认按表级人群条件筛选或通过 `within` 继承。若有不同口径，送审前声明 `population_scope` 或 `treatment_scope`，见 README。不要把程序算出的结果反填为期望值，也不要给已批准标注静默添加规则。
 - `cohorts` 按名称声明 `dataset`、`filters`（字段到允许值数组）、`nonmissing`、`within`（用受试者键限定到另一人群）。跨期治疗并集用 `treatment_variables` 和 `treatment_values`。`cells` 每项含 `section`（默认 primary）、`column`（去掉行标签后从 1 计）、`format` 和正文的 `row_id`。展开同名行可用紧邻的 `preceding_labels` 数组定位。`header_n` 需要 `denominator_ref`，`count_only` 需要 `numerator`，`n_pct` 与 `n_pct_events` 需要两者，`blank` 要求留空。引用均为人群名。事件按命中记录计，人数按受试者去重。
@@ -105,7 +106,7 @@ No Data 仅在材料规定的触发条件成立时显示。条件型提示记入
 
 批次结束或个别表额度耗尽时，按完整授权范围调用 `tfl_finalize(target_languages=["r","sas"])`。单语言只列目标语言。整研究省略 `tfl_ids`，不要只传已通过表。若用户已要求生成双语对比稿，直接传 `compare_pdf=true`。否则仅做结构化对账，生成可视化对比稿前征求用户同意。
 
-逐项处理 `pending`。未尝试的继续提交，失败项读取修复上下文，旧验收版本用 `tfl_revalidate`，额度耗尽项停下报告。重新审批不会恢复同输入已用额度。处理完再次收尾，报告版本、缺表、差异及 `review_pending`。不得将 `DRAFT_COMPLETE` 或双语匹配表述为统计复核通过。单独合并可用 `tfl_merge_pdf`，单独生成对比稿可用 `tfl_compare_pdf`。交付程序、PDF、XPT、合并清单、离线审批归档和本轮收尾报告路径。
+先查 `resume_count`。若大于零，在授权范围内按 `resume` 逐语言继续，按 `pending` 的下一步处理。SAS 输入使用修复上下文 `contract.xport_inputs` 的逐文件 LIBNAME 和成员名，区分文件名大小写。未尝试的继续提交，失败项读取修复上下文，旧验收版本用 `tfl_revalidate`，额度耗尽项停下报告。重新审批不会恢复同输入已用额度。处理完再次收尾，报告版本、缺表、差异及 `review_pending`。不得将 `DRAFT_COMPLETE` 或双语匹配表述为统计复核通过。单独合并可用 `tfl_merge_pdf`，单独生成对比稿可用 `tfl_compare_pdf`。交付程序、PDF、XPT、合并清单、离线审批归档和本轮收尾报告路径。
 
 标注时可按已知口径声明 `display.required_listing_columns`（从 1 开始的不可全空展示列）或单标签表的 `display.exhaustive_row_blocks`（必需行块中互斥且穷尽的父行）。可直接对应的原始字段可按人群声明 `analysis.qc_rules.records`，用 `variables` 和 `columns` 对应源变量与绝对展示列，按需设 `carry` 组首列、`detail_column` 明细判据及 `distinct` 源投影去重。不要为通过验收而删除核验规则、改变 ID 或给不足千的整数补前导零。
 

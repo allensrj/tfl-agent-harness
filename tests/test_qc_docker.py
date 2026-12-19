@@ -107,7 +107,20 @@ tfl_export_xpt(out)
             def submit(code):
                 return call(f"tfl_submit_{lang}", tfl_id=tid, code=code, report_spec=report,
                             shell_annotation_hash=key)
+            if lang == "sas":
+                bad += """
+data work.optional;
+  score=42;
+  if missing(optional_flag) then do;
+    marker=1;
+  end;
+  keep score;
+run;
+"""
             wrong = submit(bad)
+            if lang == "sas":
+                [note] = [d for d in wrong["run"]["diagnostics"] if d["code"] == "SAS_UNINITIALIZED"]
+                assert note["severity"] == "warning" and note["variables"] == ["OPTIONAL_FLAG"]
             assert wrong.get("failure_stage") == "outputs", wrong
             assert wrong["output_check"]["issues"][0]["check"] == "approved_rule_checks", wrong
             passed = submit(good)

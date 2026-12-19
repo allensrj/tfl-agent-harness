@@ -77,3 +77,38 @@ def formatting_warnings(code, note):
         if re.match(override, code[call.end():call.end()+256], re.I):
             warnings.append(f"宏已处理零例，额外覆盖 {args['out']} 可能抹掉分母 {args['dn']} 为零时的 (NE)。")
     return list(dict.fromkeys(warnings))
+
+
+def unused_note_inputs(program: str) -> set[str]:
+    """Prove a narrow dead assignment case. Unknown syntax keeps the NOTE blocking.
+
+    Require explicit KEEP, no implicit variable lists, and no reads of the target.
+    A variable seen elsewhere (including other steps) cannot be attributed safely.
+    """
+    from collections import Counter
+    from .sas_reports import _strip_sas_comments
+
+    text = _strip_sas_comments(program).lower()
+    if re.search(r"[%&]|\b(?:datalines4?|cards4?|array|_all_|_character_|_numeric_)\b", text):
+        return set()
+    text = re.sub(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"", "0", text)
+    tokens = Counter(re.findall(r"\b[a-z_]\w*\b", text))
+    unused = set()
+    name = r"[a-z_]\w*"
+    for block in re.finditer(rf"(?:^|(?<=;))\s*data\s+(?:{name}\.)?{name}\s*;(.*?)\brun\s*;", text, re.S):
+        body = block[1]
+        keep = re.findall(r"(?:^|;)\s*keep\s+([^;]+)", body)
+        if len(keep) != 1 or not re.fullmatch(r"[\w\s]+", keep[0]):
+            continue
+        # Keep the proof local to simple straight-line steps.
+        simple = re.compile(rf"(?:set\s+(?:{name}\.)?{name}|keep\s+[\w\s]+|"
+                            rf"if\s+missing\s*\(\s*{name}\s*\)\s+then\s+do|end|"
+                            rf"{name}\s*=\s*(?:{name}|[+.-]?\d+(?:\.\d*)?|\.))")
+        if not all(simple.fullmatch(s.strip()) for s in body.split(";") if s.strip()):
+            continue
+        for source, target in re.findall(
+                rf"(?:^|;)\s*if\s+missing\s*\(\s*({name})\s*\)\s+then\s+do\s*;\s*"
+                rf"({name})\s*=\s*[^;]+;\s*end\s*;", body):
+            if not target.startswith("_") and tokens[source] == tokens[target] == 1:
+                unused.add(source)
+    return unused

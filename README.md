@@ -126,11 +126,12 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 | `tfl_merge_pdf` | 按 Tracker 顺序合并审阅稿（自动生成首页可点击 TOC 与完整 PDF 书签），报告覆盖范围、排除项与待复核项 |
 | `tfl_finalize` | 按目标范围自动合并、核对哈希与收录版本、双语对账，返回缺表原因和下一步 |
 
-## 自动收尾和验收覆盖（验收器 2.6）
+## 自动收尾和验收覆盖（验收器 2.7）
 
 调用 `tfl_finalize(target_languages=["r","sas"], compare_pdf=true)` 生成目标范围的审阅稿和对比稿。省略 `tfl_ids` 覆盖当前 Tracker 全部任务，限定范围时传非空 ID 数组。单语言传 `target_languages=["r"]` 或 `["sas"]`。默认双语只做结构化对账，用户要求可视化对比时才设 `compare_pdf=true`。合并和对比稿使用原有发布位置，会替换相应批次。该操作不提交代码、不审批、不复验、不扩额。
 
 - 在配置的 PDF 根目录生成 `tfl_finalization.json` 本次快照，记录每个有效版本、审阅风险、合并哈希、缺项及下一步。重新提交或审批后再次收尾。以快照列出的路径为准，某语言没有可收录任务时不会引用旧稿。
+- 先看 `resume_count` 和按语言列出的 `resume`，按 `pending[].next_action` 续做，最后按原范围再次收尾。审批、规则冲突、环境问题和额度耗尽单独报告。当前版本复验已失败时转修复，避免重复复验旧稿。
 - `INCOMPLETE` 表示还有目标缺失。按 `pending` 的语言及原因逐项处理，额度耗尽项停下报告。所有目标已收录但有双语差异、无法对账、运行或统计告警、待处理占位符，或使用较早的通过版本时返回 `REVIEW_REQUIRED`。其余返回 `DRAFT_COMPLETE`，仅表示审阅稿已收齐。
 - `checks` 分开列执行、产物、统计关系、独立期望值、获批规则状态及已核验数量。`not_checked` 表示缺乏已执行的检查证据。部分单元格通过不能外推至全表。双语匹配也不证明统计正确。
 - Listing 的 `alignment` 按明确的受试者标识、可识别的事件序号辅助定位差异。重复键和无键行不参加逐格匹配。严格展示差异仍保留。
@@ -142,6 +143,8 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 - 单标签表可在 `display.exhaustive_row_blocks` 列出 `required_row_blocks` 中互斥且穷尽的父行名。仅对这些父行强制直接子项计数合计相等。Listing 的 `display.required_listing_columns` 按从 1 开始的绝对列号声明不可整列缺失的字段，允许组首显示和续行留空。
 - `analysis.qc_rules.categories` 可用 `label_variables` 追加同一来源的字段，按 `separator` 拼接复合标签，默认分隔符为 ` / `。只有能还原展示标签的字段才适用。
 - `analysis.qc_rules.records` 对已筛选人群核对记录内容及每种组合出现次数。示例 `{"cohort":"eligible","variables":["SUBJID","SEQ","RESULT"],"columns":[1,3,4],"carry":[1],"detail_column":3}`。展示列从 1 开始，含标签列。`carry` 声明组首后沿用的列。`detail_column` 为空的行只更新组首信息。`distinct=true` 时先按声明的源字段组合去重，仍会发现展示端多余重复。仅用于能直接对应的字段，源数据日期数值与展示日期字符串不能直接相比。报告仅含差异数量，不返回原始键或投影。
+- SAS 的 `contract.xport_inputs` 提供当前任务逐文件 LIBNAME 和成员名。`SAS_UNINITIALIZED` 提供变量名。仅能证明该变量只控制不保留且未被读取的单个赋值时降为警告，复杂语法和未知影响仍阻断。
+- 事件序号支持 AE No. 等明确表头。仅辅助对齐会归一纯数字序号的前导零，碰撞键排除。Listing 日期列整体错位、带编号的可评价人数汇总矛盾会阻断，部分日期、研究日缺项、可疑访视范围进入复核。
 - 批量返回 `issues` 前四项及 `additional_issues` 后续项，保留行列、正确值、错误代码与修复建议。SAS 明确的数据错误会阻断，隐式类型转换等风险进入 `run.diagnostics`。退出码 137 的 `oom_killed` 为 null 时缺少容器证据。
 
 ## 统计验收与迁移
@@ -168,7 +171,7 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 
 ### 统计验收与问题定位
 
-验收器 2.6 对 R 直接绘制的 PDF 和两种语言的统一渲染路径执行相同的展示数据检查。旧版本通过的项目需复验。复验沿用原程序的模型署名，执行复验的宿主另行记录。
+验收器 2.7 对 R 直接绘制的 PDF 和两种语言的统一渲染路径执行相同的展示数据检查。旧版本通过的项目需复验。复验沿用原程序的模型署名，执行复验的宿主另行记录。
 
 - 受试者比率的分母不得大于该组表头 N。仅对明确要求最高严重程度、且连续子行表示互斥等级的表检查子行人数之和是否超过父行。
 - 按访视核对 Observed、Change 和 Percent Change。若编程说明明确逐参数指定 d，且参数能与冻结目录唯一对应，按统一舍入规则核对展示精度。
@@ -209,6 +212,7 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 - 每个队列的 `population_scope` 默认 `table`，须在同一数据集按表级人群变量和相同取值筛选，或用 `within` 继承。额外限制表级标志取值时用 `subset`，有意独立定义人群时用 `independent`。同一数据集的治疗分组应含获批治疗变量，另有分组依据时须显式声明 `treatment_scope="independent"`。审阅页修改人群、治疗变量或受试者键时，请退回更新核验规则，再送审。
 - `filters` 同一字段内取并集，不同字段之间取交集。`nonmissing` 列出必须非缺失的字段。多个治疗变量中任一个命中允许的治疗值即入组。`within` 用 `analysis.subject_key` 限定人群，可跨已声明数据集。各人群分别计算去重人数与命中记录数。事件数等于命中记录数，要求每条命中记录代表一个事件。
 - `section` 默认 `primary`。`column` 从 1 开始，只计展示数据列，排除行标签和辅助列。正文引用冻结的 `row_id`。同名行展开后可附 `preceding_labels` 指定紧邻的前置行标签序列，固定行优先按冻结出现顺序定位，并验证前置标签。路径不唯一或多条规则指向同一展示格会阻止发布。
+- 单独展示事件数时用 `{"column":1,"row_id":"row_3","format":"event_count","numerator":"events"}`。默认每条符合条件的记录计一次事件。若人群 `events` 定义了 `"event_key":["SEQ"]`，按受试者键与 SEQ 的组合去重，`n_pct_events` 沿用相同定义。空事件键提示规则冲突，需按实际口径处理。仅凭事件数与人数相同不会拒绝。
 - `header_n` 只引用分母。`blank` 检查指定单元格为空。`count_only` 只引用分子并校验去重人数。`n_pct` 与 `n_pct_events` 同时引用分子与分母，后者还校验事件数。百分比按精确分子、分母及统一舍入规则核对。禁止把主程序输出作为预期值。
 - 核心在程序运行前从已校验的冻结副本独立复算，在发布前核对展示 XPT 和分母。只报告聚合结果。查看 `approved_rule_checks` 的状态和覆盖格数。未配置时为 `not_configured`。框架只覆盖明确声明的核验项，未对自然语言规则作自动推断。研究方提供的独立数值清单的核对格数和表头数见 `acceptance_coverage`，通过状态单独记录在 `statistical_acceptance` 中。
 
