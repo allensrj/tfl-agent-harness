@@ -24,7 +24,7 @@ def check_listing_days(data, columns, headers):
                                  "检查日期差和输出宽度，SAS 可使用 strip(put(day,best32.))。")
 
 
-def check_max_severity(data, columns, stubs, context):
+def check_max_severity(data, columns, stubs, context, warnings):
     """Only consecutive, distinct categories immediately under a counted parent."""
     if re.search(r"\b(?:not|except|exclude)\s+(?:the\s+)?(?:max(?:imum)?|worst|highest)\b", context, re.I):
         return
@@ -48,18 +48,27 @@ def check_max_severity(data, columns, stubs, context):
             continue
         for col in columns[stubs:]:
             total, *parts = [as_count(x) for x in data[col][start:end]]
+            if total and None not in parts and not any(parts):
+                warnings.append(f"{col} 第 {start+1} 行最高等级子项全零，请确认等级缺失、编码与筛选。")
             if total is not None and None not in parts and sum(parts) > total:
                 raise ValueError(f"{col} 第 {start+1} 行人数 {total}，第 {start+2}–{end} 行互斥最高严重程度合计 "
                                  f"{sum(parts)} 超过父行。请在当前层级按受试者取最高等级，"
                                  "将严重程度放入去重键（如 NODUPKEY）仍会重复计人。")
 
 
-def display_diagnostics(data, columns, shell, display, limits, *, annotation=None):
+def display_diagnostics(data, columns, shell, display, limits, *, annotation=None, schemas=None):
     table = shell.get("table") or {}
     headers = [str(c.get("header") or "") for c in table.get("columns", ())]
     if output_kind(shell) == "Listing":
+        from .listing_checks import listing_diagnostics
         check_listing_days(data, columns, headers)
-        return []
+        warnings = listing_diagnostics(data, columns, headers)
+        for position in display.get("required_listing_columns", []):
+            col = columns[position-1]
+            if not any(normalize_row_label(x) not in {"", ".", "-", "--", "n/a", "na", "ne"} for x in data[col]):
+                from ..diagnostics import ValidationIssue
+                raise ValidationIssue("LISTING_REQUIRED_EMPTY", f"获批必填列 {col} 全空，核对字段选择及关联键。", column=col)
+        return warnings
     stubs = int(table.get("row_label_columns") or 1)
     if stubs >= len(columns):
         return []
@@ -68,11 +77,12 @@ def display_diagnostics(data, columns, shell, display, limits, *, annotation=Non
     context = " ".join(str(item or "") for item in (
         title.get("text") if isinstance(title, dict) else title, display.get("title"), note,
     ))
-    check_max_severity(data, columns, stubs, context)
+    warnings = check_child_counts(data, columns, stubs, display)
+    check_max_severity(data, columns, stubs, context, warnings)
     if display.get("allow_all_zero"):
-        return []
+        return warnings
     rows = [r.get("cells", []) for r in table.get("rows", ()) if not r.get("is_header")]
-    warnings = []
+    warnings.extend(visit_coverage_warning(data, columns, shell, schemas))
     values = columns[stubs:]
     if limits and display.get("check_subject_counts"):
         # Comparable required arm columns only. Leave optional/comparison columns alone.
@@ -124,14 +134,14 @@ def display_diagnostics(data, columns, shell, display, limits, *, annotation=Non
 
 
 def parameter_digits(note, parameters):
-    """Only resolve a single explicit d assignment to catalogued parameter codes."""
+    """Only resolve unambiguous explicit d assignments to catalogued parameter codes."""
     clauses = re.findall(r"\bd\s*=\s*([0-3]\s+for\s+[^.;]+)", note, re.I)
-    if len(clauses) != 1:
+    if not clauses:
         return {}
     codes = {code for code, _ in parameters}
     digits = {}
     default = None
-    for item in re.split(r"(?:,\s*(?:and\s+)?|\s+and\s+)(?=[0-3]\s+for\b)", clauses[0], flags=re.I):
+    for item in re.split(r"(?:,\s*(?:and\s+)?|\s+and\s+)(?=[0-3]\s+for\b)", ", ".join(clauses), flags=re.I):
         match = re.fullmatch(r"([0-3])\s+for\s+(.+)", item.strip(), re.I)
         if not match:
             return {}
@@ -182,3 +192,82 @@ def check_parameter_digits(data, columns, stubs, note, parameters, stat_labels):
                 if actual != expected:
                     raise ValueError(f"{active} 第 {i} 行 {col} {stat} 精度不符，编程说明 d={d}，"
                                      f"按 rounding_rule 应为 {expected} 位小数，实际 {actual} 位。请逐参数设置精度并保留尾零。")
+
+
+def check_child_counts(data, columns, stubs, display):
+    """Indentation alone is a review signal. Enforce equality only for approved partitions."""
+    from ..diagnostics import ValidationIssue
+
+    raw = [label_text(v).expandtabs(4) for v in data[columns[stubs-1]]]
+    depths = [len(v) - len(v.lstrip()) for v in raw]
+    labels = [normalize_row_label(v) for v in raw]
+    warnings = []
+    required = display.get("required_row_blocks") or {}
+    partitions = {normalize_row_label(p): [normalize_row_label(c) for c in required[p]]
+                  for p in display.get("exhaustive_row_blocks", [])}
+    found = set()
+    for i, label in enumerate(labels):
+        if not label:
+            continue
+        j = i + 1
+        while j < len(raw) and (not labels[j] or depths[j] > depths[i]):
+            j += 1
+        descendants = [k for k in range(i+1, j) if labels[k]]
+        level = min((depths[k] for k in descendants), default=None)
+        children = [k for k in descendants if depths[k] == level]
+        explicit = label in partitions
+        if explicit:
+            found.add(label)
+            if [labels[k] for k in children] != partitions[label]:
+                raise ValidationIssue("PARTITION_LABELS", f"第 {i+1} 行的直接子行与获批完整分类不一致。", row=i+1)
+        elif len(children) < 2:
+            continue
+        for c in columns[stubs:]:
+            parent = as_count(data[c][i])
+            pieces = [as_count(data[c][k]) for k in children]
+            if parent is None or None in pieces:
+                if explicit and any(label_text(data[c][k]).strip() for k in [i, *children]):
+                    warnings.append(f"{c} 第 {i+1} 行含非计数，未核验完整分区。")
+                continue
+            if explicit and parent != sum(pieces):
+                raise ValidationIssue("PARTITION_TOTAL", f"{c} 第 {i+1} 行完整互斥分类合计 {sum(pieces)} 与父行 {parent} 不一致。"
+                                      "核对分类编码、缺失组和按受试者去重。",
+                                      column=c, row=i+1, actual=sum(pieces), expected=parent)
+            if parent and not any(pieces) and not display.get("allow_all_zero"):
+                warnings.append(f"{c} 第 {i+1} 行父项有计数但子项全零，核对分类取值、大小写及空白。")
+    if partitions.keys() - found:
+        raise ValidationIssue("PARTITION_MISSING", "无法定位获批完整分区，请核对父行标签。")
+    return warnings
+
+
+def visit_coverage_warning(data, columns, shell, schemas):
+    """An AVISITN filter does not by itself require rows for all eligible visits."""
+    if output_kind(shell) == "Listing":
+        return []
+    note = shell.get("programming_note") or ""
+    requested = set()
+    for values in re.findall(r"\bAVISITN\s+in\s*\(([\d,\s]+)\)", note, re.I):
+        requested.update(map(int, re.findall(r"\d+", values)))
+    ranges = [(int(a), int(b)) for a, b in re.findall(
+        r"\bAVISITN\s+(?:between\s+)?(\d+)\s*(?:to|through|-|and)\s*(\d+)", note, re.I)]
+    ranges.extend((int(a), int(b)) for a, b in re.findall(
+        r"\b(\d+)\s*<=\s*AVISITN\s*<=\s*(\d+)\b", note, re.I))
+    if not requested and not ranges:
+        return []
+    by_number = {}
+    for schema in (schemas or {}).values():
+        for row in schema.get("analysis_catalog", {}).get("visits", {}).get("values", []):
+            number = row.get("AVISITN")
+            try:
+                number = float(number)
+            except (ValueError, TypeError):
+                continue
+            label = normalize_row_label(row.get("AVISIT"))
+            if label and (number in requested or any(a <= number <= b for a, b in ranges)):
+                by_number.setdefault(number, set()).add(label)
+    stubs = int(shell["table"].get("row_label_columns") or 1)
+    actual = {normalize_row_label(v) for c in columns[:stubs] for v in data[c]}
+    names = {next(iter(v)) for v in by_number.values() if len(v) == 1}
+    if names & actual and names - actual:
+        return [f"AVISITN 范围内有 {len(names - actual)} 个访视未见同名行，请核对无数据访视、别名和展开范围。"]
+    return []

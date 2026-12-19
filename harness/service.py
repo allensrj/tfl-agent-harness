@@ -12,7 +12,7 @@ from .annotation_archive import approve_with_archive, backfill_approval_archives
 from .common import HarnessError, ProjectLock, atomic_json, atomic_text, canonical, digest, file_hash, now, read_json, safe_id
 from .materials import analysis_catalog, current_manifest, dataset_reader, load_legacy_flag_profiles, preprocess
 from .publication import (
-    begin_file_change, bundle_path, comparison_paths, output_paths, publish, recover_file_change,
+    begin_file_change, bundle_path, comparison_paths, finalization_path, output_paths, publish, recover_file_change,
     restore_publication, supersede, unchanged,
 )
 from .project import HARNESS_ROOT, Project, doctor, initialize
@@ -28,7 +28,7 @@ from .work_context import VALID_DETAILS, project_task_package
 
 LANGUAGES = ("r", "sas")
 # Bump when the deterministic output rules change. Missing versions require revalidation.
-VALIDATOR_VERSION = "2.5"
+VALIDATOR_VERSION = "2.6"
 _UI_ONLY_FILES = frozenset({"review.py", "review_page.py", "annotation_archive.py", "mcp_server.py", "launcher.py"})
 
 
@@ -70,13 +70,22 @@ def charged_attempt(report):
                 or report.get("failure_stage") in {"infrastructure", "approved_rules"})
 
 
+def budget_usage(store, attempts, task, language):
+    """Keep validation version-specific but charge across approvals of the same inputs."""
+    start = store.budget_start(task["id"])
+    fp = task.get("payload", {}).get("table_fingerprint")
+    return sum(1 for attempt in attempts if attempt["started_at"] >= start
+               and (r := attempt.get("report")) and r.get("language", "r") == language
+               and (r.get("snapshot") == task["snapshot"] or (fp and r.get("table_fingerprint") == fp))
+               and charged_attempt(r))
+
+
 def language_status(project, store, attempts, task, *, check_files=False):
     result = {}
     for language in LANGUAGES:
         reports = attempts_for(attempts, task, language)
         limit = attempt_limit(project, store, task, language)
-        used = sum(charged_attempt(report)
-                   for report in reports)
+        used = budget_usage(store, attempts, task, language)
         passed = accepted(reports)
         result[language] = {"latest_attempt": reports[-1]["attempt_id"] if reports else None,
                             "latest_status": reports[-1]["status"] if reports else None,
@@ -135,7 +144,12 @@ def list_tasks(project, store, *, check_files=False):
             continue
         attempts = store.attempts(task["id"])
         stale = stale_languages(project, attempts, task)
-        result.append({"requires_revalidation": stale, **{k: task[k] for k in ("id", "position", "state", "annotation_state", "snapshot", "spec_hash", "approved_at", "latest_attempt")},
+        budget = {}
+        for lang in LANGUAGES:
+            limit = attempt_limit(project, store, task, lang)
+            budget[lang] = {"limit": limit, "charged": budget_usage(store, attempts, task, lang),
+                            "current_version": sum(map(charged_attempt, attempts_for(attempts, task, lang)))}
+        result.append({"budget": budget, "requires_revalidation": stale, **{k: task[k] for k in ("id", "position", "state", "annotation_state", "snapshot", "spec_hash", "approved_at", "latest_attempt")},
                        "languages": language_status(project, store, attempts, task, check_files=check_files)})
     return result
 
@@ -179,6 +193,8 @@ def status(project, *, startup=False, targets=None):
     store = Store(project.state)
     try:
         result["tasks"] = list_tasks(project, store, check_files=True)
+        result["budget_used"] = {lang: sum(t["budget"][lang]["charged"] for t in result["tasks"])
+                                 for lang in LANGUAGES}
         try:
             current_manifest(project, fast_hash=True)
             result["inputs_current"] = True
@@ -205,7 +221,9 @@ def feedback_summary(report):
     if not report:
         return None
     check = report.get("output_check", {})
-    return {**report, "output_check": {key: value for key, value in check.items() if key != "reports"},
+    from .finalization import validation_coverage
+    coverage = {"checks": validation_coverage(report)} if report.get("status") == "AUTO_VALIDATED" else {}
+    return {**report, **coverage, "output_check": {key: value for key, value in check.items() if key != "reports"},
             "report_ids": list(check.get("reports", {}))}
 
 
@@ -574,7 +592,7 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
     rules = rule_checks.rules_for(task["spec"], task["payload"])
     if rules and not static["counts"]["error"]:
         provided = {name for name, _, _ in sas_reports} if use_report_spec else {"primary"}
-        missing = {rule.section for rule in [*rules.cells, *rules.categories]} - provided
+        missing = {rule.section for rule in [*rules.cells, *rules.categories, *rules.records]} - provided
         if missing:
             raise HarnessError("INVALID_REPORT_CONFIG", f"缺少获批核验分节 {sorted(missing)}。")
     if preflight_only:
@@ -592,9 +610,10 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
                           "implementation": implementation, "report_config": config, "author_model": expected_model,
                           "acceptance_sha256": acceptance_hash})
     code_hash = digest(code)
-    reports = attempts_for(store.attempts(task_id), task, language)
+    history = store.attempts(task_id)
+    reports = attempts_for(history, task, language)
     last_pass = accepted(reports)
-    used = sum(charged_attempt(report) for report in reports)
+    used = budget_usage(store, history, task, language)
     limit = attempt_limit(project, store, task, language)
     if not source_run_id:
         for previous in reversed(reports):
@@ -727,6 +746,10 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
         if report["status"] != "AUTO_VALIDATED":
             if report["failure_stage"] == "infrastructure":
                 report["next_action"] = "检查执行环境后再试。"
+            elif report["failure_stage"] == "sas_execution" and report["remaining_attempts"] and any(
+                    issue["severity"] == "error" for issue in report["run"].get("diagnostics", [])):
+                report["next_action"] = next(issue["message"] for issue in report["run"]["diagnostics"]
+                                             if issue["severity"] == "error")
             elif report["failure_stage"] == "sas_warning":
                 report["next_action"] = "修复 run.critical_warnings 所列的 SAS 数据问题后重新提交。"
             elif source_run_id:
@@ -759,6 +782,8 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
         store.finish_attempt(attempt_id, task_id, report)
         if source_run_id and report["status"] == "AUTO_CHECK_FAILED":
             stale = comparison_paths(project, task_id)
+            if finalization_path(project).is_file():
+                stale.add(finalization_path(project))
             if stale:
                 begin_file_change(project, sorted(stale))
                 try:
@@ -830,6 +855,7 @@ def partial_cover(included, expected, excluded):
 
 
 def merge(project, store, task_ids=None, *, language="r", require_match=False):
+    from .finalization import validation_coverage
     import re
     from pypdf import PdfReader
     from .reused.bundle_pdf import build_bundle_pdf
@@ -936,6 +962,8 @@ def merge(project, store, task_ids=None, *, language="r", require_match=False):
             "pages": len(source_pages),
         })
         entries.append({"tfl_id": task["id"], "attempt_id": report["attempt_id"], "report_id": "primary",
+                        "checks": validation_coverage(report),
+                        "execution_warnings": report.get("run", {}).get("warnings", []),
                         "unresolved_placeholders": sorted(placeholders),
                         "statistical_warnings": [i["message"] for stage in ("static", "output_check")
                                                  for i in report.get(stage, {}).get("issues", [])
@@ -980,13 +1008,16 @@ def merge(project, store, task_ids=None, *, language="r", require_match=False):
                   "cover_pages": cover_pages, "toc_pages": cover_pages,
                   "comparison": comparison, "validator_version": VALIDATOR_VERSION, "note": "正式发布前仍需审阅。"}
         bundle["review_pending"] = {
+            "execution_warnings": [e["tfl_id"] for e in entries if e["execution_warnings"]],
             "statistical_warnings": [e["tfl_id"] for e in entries if e["statistical_warnings"]],
             "placeholders": [e["tfl_id"] for e in entries if e["unresolved_placeholders"]],
             "independent_qc": [e["tfl_id"] for e in entries if e["statistical_acceptance"] != "passed"],
             "rule_checks": [e["tfl_id"] for e in entries if e["approved_rule_checks"]["status"] != "passed"],
         }
-        begin_file_change(project, [target, manifest])
+        summary = finalization_path(project)
+        begin_file_change(project, [target, manifest, summary])
         try:
+            summary.unlink(missing_ok=True)
             tmp.replace(target)
             atomic_json(manifest, bundle)
             (project.state / "file-change.json").unlink()
@@ -1283,6 +1314,9 @@ def dispatch(root: str, operation: str, payload: dict) -> dict:
                               report_spec=payload.get("report_spec"), additional_reports=payload.get("additional_reports", ...),
                               preflight_only=payload.get("preflight_only", False))
                 return feedback_summary(report) if payload.get("compact") else report
+            if operation == "finalize":
+                from .finalization import finalize
+                return finalize(project, store, payload)
             if operation == "merge":
                 return merge(project, store, payload.get("tfl_ids"), language=payload.get("language", "r"), require_match=payload.get("require_match", False))
             if operation == "compare-pdf":

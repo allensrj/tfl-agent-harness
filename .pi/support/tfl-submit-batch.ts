@@ -87,6 +87,7 @@ export async function submitBatch(
         validated_attempt: attempt.validated_attempt, remaining_attempts: attempt.remaining_attempts,
         failure_stage: attempt.failure_stage, deduplicated: attempt.deduplicated,
         message: message(record(firstIssue).message ?? error.message ?? (stage && diagnostic) ?? attempt.next_action),
+        issues, diagnostics: run.diagnostics,
         statistical_acceptance: record(output.statistical_acceptance).status,
         artifacts: Object.keys(artifacts).length ? artifacts : undefined });
     } catch (err) {

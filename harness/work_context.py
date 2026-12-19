@@ -194,6 +194,8 @@ def _annotation_projection(
             "filter_variables": [{"dataset": "DS", "variable": "FLAG", "reason": "分析人群",
                                   "condition": {"op": "eq", "variable": "FLAG", "value": "Y"}}],
             "sources": [{"field": "population", "source": "SHELL", "location": "段落位置", "quote": "原文"}],
+            "record_check_example": {"cohort": "eligible", "variables": ["SUBJID", "SEQ"], "columns": [1, 3],
+                                     "carry": [1], "detail_column": 3},
             "analysis.qc_rules": {"cohorts": {"eligible": {"dataset": "DS", "filters": {"FLAG": ["Y"]}}},
                                   "categories": [{"cohort": "eligible", "variable": "CATEGORY", "stub": 1}]},
         }
@@ -257,9 +259,10 @@ def _repair_projection(
         "annotation_coding_issues": package["annotation_coding_issues"],
         "annotation_warnings": package["annotation_warnings"],
         "next_action": (lang_feedback.get("next_action") if lang_feedback and lang_feedback.get("failure_stage") == "approved_rules"
-                        else "当前语言额度已用完，按表和语言申请追加。" if lang_status.get("remaining_attempts") == 0
+                        else "当前语言额度已用完，停止并报告该项，继续其他可执行任务。" if lang_status.get("remaining_attempts") == 0
                         and not lang_status.get("validated_attempt") else
-                        "根据本语言反馈修复草稿。" if lang_status.get("latest_status") == "AUTO_CHECK_FAILED"
+                        (lang_feedback or {}).get("next_action", "根据本语言反馈修复草稿。")
+                        if lang_status.get("latest_status") == "AUTO_CHECK_FAILED"
                         else package["next_action"]),
         "detail_available": (
             f"repair 视图聚焦 {lang.upper()} 程序的最近失败阶段、诊断与契约，省去完整 Define 与原始矩阵。"

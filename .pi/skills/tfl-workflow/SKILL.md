@@ -103,15 +103,17 @@ No Data 仅在材料规定的触发条件成立时显示。条件型提示记入
 
 ### 5. 汇总、交付与双语言可视化对比
 
-调用 `tfl_merge_pdf(language=...,tfl_ids=...)` 按 Tracker 顺序合并指定表最近通过的报告（首页自动附带可点击目录 TOC，并嵌入完整 PDF 书签 Bookmark），或省略 `tfl_ids` 合并全部。历史 SAS 表若仍发布多份文件，先复验，整合为一对 PDF/XPT 后再合并。检查合并清单中各表的最新尝试与采用版本，明确标注此前通过的版本。交付时给出程序、PDF、XPT 路径和验收结果。
+批次结束或个别表额度耗尽时，按完整授权范围调用 `tfl_finalize(target_languages=["r","sas"])`。单语言只列目标语言。整研究省略 `tfl_ids`，不要只传已通过表。若用户已要求生成双语对比稿，直接传 `compare_pdf=true`。否则仅做结构化对账，生成可视化对比稿前征求用户同意。
 
-**双语言结果对比（R 与 SAS 均完成后必须先询问用户）**：当同一研究下 R 与 SAS 所有目标表格 PDF 均已生成后，主动汇报两语言完成情况并**询问用户是否对比 R 与 SAS 共有表格的展示数据并生成对比 PDF**；获得用户确认后调用 `tfl_compare_pdf()`，将单表对比 PDF（`<tfl_id>_compare.pdf`）、带首页 TOC 和书签的汇总对比稿（`tfl_compare_bundle.pdf`）及 `comparison_summary.json` 落盘至 `output/pdf_compare/`（一致单元格保持原样，差异单元格标黄并以两行分别展示 R 与 SAS 结果）。
+逐项处理 `pending`。未尝试的继续提交，失败项读取修复上下文，旧验收版本用 `tfl_revalidate`，额度耗尽项停下报告。重新审批不会恢复同输入已用额度。处理完再次收尾，报告版本、缺表、差异及 `review_pending`。不得将 `DRAFT_COMPLETE` 或双语匹配表述为统计复核通过。单独合并可用 `tfl_merge_pdf`，单独生成对比稿可用 `tfl_compare_pdf`。交付程序、PDF、XPT、合并清单、离线审批归档和本轮收尾报告路径。
+
+标注时可按已知口径声明 `display.required_listing_columns`（从 1 开始的不可全空展示列）或单标签表的 `display.exhaustive_row_blocks`（必需行块中互斥且穷尽的父行）。可直接对应的原始字段可按人群声明 `analysis.qc_rules.records`，用 `variables` 和 `columns` 对应源变量与绝对展示列，按需设 `carry` 组首列、`detail_column` 明细判据及 `distinct` 源投影去重。不要为通过验收而删除核验规则、改变 ID 或给不足千的整数补前导零。
 
 ## 恢复与范围
 
 Pi `/resume` 恢复对话。也可在同一项目启动新会话，读取 TFL 状态后继续。`.tfl/` 存储任务事实、材料快照、标注、Attempt、报告与旧版本，不存聊天内容或模型密钥。
 
-当前材料解析与产物检查适用于 Table。正式发布前由研究团队审阅，统计验收清单的覆盖范围由独立复核流程确定。按表号统计每种语言的进度，可从单次尝试查看各分节的诊断。
+当前材料解析与产物检查适用于 Table 和 Listing。正式发布前由研究团队审阅，统计验收清单的覆盖范围由独立复核流程确定。按表号统计每种语言的进度，可从单次尝试查看各分节的诊断。
 
 查询长历史时，`tfl_status(tfl_id=...,limit=10,offset=0)` 返回最近尝试及 next_offset。传入 attempt_id 可读取单次反馈，再传 report_id 可读取该变体的布局与数值检查。R 导出的 XPT 应使用与 PDF 一致的行序和展示文本，展示列放在最后并保持相同顺序。
 

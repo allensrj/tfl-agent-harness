@@ -166,5 +166,9 @@ tfl_export_xpt(out)
         assert bundle["entries"][0]["acceptance_coverage"] == {"cells": 2, "headers": 0}
         assert bundle["entries"][0]["approved_rule_checks"]["requested_by_format"] == {"header_n": 2, "count_only": 2}
         assert call("tfl_status", target_languages=["r", "sas"])["complete"]
+        final = call("tfl_finalize", compare_pdf=True)
+        assert final["status"] == "DRAFT_COMPLETE"
+        assert final["comparison"]["summary"] == {"matched": 1}
+        assert all(b["checks"][tid]["source_checks"] == "passed" for b in final["bundles"].values())
     finally:
         client.close()

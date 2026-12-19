@@ -24,7 +24,7 @@ Unified TFL Core (harness/)
 
 - **多 Agent 统一启动与协议层**：
   - **统一启动入口（`./start.sh <agent> <study_dir>` / `tfl-start`）**：一套一致命令通吃 **Pi**、**Codex Desktop/CLI**、**DeepSeek Harness (`dsh`)**、**WorkBuddy**，以及 Claude Code / Antigravity / Cursor / Kimi。
-  - **进程内零依赖标准 MCP Server**（`harness/mcp_server.py` / `tfl-mcp`）：直接内存调用 `harness.service.dispatch`（消除每次工具调用的 Python 子进程冷启动）；全部 12 个工具声明标准 MCP `ToolAnnotations`（`readOnlyHint` / `destructiveHint: false` / `openWorldHint: false`）；同时支持 `--study <dir>`（单研究锁定模式）与多研究动态模式；原生返回 MCP `ImageContent` 表壳 PNG；内置托管本机审阅页生命周期；支持 `tfl_submit_batch`（上限 100 表）与 `tfl_ars` 导出。
+  - **进程内零依赖标准 MCP Server**（`harness/mcp_server.py` / `tfl-mcp`）：直接内存调用 `harness.service.dispatch`（消除每次工具调用的 Python 子进程冷启动）；全部 15 个工具声明标准 MCP `ToolAnnotations`（`readOnlyHint` / `destructiveHint: false` / `openWorldHint: false`）；同时支持 `--study <dir>`（单研究锁定模式）与多研究动态模式；原生返回 MCP `ImageContent` 表壳 PNG；内置托管本机审阅页生命周期；支持 `tfl_submit_batch`（上限 100 表）与 `tfl_ars` 导出。
   - **统一通用工作流 Skill**（`skills/tfl-workflow/SKILL.md` + `check_permissions.py`）：一套宿主无关临床 SOP，所有 Agent 共用。
   - **薄宿主适配器（`adapters/`）**：
     - `adapters/codex/`：`[permissions.tfl-study.filesystem]`（`:root="read"`，仅 `work/{R,SAS}` 可写）+ `default_tools_approval_mode = "approve"`（免去形式化 MCP 弹窗）+ 锁定 `--study` MCP。
@@ -124,6 +124,25 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 | `tfl_compare` | 只读核对分节顺序、方法、参数、标题、实际展示表头与 XPT 数据行 |
 | `tfl_compare_pdf` | 用展示 XPT、报告配置及 Shell 重排差异页，输出单表 PDF、目录汇总稿及清单到 `output/pdf_compare/` |
 | `tfl_merge_pdf` | 按 Tracker 顺序合并审阅稿（自动生成首页可点击 TOC 与完整 PDF 书签），报告覆盖范围、排除项与待复核项 |
+| `tfl_finalize` | 按目标范围自动合并、核对哈希与收录版本、双语对账，返回缺表原因和下一步 |
+
+## 自动收尾和验收覆盖（验收器 2.6）
+
+调用 `tfl_finalize(target_languages=["r","sas"], compare_pdf=true)` 生成目标范围的审阅稿和对比稿。省略 `tfl_ids` 覆盖当前 Tracker 全部任务，限定范围时传非空 ID 数组。单语言传 `target_languages=["r"]` 或 `["sas"]`。默认双语只做结构化对账，用户要求可视化对比时才设 `compare_pdf=true`。合并和对比稿使用原有发布位置，会替换相应批次。该操作不提交代码、不审批、不复验、不扩额。
+
+- 在配置的 PDF 根目录生成 `tfl_finalization.json` 本次快照，记录每个有效版本、审阅风险、合并哈希、缺项及下一步。重新提交或审批后再次收尾。以快照列出的路径为准，某语言没有可收录任务时不会引用旧稿。
+- `INCOMPLETE` 表示还有目标缺失。按 `pending` 的语言及原因逐项处理，额度耗尽项停下报告。所有目标已收录但有双语差异、无法对账、运行或统计告警、待处理占位符，或使用较早的通过版本时返回 `REVIEW_REQUIRED`。其余返回 `DRAFT_COMPLETE`，仅表示审阅稿已收齐。
+- `checks` 分开列执行、产物、统计关系、独立期望值、获批规则状态及已核验数量。`not_checked` 表示缺乏已执行的检查证据。部分单元格通过不能外推至全表。双语匹配也不证明统计正确。
+- Listing 的 `alignment` 按明确的受试者标识、可识别的事件序号辅助定位差异。重复键和无键行不参加逐格匹配。严格展示差异仍保留。
+- `tfl_status` 的 `budget_used` 汇总当前有效任务的扣费次数。每项 `budget` 同时列出当前核准上限、同输入累计扣费和本版本扣费。相同输入或依赖指纹下重新审批不恢复已消耗额度，人工扩额仍受原批准版本约束。已移除后重新加入的任务按新生命周期统计。旧验收版本须先用 `tfl_revalidate` 免费复验。
+
+## 增强核验契约
+
+- 人数、分母、互斥汇总、连续统计量顺序及 SD 使用同一套 R/SAS 校验。仅基于缩进识别的父行有数但子行全零、访视编号范围缺项、Listing 非必需列全空、疑似重复事件或日期参考日差异只提示复核。
+- 单标签表可在 `display.exhaustive_row_blocks` 列出 `required_row_blocks` 中互斥且穷尽的父行名。仅对这些父行强制直接子项计数合计相等。Listing 的 `display.required_listing_columns` 按从 1 开始的绝对列号声明不可整列缺失的字段，允许组首显示和续行留空。
+- `analysis.qc_rules.categories` 可用 `label_variables` 追加同一来源的字段，按 `separator` 拼接复合标签，默认分隔符为 ` / `。只有能还原展示标签的字段才适用。
+- `analysis.qc_rules.records` 对已筛选人群核对记录内容及每种组合出现次数。示例 `{"cohort":"eligible","variables":["SUBJID","SEQ","RESULT"],"columns":[1,3,4],"carry":[1],"detail_column":3}`。展示列从 1 开始，含标签列。`carry` 声明组首后沿用的列。`detail_column` 为空的行只更新组首信息。`distinct=true` 时先按声明的源字段组合去重，仍会发现展示端多余重复。仅用于能直接对应的字段，源数据日期数值与展示日期字符串不能直接相比。报告仅含差异数量，不返回原始键或投影。
+- 批量返回 `issues` 前四项及 `additional_issues` 后续项，保留行列、正确值、错误代码与修复建议。SAS 明确的数据错误会阻断，隐式类型转换等风险进入 `run.diagnostics`。退出码 137 的 `oom_killed` 为 null 时缺少容器证据。
 
 ## 统计验收与迁移
 
@@ -149,12 +168,12 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 
 ### 统计验收与问题定位
 
-验收器 2.5 对 R 直接绘制的 PDF 和两种语言的统一渲染路径执行相同的展示数据检查。旧版本通过的项目需复验。复验沿用原程序的模型署名，执行复验的宿主另行记录。
+验收器 2.6 对 R 直接绘制的 PDF 和两种语言的统一渲染路径执行相同的展示数据检查。旧版本通过的项目需复验。复验沿用原程序的模型署名，执行复验的宿主另行记录。
 
 - 受试者比率的分母不得大于该组表头 N。仅对明确要求最高严重程度、且连续子行表示互斥等级的表检查子行人数之和是否超过父行。
 - 按访视核对 Observed、Change 和 Percent Change。若编程说明明确逐参数指定 d，且参数能与冻结目录唯一对应，按统一舍入规则核对展示精度。
 - SAS 预检报告静态 BY 键错误。动态宏无法解析时跳过该项。疑似重复的非零比率、局部全零的 Shift 表、额外访视和有风险的格式覆盖会产生复核提示。合并清单在 `review_pending.statistical_warnings` 列出相关任务，详情见各条目的 `statistical_warnings`。
-- 批量提交的 `issues` 优先列出错误，最多返回四条。完整反馈仍可按任务和语言读取。
+- MCP 批量提交先列错误，`issues` 最多返回四条，其余见 `additional_issues`。完整反馈仍可按任务和语言读取。
 
 ### 让核心独立复算获批计数
 

@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 import pyreadstat
 
 from .common import HarnessError, atomic_json, file_hash, read_json, safe_id
-from .publication import begin_file_change, comparison_paths, recover_file_change, unchanged
+from .publication import begin_file_change, comparison_paths, finalization_path, recover_file_change, unchanged
 from .reused.comparison_plan import table_plan
 from .reused.sas_reports import ReportSpec, _report_headers, align_spec_columns, report_set
 from .specs import shell_for_display
@@ -144,6 +144,8 @@ def _publish_batch(project, store, staged, result):
         hashes[Path(result["bundle_pdf"])] = result["bundle_sha256"]
     targets = set(hashes) | {manifest}
     obsolete = comparison_paths(project) - targets
+    if finalization_path(project).is_file():
+        obsolete.add(finalization_path(project))
     begin_file_change(project, sorted(targets | obsolete))
     try:
         for path in obsolete:

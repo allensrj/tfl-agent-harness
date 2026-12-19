@@ -182,7 +182,7 @@ def _tool_definitions(*, include_project_root: bool) -> list[dict[str, Any]]:
                     "include_image": {"type": "boolean", "description": "detail=get 时是否附带表壳 PNG（默认 true；重复读取建议 false）"},
                     "row_draft_token": {"type": "string", "description": "update_rows 乐观锁 token，或 save_shell_annotation 合并行草稿时使用"},
                     "rows": {"description": "update_rows 的逐行更新：{row_id: {...}} 映射或含 row_id 的对象数组"},
-                    "shell_annotation": {"type": "object", "description": "按冻结 row_id 填写的标注对象。可选 analysis.qc_rules 包含 cohorts 及 cells 或 categories，供获批后逐格或逐类别复算。"},
+                    "shell_annotation": {"type": "object", "description": "按冻结 row_id 填写的标注对象。可选 analysis.qc_rules 包含 cohorts 及 cells、categories 或 records，供获批后按格、按类别或按记录复算。"},
                 }),
             },
         },
@@ -278,6 +278,16 @@ def _tool_definitions(*, include_project_root: bool) -> list[dict[str, Any]]:
             "description": "依据展示 XPT、报告配置和 Shell 重排 R/SAS 差异，跳过待复验表。以本次选择替换 output/pdf_compare/ 中的对比稿、目录和清单。不检查原 PDF 分页、裁切或版式。须在用户确认需要对比后调用。",
             "inputSchema": {"type": "object", "properties": with_root({
                 "tfl_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+            })},
+        },
+        {
+            "name": "tfl_finalize",
+            "description": "自动收尾。按目标语言合并全部有效产物、核对版本及哈希，列出未完成任务和剩余额度。双语自动对账。用户已要求生成对比稿时传 compare_pdf=true。不会提交或扩额。",
+            "inputSchema": {"type": "object", "properties": with_root({
+                "target_languages": {"type": "array", "minItems": 1, "uniqueItems": True,
+                                     "items": {"type": "string", "enum": ["r", "sas"]}},
+                "tfl_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                "compare_pdf": {"type": "boolean"},
             })},
         },
         {
@@ -677,16 +687,18 @@ class TflMcpServer:
                               for issue in (r.get(stage) or {}).get("issues", [])]
                     run = r.get("run") or {}
                     for field in ("errors", "critical_warnings", "warnings"):
-                        if run.get(field):
+                        for message in run.get(field) or []:
                             issues.append({"check": field, "severity": "warning" if field == "warnings" else "error",
-                                           "message": run[field][0]})
-                            break
+                                           "message": message})
                     if r.get("error"):
                         issues.append({**r["error"], "severity": "error"})
                     issues.sort(key=lambda issue: issue.get("severity") != "error")
                     results.append({
-                        "issues": [{key: issue[key] for key in ("check", "category", "severity", "report_id", "message")
-                                    if key in issue} for issue in issues[:4]],
+                        "issues": issues[:4],
+                        "additional_issues": issues[4:],
+                        "issue_count": len(issues),
+                        "checks": r.get("checks"),
+                        "diagnostics": run.get("diagnostics", []),
                         "tfl_id": tid,
                         "status": r.get("status"),
                         "attempt_id": r.get("attempt_id"),
@@ -728,6 +740,9 @@ class TflMcpServer:
 
         if name == "tfl_compare_pdf":
             return self._tool_result(self._call_core(project_root, "compare-pdf", args))
+
+        if name == "tfl_finalize":
+            return self._tool_result(self._call_core(project_root, "finalize", args), compact_json=True)
 
         if name == "tfl_merge_pdf":
             return self._tool_result(self._call_core(project_root, "merge", args))

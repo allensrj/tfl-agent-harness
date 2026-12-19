@@ -291,6 +291,11 @@ class Store:
         row = self._approval_event(task["id"], task.get("spec_hash")) if task.get("spec_hash") else None
         return json.loads(row["payload"]) if row else {}
 
+    def budget_start(self, task_id):
+        # Restoring a removed tracker entry begins a new task lifecycle.
+        return self.db.execute("""SELECT MAX(at) FROM event WHERE task_id=? AND kind='task_preprocessed'
+                               AND json_extract(payload,'$.resurrected')=1""", (task_id,)).fetchone()[0] or ""
+
     def approved_attempt_limit(self, task, language, default):
         if not task.get("approved_at"):
             return default

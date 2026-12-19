@@ -254,6 +254,8 @@ def render_section_compare_pdf(
         parts = []
         if counts["value"]:
             parts.append(f"Value: {counts['value']}")
+        if counts["format"]:
+            parts.append(f"Format: {counts['format']}")
         if counts["last_digit"]:
             parts.append(f"Last-digit: {counts['last_digit']}")
         if counts["header"]:

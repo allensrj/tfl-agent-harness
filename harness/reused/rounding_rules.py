@@ -94,7 +94,16 @@ def _valid_category(value, events):
         pct and re.fullmatch(r"(?:0|[1-9]\d?)\.\d", pct) and Decimal(pct) > 0)
 
 
+def normalize_count(value):
+    """Remove separators only for an entire, correctly grouped unsigned count."""
+    if re.fullmatch(r"[1-9]\d{0,2}(?:,\d{3})+", value):
+        return value.replace(",", "")
+    return value
+
+
 def _matches_structure(value, pattern):
+    if re.fullmatch(r"x{1,3}(?:,xxx)+", pattern, re.I):
+        return bool(re.fullmatch(r"\d+", normalize_count(value)))
     if EVENT_PATTERN.fullmatch(pattern) or CATEGORY_PATTERN.fullmatch(pattern):
         return _valid_category(value, bool(EVENT_PATTERN.fullmatch(pattern)))
     if re.fullmatch("x+", pattern, re.I):
@@ -138,7 +147,7 @@ def validate_cell_by_rounding_rule(value, row_labels, col_header, patterns, *, i
     if value in _MISSING:
         if value in patterns:
             return None
-        if count_only or is_count_row or has_events or category or (patterns and all(re.fullmatch("x+", p, re.I) for p in patterns)):
+        if count_only or is_count_row or has_events or (patterns and all(re.fullmatch(r"x{1,3}(?:,xxx)+", p, re.I) for p in patterns)) or category or (patterns and all(re.fullmatch("x+", p, re.I) for p in patterns)):
             return "计数缺失；无分析记录时 n 必须显示0"
         if value == "NE" and _CI.search(context) and any("," in p for p in patterns):
             return "缺少区间组成，分别显示各项 NE"
@@ -188,6 +197,7 @@ def validate_cell_by_rounding_rule(value, row_labels, col_header, patterns, *, i
             )
         return None
     if count_only or (is_count_row and not category):
+        value = normalize_count(value)
         return None if re.fullmatch(r"\d+", value) else "Expected a non-negative integer count."
     active = [p for p in patterns if "x" in p.lower()]
     if active and not any(_matches_structure(value, pattern) for pattern in active):

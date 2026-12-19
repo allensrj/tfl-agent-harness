@@ -114,7 +114,7 @@ def test_mcp_end_to_end_locked_study_review_ars_and_batch(tmp_path):
         tools_resp = client.request("tools/list")
         tools_list = tools_resp["result"]["tools"]
         tool_names = [t["name"] for t in tools_list]
-        assert len(tool_names) == 14
+        assert len(tool_names) == 15
         readme = (HARNESS_ROOT / "README.md").read_text()
         tools_table = readme.split("## 统一 MCP 工具集", 1)[1].split("## ", 1)[0]
         documented = [row.split("`")[1] for row in tools_table.splitlines() if row.startswith("| `tfl_")]
@@ -130,7 +130,7 @@ def test_mcp_end_to_end_locked_study_review_ars_and_batch(tmp_path):
         for expected in ("tfl_project", "tfl_status", "tfl_preprocess", "tfl_task",
                          "tfl_confirm_shell_annotation", "tfl_ars", "tfl_reference",
                          "tfl_submit_r", "tfl_submit_sas", "tfl_submit_batch",
-                         "tfl_revalidate", "tfl_merge_pdf", "tfl_compare", "tfl_compare_pdf"):
+                         "tfl_revalidate", "tfl_finalize", "tfl_merge_pdf", "tfl_compare", "tfl_compare_pdf"):
             assert expected in tool_names
 
         # Locked --study rejects foreign project_root

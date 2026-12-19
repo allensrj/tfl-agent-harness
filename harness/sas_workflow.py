@@ -159,10 +159,9 @@ def check(
                              **({"pdf_warnings": pdf_warnings} if pdf_warnings else {})}
             sections.append((name, pdf, xpt))
         except Exception as e:
-            cells = getattr(e, "cells", None)
-            issues.append({"check": "display_cell_format" if cells else "report_validation",
-                           "report_id": name, "severity": "error", "message": str(e),
-                           **({"cells": cells} if cells else {})})
+            from .diagnostics import output_issue
+            from .reused.shell_parser import output_kind
+            issues.append(output_issue(e, report_id=name, listing=output_kind(shell) == "Listing"))
     populated = len(reports) >= 2 and any(result["has_nonzero_values"] for result in metrics.values())
     for name, (section_allowed, item) in section_zero_checks.items():
         if name not in metrics:

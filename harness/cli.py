@@ -43,7 +43,7 @@ def handle(request):
                     payload.pop("variables", None)
                 else:
                     payload["variables"] = coerce_json_value(payload["variables"], list)
-            elif operation in {"merge", "compare", "compare-pdf"} and "tfl_ids" in payload:
+            elif operation in {"merge", "compare", "compare-pdf", "finalize"} and "tfl_ids" in payload:
                 if payload["tfl_ids"] in ("", None):
                     payload["tfl_ids"] = None
                 else:
@@ -70,7 +70,7 @@ def handle(request):
 
 def main():
     parser = argparse.ArgumentParser(description="TFL workflow tools — no model/session/orchestrator")
-    parser.add_argument("operation", help="rpc | rpc-stream | init | status | doctor | preprocess | tasks | get-task | update-rows | save-shell-annotation | approve-shell-annotation | approved-archives | ars | submit | revalidate | compare | compare-pdf | merge | attempts | reference")
+    parser.add_argument("operation", help="rpc | rpc-stream | init | status | doctor | preprocess | tasks | get-task | update-rows | save-shell-annotation | approve-shell-annotation | approved-archives | ars | submit | revalidate | compare | compare-pdf | merge | finalize | attempts | reference")
     parser.add_argument("--project", default=".")
     parser.add_argument("--payload", help="JSON payload; for long programs/annotations use rpc and stdin")
     args = parser.parse_args()

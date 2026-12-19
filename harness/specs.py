@@ -226,7 +226,7 @@ def extract_programming_note_parameters(programming_note: str | None, schemas: d
             clauses.append(match.group(1))
         for match in re.finditer(r"\bfrom\s+[A-Z0-9_]+\s+and\s+([A-Z0-9_]+(?:\s*(?:,|and)\s*[A-Z0-9_]+)*)\s+from\b", sentence):
             clauses.append(match.group(1))
-        for match in re.finditer(r"\bPARAMCD\s+in\s*\(([^)]+)\)", sentence, re.IGNORECASE):
+        for match in re.finditer(r"\bPARAMCD\s+in(?:\s+this\s+order)?\s*\(([^)]+)\)", sentence, re.IGNORECASE):
             clauses.append(match.group(1))
     seen: list[str] = []
     for clause in clauses:
@@ -478,6 +478,17 @@ def validate_spec(spec: dict, task: dict, *, prior_spec: dict | None = None, str
         )
 
     blocks = display.get("required_row_blocks", {})
+    from .reused.shell_parser import output_kind
+    listing = output_kind(task.get("shell")) == "Listing"
+    partitions = display.get("exhaustive_row_blocks", [])
+    if (not isinstance(partitions, list) or partitions and
+            (stub_count != 1 or listing or not isinstance(blocks, dict)
+             or any(not isinstance(p, str) or p not in blocks for p in partitions))):
+        errors.append("exhaustive_row_blocks 仅支持单标签汇总表，须列出 required_row_blocks 中互斥且穷尽的父行。")
+    mandatory = display.get("required_listing_columns", [])
+    if (not isinstance(mandatory, list) or mandatory and (not listing or any(
+            type(i) is not int or not 1 <= i <= task["shell"]["table"]["column_count"] for i in mandatory))):
+        errors.append("required_listing_columns 须为 Listing 的必填展示列号数组，从 1 开始。")
     if (not isinstance(blocks, dict) or len(blocks) > 500 or any(
             not isinstance(parent, str) or not parent.strip() or not isinstance(children, list)
             or not 1 <= len(children) <= 500 or any(not isinstance(x, str) or not x.strip() for x in children)

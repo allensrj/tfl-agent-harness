@@ -118,16 +118,11 @@ description: 从 ADaM、Tracker、Define-XML 和 TFL Shell 生成经过自动化
 
 ## 5. 合并交付与双语言可视化对比
 
-所有目标表通过自动验收后，调用 `tfl_merge_pdf(language="r"|"sas", tfl_ids=[...])` 按 Tracker 顺序生成合并审阅 PDF（首页自动包含可点击目录 TOC，且内嵌逐表及分节 PDF 书签 Bookmark）与 `.manifest.json`，向研究方交付程序、PDF、XPT、合并清单与离线审批归档路径。若仅有部分表验收通过而需先交付子集，显式传入已通过的 `tfl_ids=[...]`（返回 `BUNDLE_BLOCKED` 时可从错误详情的 `validated_tfl_ids` 与 `blocked_tfl_ids` 获取清单）。
+批次结束或个别表额度耗尽时，按完整授权范围调用 `tfl_finalize(target_languages=["r","sas"])`。单语言只列目标语言。整研究省略 `tfl_ids`，不要只传已通过表。若用户已要求生成双语对比稿，直接传 `compare_pdf=true`。否则仅做结构化对账，生成可视化对比稿前征求用户同意。
 
-### 双语言结果对比流程（R + SAS 均完成后必须先询问用户）
+逐项处理 `pending`。未尝试的继续提交，失败项读取修复上下文，旧验收版本用 `tfl_revalidate`，额度耗尽项停下报告。重新审批不会恢复同输入已用额度。处理完再次收尾，报告版本、缺表、差异及 `review_pending`。不得将 `DRAFT_COMPLETE` 或双语匹配表述为统计复核通过。单独合并可用 `tfl_merge_pdf`，单独生成对比稿可用 `tfl_compare_pdf`。交付程序、PDF、XPT、合并清单、离线审批归档和本轮收尾报告路径。
 
-1. **主动询问确认**：当同一研究下 **R 与 SAS 所有目标表格的 PDF 均已生成**后，先清晰汇报两语言各自的通过表数、合并稿路径及未通过项，然后**明确询问用户是否需要对 R 与 SAS 版本的共有表格进行逐表对比**（严禁未经用户同意直接静默跳过或省略该询问）。
-2. **落盘对比结果至 `output/pdf_compare/`**：用户确认需要对比后，调用 `tfl_compare_pdf()`（可按需传 `tfl_ids=[...]`）依次对比 R 与 SAS 共有的已验收表格，将可视化对比产物落盘至 `output/pdf_compare/`：
-   - 单表对比 PDF：`output/pdf_compare/<tfl_id>_compare.pdf`；
-   - 汇总对比 PDF：`output/pdf_compare/tfl_compare_bundle.pdf`（含首页可点击 TOC 与完整 PDF 书签）；
-   - 结构化对比清单：`output/pdf_compare/comparison_summary.json`。
-3. **差异展示规则**：对比结果一致的单元格**保持原样**；存在差异的单元格（含实质数值差异、表头分母差异、行标签差异及末位舍入差异）均**标黄突出显示**，并在单元格内以两行清晰对照展示 R（上行 `R:`）与 SAS（下行 `SAS:`）的结果，方便研究方直接审阅和处置差异。
+标注时可按已知口径声明 `display.required_listing_columns`（从 1 开始的不可全空展示列）或单标签表的 `display.exhaustive_row_blocks`（必需行块中互斥且穷尽的父行）。可直接对应的原始字段可按人群声明 `analysis.qc_rules.records`，用 `variables` 和 `columns` 对应源变量与绝对展示列，按需设 `carry` 组首列、`detail_column` 明细判据及 `distinct` 源投影去重。不要为通过验收而删除核验规则、改变 ID 或给不足千的整数补前导零。
 
 ### 执行额度与验收范围
 

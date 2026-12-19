@@ -113,7 +113,8 @@ def sandbox_command(project: Project, directory: Path, environment: dict, data_d
     tmpfs_size = str(cfg.get("tmpfs_size", "512m"))
     pids_limit = str(cfg.get("pids_limit", 256))
     workdir = "/work" if language == "sas" else "/work/output"
-    cmd = ["docker", "run", "--rm", "--name", name, "--network", "none", "--read-only",
+    # execute() inspects OOMKilled before removing the container in its finally block.
+    cmd = ["docker", "run", "--name", name, "--network", "none", "--read-only",
            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", f"{uid}:{gid}",
            "--memory", str(cfg["memory"]), "--cpus", str(cfg["cpus"]), "--pids-limit", pids_limit,
            "--tmpfs", f"/tmp:rw,noexec,nosuid,nodev,size={tmpfs_size}", "--workdir", workdir]
@@ -182,10 +183,31 @@ def _extract_r_errors(log: str, returncode: int) -> list[str]:
     return errors
 
 
+def sas_note_diagnostics(log):
+    """Only inspect engine NOTE records, never echo source values or PDV dumps."""
+    signals = [
+        (r"invalid (?:numeric )?data\b", "SAS_INVALID_DATA", True, "检查输入格式、变量类型与隐式转换"),
+        (r".*\b_ERROR_\s*=\s*1\b", "SAS_DATA_STEP_ERROR", True, "检查 DATA step 的赋值、LENGTH 与 RETAIN"),
+        (r"variable \w+ is uninitialized\b", "SAS_UNINITIALIZED", True, "核对 KEEP、RENAME 和变量拼写"),
+        (r"missing values were generated", "SAS_MISSING_GENERATED", False, "检查缺失值传播和分母"),
+        (r"merge statement .*repeats of by values", "SAS_REPEATED_BY", False, "检查多对多连接和 BY 键"),
+        (r"(?:character|numeric) values have been converted", "SAS_CONVERSION", False, "核对字符和数值类型"),
+        (r".*\b(?:truncated|truncation|multiple lengths)\b", "SAS_LENGTH", False, "核对字符长度及截断"),
+    ]
+    notes = re.findall(r"(?im)^[ \t]*NOTE:[ \t]*([^\r\n]+)", log)
+    # Some engines emit the PDV as a separate unprefixed record.
+    notes.extend(re.findall(r"(?im)^(?![ \t]*NOTE:)(?=[^\n]*\b_N_\s*=\s*\d+)[^\n]*\b_ERROR_\s*=\s*1\b", log))
+    return [{"code": code, "severity": "error" if block else "warning", "message": hint,
+             "repair_target": "program", "occurrences": hits}
+            for pattern, code, block, hint in signals
+            if (hits := sum(bool(re.match(pattern, note, re.I)) for note in notes))]
+
+
 def execute(project: Project, directory: Path, environment: dict, data_dir: Path, spec_path: Path, *, language: str) -> dict:
     cmd, name = sandbox_command(project, directory, environment, data_dir, spec_path, language=language)
     atomic_json(directory / "execution.json", {"container_name": name, "image_id": environment["id"]})
     deadline = time.monotonic() + int(project.config["execution"]["timeout_seconds"])
+    oom = None
     process = None
     timed_out = log_limit = False
     stdout_path, stderr_path = directory / "stdout.log", directory / "stderr.log"
@@ -203,6 +225,14 @@ def execute(project: Project, directory: Path, environment: dict, data_dir: Path
                 except subprocess.TimeoutExpired:
                     pass
             returncode = process.wait(timeout=10)
+            if returncode == 137:
+                try:
+                    check = subprocess.run(["docker", "inspect", "--format", "{{.State.OOMKilled}}", name],
+                                           capture_output=True, text=True, timeout=5)
+                    if not check.returncode:
+                        oom = {"true": True, "false": False}.get(check.stdout.strip())
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
     finally:
         if process is not None and process.poll() is None:
             process.kill()
@@ -218,6 +248,7 @@ def execute(project: Project, directory: Path, environment: dict, data_dir: Path
         with path.open("rb") as handle:
             log_parts.append(handle.read(16 * 1024 * 1024).decode(errors="replace"))
     log = "\n".join(log_parts)
+    notes = []
     critical_warnings: list[str] = []
     if language == "sas":
         # Strip ANSI prefixes before matching the engine's severity.
@@ -225,15 +256,20 @@ def execute(project: Project, directory: Path, environment: dict, data_dir: Path
         warnings = re.findall(r"(?im)^\s*WARNING\b[^\n]*", log)
         critical_warnings = [w for w in warnings if _CRITICAL_SAS_WARNING_RE.search(w)]
         errors = re.findall(r"(?im)^\s*(?:ERROR|UNSUPPORTED)\b[^\n]*", log)
-        if not errors and returncode != 0:
-            tail = [line.strip() for line in log.splitlines() if line.strip()][-6:]
-            if returncode == 137:
-                errors.append(
-                    "Docker 沙箱进程被 SIGKILL 终止（returncode=137，可能内存超限 OOM）；"
-                    "处理 ADLB 等大表时请在读入阶段尽早用 WHERE 筛选所需 PARAMCD/人群并 KEEP 必要列以降低内存占用。"
-                )
-            elif tail:
-                errors.append(f"OpenSAS 非零退出（returncode={returncode}）：" + " | ".join(tail))
+        notes = sas_note_diagnostics(log)
+        for note in notes:
+            destination = errors if note["severity"] == "error" else warnings
+            destination.append(f"{note['code']} ({note['occurrences']}) {note['message']}")
+        if not errors and returncode not in (0, 137):
+            errors.append(f"OpenSAS 非零退出（returncode={returncode}），未发现明确的错误行。")
+        for pattern, code, hint in [
+            ("BY variables are not properly sorted", "SAS_BY_ORDER", "各输入先按完整 BY 键及相同升降序排序。"),
+            ("TRANSPOSE.*ID value", "SAS_TRANSPOSE_KEY", "检查每个 BY 组内 ID 的唯一性及是否漏了分层键，避免直接删重。"),
+            ("not supported|^UNSUPPORTED", "SAS_UNSUPPORTED", "查询 tfl_reference 的 OpenSAS 支持范围并替换不兼容语法。"),
+            ("unknown (?:column|variable)|columns? .*not found", "SAS_COLUMN", "核对输入列名及上游 KEEP、DROP 和 RENAME。"),
+        ]:
+            if any(re.search(pattern, error, re.I) for error in errors):
+                notes.append({"code": code, "message": hint, "severity": "error", "repair_target": "program"})
     else:
         warnings = re.findall(r"(?m)^\[TFL_WARNING\].*$", log)
         errors = _extract_r_errors(log, returncode)
@@ -248,6 +284,16 @@ def execute(project: Project, directory: Path, environment: dict, data_dir: Path
         "warnings": [_redact_diagnostic(s) for s in warnings[:8]],
         "stdout_path": str(stdout_path), "stderr_path": str(stderr_path),
     }
+    if returncode == 137:
+        result["oom_killed"] = oom
+        explanation = {True: "Docker 确认内存超限，先筛选并裁剪输入列，检查多对多连接。",
+                       False: "Docker 未标记 OOM，请检查外部终止信号。",
+                       None: "缺少容器退出证据，不能确定是否 OOM。"}[oom]
+        result["errors"] = ["沙箱 SIGKILL (returncode=137)。" + explanation] + [
+            message for message in result["errors"] if "returncode=137" not in message
+        ]
+    if notes:
+        result["diagnostics"] = notes
     if critical_warnings:
         result["critical_warnings"] = [_redact_diagnostic(s) for s in critical_warnings[:8]]
     return result
@@ -590,7 +636,8 @@ def check_outputs(directory: Path, task: dict, spec: dict, *, acceptance=None) -
         group_limits = pdf_limits if (spec["display"].get("check_subject_counts") or spec["display"].get("percentage_denominator")) else None
         from .reused.display_diagnostics import display_diagnostics
         if not no_data:
-            for message in display_diagnostics(data, display_cols, shell, spec["display"], group_limits, annotation=spec):
+            for message in display_diagnostics(data, display_cols, shell, spec["display"], group_limits, annotation=spec,
+                                               schemas=task.get("schemas")):
                 issues.append({"check": "statistical_review", "severity": "warning", "message": message})
         relationships = check_statistical_relationships(data, display_cols, shell, spec["display"], group_limits=group_limits)
         summary_blocks = validate_summary_blocks_by_columns(
@@ -604,9 +651,9 @@ def check_outputs(directory: Path, task: dict, spec: dict, *, acceptance=None) -
         if rows == 0:
             issues.append({"check": "XPT_EMPTY", "severity": "error", "message": "展示数据集 XPT 没有记录。"})
     except Exception as e:
-        issues.append({"check": "display_cell_format" if hasattr(e, "cells") else "OUTPUT_CHECK_ERROR",
-                       "severity": "error", "message": f"产物解析/验收异常：{type(e).__name__}: {e}",
-                       **({"cells": e.cells} if hasattr(e, "cells") else {})})
+        from .diagnostics import output_issue
+        from .reused.shell_parser import output_kind
+        issues.append(output_issue(e, listing=output_kind(task["shell"]) == "Listing"))
     return {"status": "fail" if any(i["severity"] == "error" for i in issues) else "pass", "issues": issues,
             "column_headers": column_headers, "statistical_relationships_checked": relationships, "summary_blocks_checked": summary_blocks, "paired_count_checks": paired,
             "statistical_acceptance": statistics,

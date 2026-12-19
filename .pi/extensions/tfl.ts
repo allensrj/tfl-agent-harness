@@ -705,6 +705,14 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerTool({
+    name: "tfl_finalize", label: "TFL 自动收尾",
+    description: "合并全部有效审阅稿，核对版本与缺表，双语自动对账。用户授权生成对比稿时传 compare_pdf=true。",
+    parameters: Type.Object({ tfl_ids: Type.Optional(Type.Array(Type.String())),
+      target_languages: Type.Optional(Type.Array(Type.String())), compare_pdf: Type.Optional(Type.Boolean()) }),
+    execute: (_id, params, signal, _update, ctx) => invoke("finalize", params, ctx, signal),
+  });
+
+  pi.registerTool({
     name: "tfl_merge_pdf", label: "合并 TFL 审阅稿",
     description: "按 Tracker 顺序合并自动验收通过的单表 PDF，自动生成首页 TOC 与书签，检查 Spec/产物 Hash。默认合并所有任务；输出为审阅稿，不代表独立统计 QC。",
     parameters: Type.Object({ tfl_ids: Type.Optional(Type.Array(Type.String())), require_match: Type.Optional(Type.Boolean()),
@@ -715,7 +723,7 @@ export default function (pi: ExtensionAPI) {
   const tflTools = new Set([
     "tfl_project", "tfl_preprocess", "tfl_task", "tfl_reference",
     "tfl_confirm_shell_annotation", "tfl_draft_mode", "tfl_draft_batch", "tfl_submit_batch",
-    "tfl_submit_r", "tfl_submit_sas", "tfl_revalidate", "tfl_status", "tfl_merge_pdf", "tfl_compare", "tfl_compare_pdf",
+    "tfl_submit_r", "tfl_submit_sas", "tfl_revalidate", "tfl_status", "tfl_finalize", "tfl_merge_pdf", "tfl_compare", "tfl_compare_pdf",
   ]);
   const readOnlyBuiltins = new Set(["read", "grep", "find", "ls"]);
   const safeRealpath = (p: string) => {

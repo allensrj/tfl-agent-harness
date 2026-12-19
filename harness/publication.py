@@ -8,6 +8,10 @@ from pathlib import Path
 from .common import HarnessError, atomic_json, file_hash, read_json, safe_id
 
 
+def finalization_path(project):
+    return project.paths["pdf"] / "tfl_finalization.json"
+
+
 def bundle_path(project, language):
     return project.output_directory("pdf", language) / "tfl_draft_bundle.pdf"
 
@@ -44,7 +48,7 @@ def output_paths(project, task_id, language):
         paths += sorted(pdf.glob(f"{task_id}--*.pdf"))
         paths += sorted(xpt.glob(f"{task_id}--*.xpt"))
     bundle = bundle_path(project, language)
-    return [*paths, bundle, bundle.with_suffix(".manifest.json"), *sorted(comparison_paths(project, task_id))]
+    return [*paths, finalization_path(project), bundle, bundle.with_suffix(".manifest.json"), *sorted(comparison_paths(project, task_id))]
 
 
 def supersede(project, task_id, language):

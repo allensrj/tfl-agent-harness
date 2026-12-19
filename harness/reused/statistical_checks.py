@@ -5,7 +5,8 @@ from decimal import Decimal
 from itertools import groupby
 from numbers import Real
 
-from .rounding_rules import PERCENT, validate_ironclad_percentage
+from ..diagnostics import ValidationIssue
+from .rounding_rules import PERCENT, normalize_count, validate_ironclad_percentage
 from .row_labels import label_text, normalize_row_label
 from .shell_parser import column_header_parts
 
@@ -67,7 +68,7 @@ def as_count(value):
         return None
     if isinstance(value, Real):
         return int(value) if value >= 0 and float(value).is_integer() else None
-    match = COUNT.fullmatch(str(value).strip())
+    match = COUNT.fullmatch(normalize_count(str(value).strip()))
     return int(match[1]) if match else None
 
 
@@ -288,6 +289,7 @@ def check_statistical_relationships(data, columns, shell, display, *, group_limi
         check_ci = bool(re.search(r"\bCI\b|confidence interval", labels, re.I))
         for column, value in zip(columns[stubs:], values):
             limit = (group_limits or {}).get(column)
+            value = normalize_count(value)
             header_bound = display.get("percentage_denominator") == "header_n"
             count = subject_percent_cell(value, row[:stubs])
             if header_bound and count:
@@ -305,11 +307,14 @@ def check_statistical_relationships(data, columns, shell, display, *, group_limi
                 checked += 1
             elif display.get("check_subject_counts") and limit is not None and re.fullmatch(r"[+-]?\d+(?:\.0+)?", value):
                 label = next((str(x).strip() for x in reversed(row[:stubs]) if str(x or "").strip()), "")
-                if re.fullmatch(r"n|(?:total )?(?:number of )?(?:subjects|patients)(?:\s+.*)?|受试者人数", label, re.I):
+                if re.fullmatch(r"n1?|(?:total )?(?:number of )?(?:subjects|patients)(?:\s+.*)?|受试者人数", label, re.I):
                     if Decimal(value) < 0:
                         raise ValueError(f"{column} 第 {line} 行受试者人数不能为负数。")
                     if Decimal(value) > limit:
-                        raise ValueError(f"{column} 第 {line} 行受试者人数 n={value} 超过该列组人数 N={limit}。")
+                        raise ValidationIssue(
+                            "SUBJECT_LIMIT", f"{column} 第 {line} 行受试者人数 n={value} 超过该列组人数 N={limit}。"
+                            "检查重复连接、访视键和去重粒度。", row=line, column=column, actual=int(Decimal(value)),
+                            maximum=limit, causes=("连接产生重复行", "计入多次访视", "分母范围错误"))
                     checked += 1
             if check_ci and (match := _match_ci(value)):
                 checked += 1
@@ -324,7 +329,10 @@ def check_statistical_relationships(data, columns, shell, display, *, group_limi
                     raise ValueError(f"{column} 第 {line} 行受试者分母 {denominator} 超过表头 N={limit}。"
                                      "检查重复连接、受试者去重和参数/访视键。")
                 check_percentage(numerator, denominator, match[3], f"{column} 第 {line} 行")
-        is_n = any(str(label or "").strip().casefold() == "n" for label in row[:stubs])
+        stat = next(filter(None, map(normalize_row_label, reversed(row[:stubs]))), "")
+        stat = re.sub(r"\s*\[\d+\]$", "", stat)
+        is_n = stat == "n" or (bool(group_limits) and stat in {
+            "n1", "number of subjects", "number of patients", "受试者人数"})
         is_non_additive = not is_n and bool(NON_ADDITIVE_LABEL.search(labels))
         if blocks and not is_non_additive and (has_category_total or shift_partition):
             counts_by_arm = [[as_count(row[i]) for i in indices] for _, _, indices in blocks]
@@ -354,7 +362,13 @@ def check_statistical_relationships(data, columns, shell, display, *, group_limi
                 continue
             checked += 1
             if counts[-1] != sum(counts[:-1]):
-                raise ValueError(f"第 {line} 行 Overall 人数 {counts[-1]} 与互斥治疗组之和 {sum(counts[:-1])} 不同。")
+                raise ValidationIssue(
+                    "GROUP_TOTAL_MISMATCH",
+                    f"第 {line} 行 Overall 人数 {counts[-1]} 与互斥治疗组之和 {sum(counts[:-1])} 不同。"
+                    "检查汇总组构造、连接键和去重粒度。",
+                    row=line, column=columns[group_indices[-1]], actual=counts[-1],
+                    expected=sum(counts[:-1]), components=counts[:-1],
+                    causes=("Overall 分组未生成", "连接键不完整", "去重删除汇总记录"))
     return checked
 
 
@@ -391,7 +405,7 @@ def check_paired_counts(data, columns, stubs, *, source=None, coverage=None):
     day = ""
     for i, raw in enumerate(data[columns[stubs-1]]):
         for _, label in summary_headings(data, columns, stubs, i):
-            if re.match(r"change from (baseline|pre[- ]?dose)\b", label):
+            if re.match(r"(?:(?:percent(?:\s*\(%\))?|%)\s*)?change from (baseline|pre[- ]?dose)\b", label):
                 kind = "baseline_change" if "baseline" in label else "predose_change"
             elif is_baseline_heading(label):
                 kind, visit, day = "baseline", label, ""
@@ -474,3 +488,48 @@ def check_percentage(n, denominator, printed, location):
 
 def percentage_out_of_range(token):
     return token not in {None, "NE", "<0.1", ">99.9"} and not 0 <= Decimal(token.rstrip("%")) <= 100
+
+
+def check_summary_order(data, column, followers, line):
+    """Only compare explicitly named statistics from the same n block."""
+    parts = {}
+    for row, label in followers:
+        value = label_text(data[column][row]).strip()
+        keys = {"standard deviation": "sd", "minimum": "min", "maximum": "max",
+                "p25": "q1", "p75": "q3"}.get(label, label)
+        if label.startswith("mean") and "sd" in label:
+            keys = "mean sd"
+        elif label == "median (min, max)":
+            keys = "median min max"
+        elif label == "median (q1, q3)":
+            keys = "median q1 q3"
+        elif label.startswith(("min,", "min -", "minimum,", "minimum -")):
+            keys = "min max"
+        elif label.startswith(("q1,", "q1 -", "p25,", "p25 -", "25th,")):
+            keys = "q1 q3"
+        names = keys.split()
+        # A separator dash must not turn a positive upper bound negative.
+        match = re.fullmatch(rf"({NUM})\s*(?:,|/|to|-)\s*({NUM})", value)
+        if len(names) == 2 and match:
+            tokens = match.groups()
+        else:
+            tokens = re.findall(NUM, value)
+        if len(tokens) == len(names):
+            parts.update(zip(names, map(Decimal, tokens)))
+
+    def fail(reason):
+        raise ValidationIssue("SUMMARY_ORDER", f"{column} 第 {line} 行统计块 {reason}。核对参数、访视、列顺序与统计量。",
+                              row=line, column=column, causes=("统计行错位", "统计口径或筛选不一致"))
+
+    if parts.get("sd", 0) < 0:
+        fail("SD 不得为负数")
+    for order in [("min", "q1", "median", "q3", "max"), ("min", "mean", "max")]:
+        found = [k for k in order if k in parts]
+        for lower, upper in zip(found, found[1:]):
+            a, b = parts[lower], parts[upper]
+            # Min/max may display fewer decimal places than other statistics.
+            slack = 0
+            if a.as_tuple().exponent != b.as_tuple().exponent:
+                slack = sum(Decimal("0.5").scaleb(x.as_tuple().exponent) for x in (a, b))
+            if a - b > slack:
+                fail(f"{lower}={a} 超过 {upper}={b}")

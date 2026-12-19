@@ -16,6 +16,8 @@ def _difference(left, right):
     a, b = re.findall(pattern, left), re.findall(pattern, right)
     if not a or len(a) != len(b) or re.sub(pattern, "#", left) != re.sub(pattern, "#", right):
         return "value"
+    if re.fullmatch(pattern, left) and Decimal(left) == Decimal(right):
+        return "format"
     for x, y in zip(a, b):
         if x == y:
             continue
@@ -180,6 +182,59 @@ def table_plan(left, right, shell, stubs, limit=12):
                              r_rows=a["rows"] if a else [], sas_rows=b["rows"] if b else []))
     result = dict(status="different" if counts else "matched", counts=dict(counts), examples=examples,
                   section_order={"r": list(r), "sas": list(sas)})
+    from .shell_parser import output_kind
+    if output_kind(shell) == "Listing":
+        result["alignment"] = {key: listing_alignment(r[key], sas[key]) for key in r if key in sas}
+        for example in examples:
+            if example.get("row") is not None:
+                example.pop("r", None)
+                example.pop("sas", None)
     if set(counts) == {"last_digit"}:
         result["last_digit_only"] = True
     return result, sections
+
+
+def listing_alignment(left, right):
+    """Supplement strict display diff. Never match ambiguous keys by occurrence number."""
+    from .listing_checks import identity_column
+
+    def index(section):
+        headers = section["headers"]
+        identity = identity_column(headers)
+        if identity is None:
+            return None
+        seq = next((i for i, h in enumerate(headers) if re.fullmatch(
+            r"AESEQ|event\s*(?:sequence|number)", h.strip(), re.I)), None)
+        entries = {}
+        duplicates = set()
+        subject = ""
+        orphan = 0
+        for row in section["rows"]:
+            if len(row) != len(headers):
+                return None
+            raw = _clean_text(row[identity])
+            if raw.casefold() in {"", ".", "-", "--", "n/a", "na", "ne"}:
+                raw = ""
+            if raw:
+                subject = raw
+            serial = _clean_text(row[seq]) if seq is not None else ""
+            if not subject or (seq is not None and not serial) or (seq is None and not raw):
+                orphan += 1
+                continue
+            key = (subject, serial)
+            if key in entries:
+                duplicates.add(key)
+            entries[key] = tuple(_clean_text(v) for j, v in enumerate(row) if j not in (identity, seq))
+        return (identity, seq, len(headers)), entries, duplicates, orphan
+
+    a, b = index(left), index(right)
+    if not a or not b or a[0] != b[0]:
+        return {"status": "unalignable"}
+    common = (a[1].keys() & b[1].keys()) - a[2] - b[2]
+    changes = sum(x != y for key in common for x, y in zip(a[1][key], b[1][key]))
+    return {"status": "unalignable" if not common else "partial" if a[2] or b[2] or a[3] or b[3]
+            or a[1].keys() != b[1].keys() else "aligned",
+            "common": len(common), "different_cells": changes,
+            "r_only": len(a[1].keys() - b[1].keys()), "sas_only": len(b[1].keys() - a[1].keys()),
+            "ambiguous_keys": len(a[2] | b[2]), "unkeyed_rows": {"r": a[3], "sas": b[3]},
+            "order_changed": [k for k in a[1] if k in common] != [k for k in b[1] if k in common]}

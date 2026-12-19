@@ -648,12 +648,19 @@ def render_rule_checks(analysis, shell):
             conditions.append(values(cohort["treatment_variables"]) + " 任一命中 " + values(cohort["treatment_values"]))
         cohorts.append(f'<dl class="count-item"><dt>{escape(name)}</dt><dd>{escape("，".join(conditions))}</dd></dl>')
     rows = []
+    for rule in rules.get("records", []):
+        mode = "去重投影" if rule.get("distinct") else "保留重复次数"
+        parts = [rule.get("section", "primary"), values(rule["variables"]),
+                 "绝对列 " + values(rule["columns"]), f"源记录核验（{mode}）",
+                 rule["cohort"], "—"]
+        rows.append("<tr>" + "".join(f"<td>{escape(str(v))}</td>" for v in parts) + "</tr>")
     for category in rules.get("categories", []):
         threshold = (f"（未舍入发生率 ≥ {category['min_percent']}%）"
                      if category.get("min_percent") is not None else "")
         column = f"第 {category['column']} 列去重人数" if category.get("column") else "仅核对覆盖"
+        category_label = category.get("separator", " / ").join([category["variable"], *category.get("label_variables", [])])
         parts = [category.get("section", "primary"), f"标签列 {category.get('stub', 1)}",
-                 column, f"{category['variable']} 非空分类覆盖{threshold}",
+                 column, f"{category_label} 非空分类覆盖{threshold}",
                  category["cohort"], category.get("denominator_ref") or "—"]
         rows.append("<tr>" + "".join(f"<td>{escape(str(v))}</td>" for v in parts) + "</tr>")
     for cell in rules.get("cells", []):
@@ -667,7 +674,7 @@ def render_rule_checks(analysis, shell):
                  cell.get("denominator_ref") or "—"]
         rows.append("<tr>" + "".join(f"<td>{escape(str(v))}</td>" for v in parts) + "</tr>")
     key = escape(analysis["subject_key"])
-    body = (f"<p>只核验下列 {len(rows)} 个位置。人数按 {key} 去重，事件按命中记录计数。列号从首个数据列起算。修改人群、治疗变量或受试者键时，请退回更新核验规则后再送审。</p>"
+    body = (f"<p>只核验下列 {len(rows)} 个位置。人数按 {key} 去重，事件按命中记录计数。绝对列从首个展示列起算，其余列号从首个数据列起算。修改人群、治疗变量或受试者键时，请退回更新核验规则后再送审。</p>"
             + '<div class="count-grid">' + "".join(cohorts) + "</div>"
             + '<div style="overflow:auto;max-height:420px"><table><thead><tr>'
             + "".join(f"<th>{v}</th>" for v in ("分节", "行", "数据列", "检查项", "分子", "分母"))
@@ -786,6 +793,11 @@ def render_task(
     from .specs import shell_for_display
     parts.append(render_rule_checks(annotation.get("analysis", {}),
                                     shell_for_display(payload["shell"], annotation.get("display", {}))))
+
+    display = annotation.get("display", {})
+    for field, label in [("exhaustive_row_blocks", "互斥且穷尽的父行"), ("required_listing_columns", "Listing 不可全空的展示列")]:
+        if display.get(field):
+            parts.append(section(label, escape("、".join(map(str, display[field])))))
 
     # Light-edit & Advanced edit drawers (collapsed by default; auto-opened on 422 validation retry)
     if form_id:

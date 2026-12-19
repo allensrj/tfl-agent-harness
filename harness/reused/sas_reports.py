@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 from ..specs import PDF_ORIENTATION
 from .sas_data_steps import data_step_errors
 from .program_header import validate_program_header
-from .rounding_rules import EVENT_PATTERN, decimal_places, validate_cell_by_rounding_rule
+from .rounding_rules import EVENT_PATTERN, decimal_places, normalize_count, validate_cell_by_rounding_rule
 from .row_labels import label_text, normalize_row_label as _normalize_row_label
 from .shell_parser import output_kind
 from .statistical_checks import check_paired_counts, check_statistical_relationships, is_baseline_heading, summary_headings
@@ -1333,6 +1333,20 @@ def validate_display_row_labels(data, names, shell, *, required_labels=(), annot
     stub = stub_count - 1
     if stub >= len(names):
         raise ValueError("Shell 行标题列数超过报告列数")
+    if _is_listing_shell(shell):
+        # Example participants and treatment combinations are not mandatory summary strata.
+        # Keep explicitly approved rows and blocks, even on a multi-stub listing.
+        raw = [label_text(v) for v in data[names[stub]]]
+        normalized = list(map(_normalize_row_label, raw))
+        paths = None
+        if stub_count > 1:
+            rows = [tuple(map(label_text, row)) for row in zip(*(data[c] for c in names[:stub_count]))]
+            paths = _multi_stub_entries(rows)
+        _validate_required_row_labels(raw, normalized, required_labels,
+                                      list(map(_normalize_row_label, required_labels)), multi_stub=paths)
+        validate_row_blocks(raw, ((annotation or {}).get("display") or {}).get("required_row_blocks"),
+                            multi_stub=paths)
+        return len(required_labels)
     leaked = {}
     for name in names[:stub + 1]:
         for value in data[name]:
@@ -1512,6 +1526,7 @@ def validate_summary_blocks_by_columns(
                 count_str = str(int(raw_count))
             else:
                 count_str = str(raw_count if raw_count is not None else "").strip()
+            count_str = normalize_count(count_str)
             if count_str.upper() in missing:
                 continue
             if not re.fullmatch(r"\d+", count_str):
@@ -1557,6 +1572,9 @@ def validate_summary_blocks_by_columns(
                     else:
                         offset = 0 if stat_label.startswith(("min", "max")) else 1
                         precision.update(digits - offset for digits in decimal_places(val))
+            if count:
+                from .statistical_checks import check_summary_order
+                check_summary_order(data, col_name, followers, i + 1)
             if len(precision) > 1:
                 raise ValueError(f"{col_name} 第{i+1}行: inconsistent continuous precision; "
                                  "use d for Min/Max and d+1 for all other summary statistics.")
@@ -1583,7 +1601,7 @@ def validate_programming_note_parameters(
     from ..specs import extract_programming_note_parameters, match_programming_note_parameter
 
     pn_params = extract_programming_note_parameters(shell.get("programming_note"), schemas)
-    if len(pn_params) < 2:
+    if len(pn_params) < 2 or _is_listing_shell(shell):
         return 0
     table = shell.get("table") or {}
     stub_count = max(1, int(table.get("row_label_columns") or 1))
@@ -1847,7 +1865,7 @@ def render_report(
                 raise ValueError(f"{column.name} 启用了受试者人数检查，须提供动态表头 N。")
             group_limits[column.name] = int(match[1])
     from .display_diagnostics import display_diagnostics
-    warnings = (display_diagnostics(data, names, shell, display, group_limits, annotation=annotation)
+    warnings = (display_diagnostics(data, names, shell, display, group_limits, annotation=annotation, schemas=schemas)
                 if shell and not no_data else [])
     checked_cells = validate_display_data(data, spec, shell) if shell and not no_data else 0
     checked_relationships = check_statistical_relationships(data, names, shell or {}, display,

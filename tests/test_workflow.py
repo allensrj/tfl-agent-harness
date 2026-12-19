@@ -873,3 +873,31 @@ def test_r_additional_reports_publish_one_pdf_and_one_xpt(approved, monkeypatch)
     assert "Category: Orthostasis" in pdf.pages[1].extract_text()
     assert "Category: Drug-Induced Liver Injury" in pdf.pages[2].extract_text()
     assert [item.title for item in pdf.outline] == ["primary", "orthostasis", "dili"]
+
+
+def test_reapproval_preserves_charges_and_finalization_obeys_stop(approved):
+    root, original = approved
+    spec = read_json(root / "demo-shell_annotation.json")
+    tid = spec["tfl_id"]
+    for i in range(3):
+        submit(root, original, code=f'system("invalid") # {i}')
+    spec["analysis"]["missing_rule"] = "Report NE when missing"
+    revised = dispatch(str(root), "save-spec", {"tfl_id": tid, "spec": spec})["spec_hash"]
+    assert revised != original
+    dispatch(str(root), "approve-spec", {"tfl_id": tid, "spec_hash": revised})
+    state = dispatch(str(root), "status", {})
+    assert state["budget_used"] == {"r": 3, "sas": 0}
+    task = state["tasks"][0]
+    assert task["budget"]["r"] == {"limit": 5, "charged": 3, "current_version": 0}
+    assert task["languages"]["r"]["remaining_attempts"] == 2
+    assert task["languages"]["r"]["latest_attempt"] is None
+    for i in range(2):
+        assert submit(root, revised, code=f'system("invalid") # {i}')["remaining_attempts"] == 1-i
+    with pytest.raises(HarnessError) as e:
+        submit(root, revised, code='system("sixth")')
+    assert e.value.code == "ATTEMPT_BUDGET_EXHAUSTED"
+    result = dispatch(str(root), "finalize", {})
+    assert result["status"] == "INCOMPLETE"
+    assert result["pending_by_reason"] == {"ATTEMPT_BUDGET_EXHAUSTED": 1, "NOT_ATTEMPTED": 1}
+    assert result["pending"][0]["next_action"] == "stop_and_report"
+    assert result["pending"][1]["next_action"] == "tfl_submit_sas"

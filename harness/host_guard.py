@@ -45,6 +45,7 @@ TFL_MCP_TOOLS = frozenset({
     "tfl_revalidate",
     "tfl_status",
     "tfl_merge_pdf",
+    "tfl_finalize",
     "tfl_compare",
     "tfl_compare_pdf",
     "tfl_ars",
