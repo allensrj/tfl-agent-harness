@@ -11,6 +11,8 @@
 
 变量、人群、分组、分母和行序必须来自当前材料。
 
+字符分类按获批编码筛选。忽略大小写时，例如 `F7 = (upcase(strip(DCSREAS)) = 'COMPLETED');`，缺失不命中。展示标签仍为 `Completed`。排除型筛选另按标注处理缺失，保留原始列、标识符和区分大小写的键。
+
 优先组合 DATA、SORT、FREQ、MEANS 和 TRANSPOSE。避免 PROC SQL SELECT INTO 宏变量、内联子查询和 SELECT UNION 拼接行框架；用 DATA 步生成行框架。ARRAY 声明用花括号，例如 `array counts{4} _temporary_ (4*0);`。
 
 人数从已按受试者去重的人群数据计算，不把 CLASS 变量同时作为分析 VAR：

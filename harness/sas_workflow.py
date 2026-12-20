@@ -3,6 +3,7 @@
 from hashlib import sha256
 
 from .common import HarnessError, atomic_json
+from .reused.character_filters import character_filter_issues
 from .reused.pdf_checks import non_landscape_pages, text_outside_page, verify_pdf
 from .reused.sas_data_steps import formatting_warnings
 from .reused.sas_reports import _strip_sas_comments, render_report, report_set, static_sas, validate_report_shell
@@ -73,11 +74,13 @@ def prepare(code, config, task, expectations, *, require_header: bool = True, ex
     issues = [{"check": check, "severity": "error", "message": message}
               for check, messages in (("sas_preflight", errors), ("sas_report_spec", spec_errors))
               for message in messages]
-    counts = {"error": len(issues)}
-    warnings = formatting_warnings(_strip_sas_comments(code), task["payload"]["shell"].get("programming_note"))
-    if warnings:
-        counts["warning"] = len(warnings)
-        issues.extend({"check": "sas_format", "severity": "warning", "message": msg} for msg in warnings)
+    clean = _strip_sas_comments(code)
+    issues.extend(character_filter_issues(clean, task["payload"], "sas"))
+    warnings = formatting_warnings(clean, task["payload"]["shell"].get("programming_note"))
+    issues.extend({"check": "sas_format", "severity": "warning", "message": msg} for msg in warnings)
+    counts = {"error": sum(i["severity"] == "error" for i in issues)}
+    if len(issues) > counts["error"]:
+        counts["warning"] = len(issues) - counts["error"]
     return {"counts": counts, "issues": issues}, reports
 
 

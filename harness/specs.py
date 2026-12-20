@@ -46,22 +46,22 @@ def shell_for_display(shell, display):
 
 def _check_value_against_profile(ds: str, variable: str, values: list, field: dict, errors: list[str]) -> None:
     profile = field.get("profile")
-    if not isinstance(profile, dict) or profile.get("values_omitted"):
+    if not isinstance(profile, dict) or profile.get("values_omitted") or profile.get("truncated"):
         return
     levels = profile.get("levels", [])
-    if not levels:
+    if not levels or (profile.get("distinct_count") or 0) > len(levels):
         return
-    levels_by_cf = {str(lvl).casefold(): str(lvl) for lvl in levels}
+    levels_by_cf = {str(lvl).strip().casefold(): str(lvl) for lvl in levels if lvl != "<MISSING>"}
     for value in values:
         if not isinstance(value, str) or value in levels:
             continue
-        cf = value.casefold()
+        cf = value.strip().casefold()
         # Catch case-only mismatch (e.g. "severe" vs "SEVERE") or known synonym (Y/Yes, N/No, M/Male, F/Female).
         actual = levels_by_cf.get(cf)
         if actual is None and cf in _KNOWN_SYNONYMS:
             actual = levels_by_cf.get(_KNOWN_SYNONYMS[cf])
         if actual is not None:
-            message = f"{ds}.{variable} 条件使用 {value!r}，冻结数据实际编码含 {actual!r}，请核实后送审。"
+            message = f"{ds}.{variable} 条件使用 {value!r}，冻结数据实际编码含 {actual!r}，请按实际编码筛选，Shell 标签仅用于展示。"
             if message not in errors:
                 errors.append(message)
 
@@ -88,7 +88,7 @@ def flag_coding_errors(spec, schemas):
                     _check_value_against_profile(ds, var, vals, field, errors)
                     break
 
-    # 2. Check all structured eq/in conditions in filter_variables and row_definitions
+    # 2. Check all structured equality and membership conditions in filter_variables and row_definitions
     for section in ("filter_variables", "row_definitions"):
         entries = spec.get(section)
         for item in entries if isinstance(entries, list) else []:
@@ -105,7 +105,7 @@ def flag_coding_errors(spec, schemas):
                     pending.append(condition["condition"])
                 op = condition.get("op")
                 var = condition.get("variable")
-                if op not in ("eq", "in") or not isinstance(var, str) or not var:
+                if op not in ("eq", "ne", "in", "not_in") or not isinstance(var, str) or not var:
                     continue
                 names = [item["dataset"]] if isinstance(item.get("dataset"), str) else default_datasets
                 fields = [
@@ -117,7 +117,7 @@ def flag_coding_errors(spec, schemas):
                 if len(fields) != 1:
                     continue
                 ds, field = fields[0]
-                values = condition.get("values", []) if op == "in" else [condition.get("value")]
+                values = condition.get("values", []) if op in ("in", "not_in") else [condition.get("value")]
                 if isinstance(values, list):
                     _check_value_against_profile(ds, var, values, field, errors)
     return errors

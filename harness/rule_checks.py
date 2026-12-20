@@ -25,6 +25,7 @@ class Cohort(StrictModel):
     treatment_scope: Literal["table", "independent"] = "table"
     # Filters are conjunctive. Treatment is a union across columns and doses.
     filters: dict[str, list[str | int | float]] = Field(default_factory=dict)
+    case_insensitive_filters: list[str] = Field(default_factory=list)
     nonmissing: list[str] = Field(default_factory=list)
     treatment_variables: list[str] = Field(default_factory=list)
     treatment_values: list[str | int | float] = Field(default_factory=list)
@@ -35,6 +36,9 @@ class Cohort(StrictModel):
             raise ValueError("event_key 需要不重复的非空字段名。")
         if bool(self.treatment_variables) != bool(self.treatment_values) or not all(self.filters.values()):
             raise ValueError("治疗变量和值须同时指定，filters 不允许空列表。")
+        for key in self.case_insensitive_filters:
+            if key not in self.filters or not all(isinstance(v, str) for v in self.filters[key]):
+                raise ValueError("case_insensitive_filters 只能列出 filters 中取值为字符串的字段。")
         return self
 
 
@@ -193,13 +197,17 @@ def rules_for(spec, payload):
             if fields and treatment["variable"] not in fields:
                 raise HarnessError("QC_RULE_CONFLICT", f"{name} 的治疗字段与表级治疗变量 {treatment['variable']} 不一致。"
                                    "请同步规则，独立口径请声明 treatment_scope。")
-        variables = {v["name"] for v in payload["schemas"][cohort.dataset]["variables"]}
+        variables = {v["name"]: v for v in payload["schemas"][cohort.dataset]["variables"]}
         if cohort.event_key == [analysis["subject_key"]]:
             raise HarnessError("QC_RULE_INVALID", f"{name} 的 event_key 仅含受试者键，须指定事件区分字段。")
         missing = {analysis["subject_key"], *cohort.filters, *cohort.nonmissing,
-                   *cohort.treatment_variables, *cohort.event_key} - variables
+                   *cohort.treatment_variables, *cohort.event_key} - variables.keys()
         if missing:
             raise HarnessError("QC_RULE_INVALID", f"{name} 缺少变量 {sorted(missing)}。")
+        for key in cohort.case_insensitive_filters:
+            if (key == analysis["subject_key"] or key in cohort.event_key
+                    or variables[key].get("type") not in (None, "string", "character", "char", "str", "text")):
+                raise HarnessError("QC_RULE_INVALID", f"{name} 的 {key} 必须是非键字符型筛选字段。")
     table = payload["shell"]["table"]
     width = table["column_count"] - int(table.get("row_label_columns") or 1)
     rows = {r["row_id"] for r in shell_rows_with_ids(payload["shell"])}
@@ -231,6 +239,11 @@ def _scalar(value):
     if value is None or value != value:
         return None
     return value.strip() if isinstance(value, str) else value
+
+
+def _filter_key(value, ignore_case):
+    value = _scalar(value)
+    return value.upper() if ignore_case and isinstance(value, str) else value
 
 
 def _text(value):
@@ -271,12 +284,14 @@ def compute(rules, subject, paths):
         ids = set()
         events = 0
         distinct_events = set()
-        filters = {k: set(v) for k, v in rule.filters.items()}
+        insensitive = set(rule.case_insensitive_filters)
+        filters = {k: {_filter_key(v, True) for v in values} if k in insensitive else set(values)
+                   for k, values in rule.filters.items()}
         for i, value in enumerate(data[subject]):
             key = _scalar(value)
             if rule.within and key not in subjects[rule.within]:
                 continue
-            if any(_scalar(data[k][i]) not in allowed for k, allowed in filters.items()):
+            if any(_filter_key(data[k][i], k in insensitive) not in allowed for k, allowed in filters.items()):
                 continue
             if any(_scalar(data[k][i]) in (None, "") for k in rule.nonmissing):
                 continue

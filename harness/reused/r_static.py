@@ -11,6 +11,7 @@ import re
 from typing import Any
 
 
+from .character_filters import character_filter_issues
 from .program_header import validate_program_header
 
 Issue = dict[str, Any]
@@ -765,140 +766,6 @@ def _check_orientation(code_no_comments: str, expected_orientation: str | None) 
     return issues
 
 
-_CATALOG_VARIABLES = frozenset({
-    "PARAMCD", "LBCAT", "ANRIND", "BNRIND", "ACLSIG", "BCLSIG", "BASETYPE", "AESICAT",
-    "SEVERITY", "PREFL", "ONTRTFL", "TRTEMFL", "SAFFL", "ITTFL", "ABLFL",
-    "ANL01FL", "ANL02FL", "ANL03FL", "ANL30FL",
-})
-_COMPANION_CATALOG_PAIRS = (
-    ("BCLSIG", "ACLSIG"),
-    ("BNRIND", "ANRIND"),
-    ("BASEC", "AVALC"),
-)
-_FLAG_CATALOG_VARIABLES = frozenset({
-    "PREFL", "ONTRTFL", "TRTEMFL", "SAFFL", "ITTFL", "ABLFL",
-    "ANL01FL", "ANL02FL", "ANL03FL", "ANL30FL",
-})
-_R_LITERAL = r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"""
-_CATALOG_TOKENS = re.compile(
-    rf"""(?P<raw>[rR]["'](?P<dashes>-*)\(.*?\)(?P=dashes)["'])|(?P<string>{_R_LITERAL})|"""
-    r"(?P<name>[\w.]+|`[^`]*`)|==|!=|%in%|[^\s]",
-    re.S,
-)
-_NOTE_VAR_EQ_RE = re.compile(
-    r"""(?:\b[A-Za-z][A-Za-z0-9_]*\.)?\b(?P<var>[A-Za-z][A-Za-z0-9_]*)\s*={1,2}\s*"""
-    r"""(?:'(?P<s1>[^'\n]+)'|"(?P<s2>[^"\n]+)"|‘(?P<s3>[^’\n]+)’|“(?P<s4>[^”\n]+)” )""".replace(" )", ")"),
-)
-
-
-def _complete_catalog_values(task_payload):
-    values = {}
-    incomplete = set()
-    for schema in (task_payload or {}).get("schemas", {}).values():
-        for field in schema.get("variables", ()):
-            name = field["name"]
-            if name.upper() not in _CATALOG_VARIABLES:
-                continue
-            profile = field.get("profile") or field
-            levels = profile.get("levels", profile.get("observed_values"))
-            count = profile.get("distinct_count", profile.get("unique_count", 0))
-            if (not isinstance(levels, list) or profile.get("values_omitted") or profile.get("truncated")
-                    or (count is not None and count > len(levels))):
-                incomplete.add(name)
-                continue
-            values.setdefault(name, set()).update(str(level) for level in levels
-                                                   if level is not None and level not in ("", "<MISSING>"))
-    observed = {name: levels for name, levels in values.items() if levels and name not in incomplete}
-    if not observed:
-        return {}, {}
-
-    # Build exact-case allowed sets: observed values + companion pair domain + Define codelists +
-    # explicit programming_note `VAR = 'literal'` values (never excusing case mismatches vs observed).
-    allowed = {name: set(levels) for name, levels in observed.items()}
-    for left, right in _COMPANION_CATALOG_PAIRS:
-        if left in observed and right in observed:
-            union = observed[left] | observed[right]
-            allowed[left].update(union)
-            allowed[right].update(union)
-    for name in allowed:
-        if name.upper() in _FLAG_CATALOG_VARIABLES:
-            allowed[name].update({"Y", "N"})
-    for ds in ((task_payload or {}).get("define") or {}).get("datasets") or ():
-        if not isinstance(ds, dict):
-            continue
-        for var in ds.get("variables") or ():
-            if not isinstance(var, dict):
-                continue
-            vname = var.get("name")
-            if vname in allowed:
-                for item in var.get("codelist_values") or ():
-                    val = item.get("coded_value") if isinstance(item, dict) else item
-                    if isinstance(val, str) and val.strip():
-                        allowed[vname].add(val.strip())
-    prog_note = str(((task_payload or {}).get("shell") or {}).get("programming_note") or "")
-    for match in _NOTE_VAR_EQ_RE.finditer(prog_note):
-        vname = match.group("var")
-        lit = next((g for g in (match.group("s1"), match.group("s2"), match.group("s3"), match.group("s4")) if g), "")
-        if vname in allowed and lit:
-            allowed[vname].add(lit)
-    return observed, allowed
-
-
-def _check_observed_catalog(code, task_payload):
-    observed_catalog, allowed_catalog = _complete_catalog_values(task_payload)
-    if not observed_catalog:
-        return []
-    tokens = list(_CATALOG_TOKENS.finditer(code))
-    words = [t[0] for t in tokens]
-    issues = []
-    for index, token in enumerate(tokens):
-        name = token[0].strip("`")
-        if name not in observed_catalog or index + 2 >= len(tokens):
-            continue
-        operator = words[index + 1]
-        literals = []
-        if operator in {"==", "!="}:
-            literals = tokens[index + 2:index + 3]
-        elif operator == "," and (
-            (index >= 2 and words[index - 2:index] == ["eqv", "("])
-            or (index >= 4 and words[index - 4:index - 2] == ["eqv", "("] and words[index - 1] == "$")
-        ):
-            if words[index + 3:index + 4] == [")"]:
-                literals = tokens[index + 2:index + 3]
-        elif words[index + 1:index + 4] == ["%in%", "c", "("]:
-            pos = index + 4
-            while pos + 1 < len(tokens) and tokens[pos].lastgroup == "string":
-                literals.append(tokens[pos])
-                if words[pos + 1] == ")":
-                    break
-                if words[pos + 1] != ",":
-                    literals = []
-                    break
-                pos += 2
-            else:
-                literals = []
-        observed_set = observed_catalog[name]
-        observed_fold = {lvl.casefold() for lvl in observed_set}
-        allowed_set = allowed_catalog[name]
-        for literal in literals:
-            if literal.lastgroup != "string":
-                continue
-            value = re.sub(r"""\\(['"\\])""", r"\1", literal[0][1:-1])
-            if not value or "\\" in value or value in observed_set:
-                continue
-            # Case mismatch against an observed value is always a bug, even if a note/label used different case.
-            is_case_mismatch = value.casefold() in observed_fold
-            if not is_case_mismatch and value in allowed_set:
-                continue
-            observed = ", ".join(repr(level) for level in sorted(observed_set)[:30])
-            issues.append(_issue(
-                "error", "observed_catalog", code.count("\n", 0, literal.start()) + 1,
-                f"{name} 比较值 {value!r} 未出现在冻结数据的完整取值目录中。实际取值：{observed}。",
-                "使用任务数据中的实际编码（含大小写）；显示标签只用于展示。",
-            ))
-    return issues
-
-
 _SAS_BLANK_FILTER_VARS = frozenset({"BASETYPE", "DTYPE"})
 _IS_NA_CALL_RE = re.compile(r"(?<![!\w])is\.na\s*\(\s*([^()]+?)\s*\)")
 _BLANK_TO_NA_RE = re.compile(
@@ -1037,7 +904,7 @@ def run_static_r_checks(
     issues.extend(_check_security_policy(code_no_comments, masked_code))
     issues.extend(_check_na_rm(masked_code))
     issues.extend(_check_sprintf_percent(code_no_comments))
-    issues.extend(_check_observed_catalog(code_no_comments, task_payload))
+    issues.extend(character_filter_issues(code_no_comments, task_payload, "r"))
     issues.extend(_check_sas_char_is_na(code_no_comments, task_payload))
     issues.extend(_check_lazy_closure_factory(masked_code))
     if re.search(r"\b(?:head|slice_head|top_n)\s*\(", masked_code):

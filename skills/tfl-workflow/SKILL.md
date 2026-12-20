@@ -79,6 +79,8 @@ description: 从 ADaM、Tracker、Define-XML 和 TFL Shell 生成经过自动化
 - **消除歧义后保存**：任何未决临床歧义先向研究方提问（答复记为 `source="USER"`），清空 `questions: []` 后调用 `tfl_task(action="save_shell_annotation", tfl_id=..., shell_annotation=..., row_draft_token=...)`。
 - **仅补充来源证据**：若某表已批准，仅需补充额外 `sources` 条目而不改任何计算或展示规则，保留全部原 `sources` 并附加新条目再保存，系统将记入 `supplemental_evidence` 审计事件并**保留原批准哈希与尝试预算**。
 
+- **字符分类筛选**。标注中 `row_label` 保留 Shell 原文，`condition` 填实际编码，忽略大小写的口径写入 `analysis.methods`。独立复算时在相应 `qc_rules.cohorts` 队列里用 `case_insensitive_filters` 列出需去首尾空格并忽略大小写的 `filters` 字段，例如 `["DCSREAS"]`。取值目录省略时勿猜测编码，先核对 Define 和编程说明。口径有歧义先澄清。
+
 **可独立核验的统计口径**
 
 - 送审前对照编程说明区分人数、记录数与去重事件数。口径明确时优先在 `analysis.qc_rules.cells` 用 `count_only` 核验去重人数，用 `event_count` 核验事件总数。后者默认按记录计数，要求按受试者与事件序号去重时，在分子 cohort 用 `event_key` 列出受试者键以外的事件字段。不要猜测去重键。
@@ -135,5 +137,7 @@ description: 从 ADaM、Tracker、Define-XML 和 TFL Shell 生成经过自动化
 ### R 与 SAS 程序及展示标准
 
 R/SAS 程序首部使用任务契约 `program_header` 的英文 ASCII 注释，填入实际文件名、生成模型及 `(tfl-agent-harness)`、创建日期、表目的和人群。Implementation Notes 记录输入、筛选及连接键，治疗组、Overall 与分母来源，行变量及统计定义，以及舍入与 PDF/XPT 导出。宿主未提供模型名时填写当前模型名。
+
+遵守 `character_filter_rule`。先核对 Define、变量取值目录和编程说明，分开记录筛选编码与 Shell 展示标签。对忽略大小写的分类，只在比较时去首尾空格并统一两侧大小写。例如显示 `Completed`，SAS 用 `upcase(strip(DCSREAS)) = 'COMPLETED'`，R 用 `toupper(trimws(as.character(DCSREAS))) %in% "COMPLETED"`。标识符、连接键和区分大小写的编码保持原样。整行全零时核查条件、缺失和分母，不能凭双语一致认定正确。
 
 遵守两种语言契约中的 `rounding_rule`。原始精度 d 跨组及访视统一且最高为 3；Min/Max 用 d 位，Mean/SD/Median/四分位数用 d+1 位，CI 跟随估计值。百分比一般为一位，零例省略百分比、零分母用 (NE)、两端按准确人数显示 (<0.1)、(100) 或 (>99.9)。p 值用四位或 <0.0001，OR/HR 用两位。半数远离零，保留尾零并消除负零；Shell 仅规定单元格结构。

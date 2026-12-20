@@ -185,3 +185,129 @@ run;
         assert all(b["checks"][tid]["source_checks"] == "passed" for b in final["bundles"].values())
     finally:
         client.close()
+
+
+@pytest.mark.skipif(os.environ.get("TFL_TEST_DOCKER") != "1", reason="requires both local sandbox images")
+def test_disposition_literal_preflight_and_counts(tmp_path, monkeypatch):
+    """No reason profile, mixed case and padding. Check both counts independently before compare."""
+    from docx import Document
+    import pyreadstat
+
+    write = pyreadstat.write_xport
+
+    def with_reasons(df, *args, **kwargs):
+        df["DCSREAS"] = ["COMPLETED", " completed", "OTHER", "", "OTHER", "COMPLETED", "cOmPLeTeD", "COMPLETED"]
+        write(df, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pyreadstat, "write_xport", with_reasons)
+        root = create_demo(tmp_path / "synthetic")
+    doc = Document(root / "shell/shell.docx")
+    title = "Subject Disposition"
+    tracker = root / "tracker/tracker.csv"
+    tracker.write_text(tracker.read_text().replace("Demographics - Age", title))
+    doc.paragraphs[0].text = "Table 14.1.1 " + title
+    doc.paragraphs[-1].text = "Safety population."
+    table = doc.tables[0]
+    for i in range(3):
+        table._tbl.remove(table.rows[-1]._tr)
+    table.cell(1, 0).text = "Completed"
+    doc.save(root / "shell/shell.docx")
+    spec = json.loads((root / "demo-shell_annotation.json").read_text())
+    tid = spec["tfl_id"]
+    spec["display"].update(title=title, footnotes=["Safety population."])
+    spec["analysis"]["methods"] = "Count distinct subjects completing, ignoring case and surrounding blanks."
+    spec["analysis"]["missing_rule"] = "A missing reason does not count as completed."
+    spec["table_summary"] = "Completed by treatment"
+    spec["counting_method"]["numerator"] = "Distinct completed subjects"
+    spec["row_definitions"] = [{"row_label": "Completed", "variables": ["DCSREAS"],
+                                "condition": {"op": "eq", "variable": "DCSREAS", "value": "COMPLETED"}}]
+    rules = {"cohorts": {}, "cells": []}
+    for col, arm in enumerate(("Placebo", "Active"), 1):
+        rules["cohorts"][arm] = {"dataset": "ADSL", "filters": {
+            "SAFFL": ["Y"], "TRT01A": [arm], "DCSREAS": ["COMPLETED"]}, "case_insensitive_filters": ["DCSREAS"]}
+        rules["cells"].append({"column": col, "row_id": "row_1", "format": "count_only", "numerator": arm})
+    spec["analysis"]["qc_rules"] = rules
+    client = _McpClient(["--study", str(root), "--host", "opencode"])
+
+    def call(name, **kwargs):
+        response, _ = client.call_tool(name, kwargs)
+        assert response["ok"], response
+        return response["result"]
+
+    try:
+        client.request("initialize", {"protocolVersion": "2025-03-26"})
+        assert call("tfl_project", action="status")["locked_study"] == str(root)
+        call("tfl_status")
+        call("tfl_preprocess")
+        view = call("tfl_task", action="get", tfl_id=tid, detail="annotation", variables=["DCSREAS"], include_image=False)
+        assert "case_insensitive_filters" in view["character_filter_rule"]
+        assert "levels" not in next(f for f in view["variables_index"]["ADSL"] if f["name"] == "DCSREAS")
+        saved = call("tfl_task", action="save_shell_annotation", tfl_id=tid, shell_annotation=spec)
+        page = urlsplit(call("tfl_confirm_shell_annotation")["review_url"])
+        conn = HTTPConnection(page.hostname, page.port, timeout=10)
+        try:
+            conn.request("GET", page.path, headers={"Host": page.netloc})
+            assert "DCSREAS（去首尾空格、忽略大小写）" in conn.getresponse().read().decode()
+            conn.request("POST", page.path, body=urlencode({"task_id": tid, "decision": "approve"}),
+                         headers={"Origin": f"http://{page.netloc}", "Host": page.netloc,
+                                  "Content-Type": "application/x-www-form-urlencoded"})
+            assert conn.getresponse().status == 303
+        finally:
+            conn.close()
+        report = {"title": title, "columns": [
+            {"name": "ROW", "label": "Statistic"},
+            {"name": "A", "label": "Placebo (N={N})", "header_n": {"column": "N1"}},
+            {"name": "B", "label": "Active (N={N})", "header_n": {"column": "N2"}}]}
+        programs = {
+            "r": ("""
+d <- tfl_read_adam("ADSL")
+d <- d[d$SAFFL == "Y", ]
+F7 <- toupper(trimws(as.character(d$DCSREAS))) %in% "COMPLETED"
+n <- function(g) as.character(tfl_n_subjects(d$USUBJID, d$TRT01A == g & F7))
+tfl_export_xpt(data.frame(ROW="Completed", A=n("Placebo"), B=n("Active"),
+  N1=sum(d$TRT01A=="Placebo"), N2=sum(d$TRT01A=="Active")))
+""", 'toupper(trimws(as.character(d$DCSREAS))) %in% "COMPLETED"', 'd$DCSREAS == "Completed"'),
+            "sas": ("""
+libname src xport '/work/input_file/Dataset/adsl.xpt';
+data work.display;
+  length ROW A B $40;
+  retain NA NB N1 N2 0;
+  set src.adsl end=done;
+  F7 = (upcase(strip(DCSREAS)) = 'COMPLETED');
+  if SAFFL='Y' and TRT01A='Placebo' then N1=N1+1;
+  if SAFFL='Y' and TRT01A='Active' then N2=N2+1;
+  if SAFFL='Y' and F7 then do;
+    if TRT01A='Placebo' then NA=NA+1;
+    if TRT01A='Active' then NB=NB+1;
+  end;
+  if done then do;
+    ROW='Completed'; A=strip(put(NA,8.)); B=strip(put(NB,8.)); output;
+  end;
+  keep ROW A B N1 N2;
+run;
+libname dest xport '/work/output/data/final.xpt';
+data dest.final; set work.display; run;
+""", "upcase(strip(DCSREAS)) = 'COMPLETED'", "DCSREAS = 'Completed'"),
+        }
+        for lang, (body, good, bad) in programs.items():
+            args = dict(tfl_id=tid, shell_annotation_hash=saved["shell_annotation_hash"], report_spec=report)
+            code = (demo_program(body, lang).replace("the age table", title)
+                    .replace("Summarize AGE with n, mean (SD), median, minimum and maximum.",
+                             "Count completed subjects using uppercase trimmed DCSREAS in one-row-per-subject ADSL."))
+            wrong = call(f"tfl_submit_{lang}", **args, code=code.replace(good, bad), preflight_only=True)
+            assert wrong["status"] == "PREFLIGHT_FAILED", wrong
+            assert wrong["static"]["counts"]["error"] == 1 and "DCSREAS" in str(wrong["static"])
+            repair = call("tfl_task", action="get", tfl_id=tid, detail="repair", language=lang, include_image=False)
+            assert ("upcase(strip(" if lang == "sas" else "toupper(trimws(") in repair["contract"]["character_filter_rule"]
+            # A well-formed comparison to the wrong category must fail independent QC.
+            other = call(f"tfl_submit_{lang}", **args, code=code.replace(good, good.replace("COMPLETED", "OTHER")))
+            assert other["failure_stage"] == "outputs", other
+            assert other["output_check"]["issues"][0]["check"] == "approved_rule_checks", other
+            fixed = call(f"tfl_submit_{lang}", **args, code=code)
+            assert fixed["status"] == "AUTO_VALIDATED", (lang, fixed.get("failure_stage"),
+                                                          fixed.get("output_check") or fixed.get("run") or fixed["static"])
+            assert fixed["output_check"]["approved_rule_checks"]["cells_checked"] == 2
+        assert call("tfl_compare")["summary"] == {"matched": 1}
+    finally:
+        client.close()

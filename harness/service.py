@@ -16,6 +16,7 @@ from .publication import (
     restore_publication, supersede, unchanged,
 )
 from .project import HARNESS_ROOT, Project, doctor, initialize
+from .reused.character_filters import filter_contract
 from .reused.program_header import program_header_contract
 from .reused.rounding_rules import ROUNDING_RULE_SPEC
 from .row_definitions import clear_row_draft, materialize_row_draft, update_row_draft
@@ -28,7 +29,7 @@ from .work_context import VALID_DETAILS, project_task_package
 
 LANGUAGES = ("r", "sas")
 # Bump when the deterministic output rules change. Missing versions require revalidation.
-VALIDATOR_VERSION = "2.7"
+VALIDATOR_VERSION = "2.8"
 _UI_ONLY_FILES = frozenset({"review.py", "review_page.py", "annotation_archive.py", "mcp_server.py", "launcher.py"})
 
 
@@ -332,6 +333,7 @@ def _build_task_package(project, store, task_id, targets=None, host_context=None
                 population=shell.get("analysis_population") or title.get("population"), host_context=host_context,
             ),
             rounding_rule=ROUNDING_RULE_SPEC,
+            character_filter_rule=filter_contract(language),
         )
     progress = {"id": task_id, "state": task["state"], "languages": result["languages"],
                 "requires_revalidation": stale_languages(project, attempts, task)}

@@ -126,7 +126,7 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 | `tfl_merge_pdf` | 按 Tracker 顺序合并审阅稿（自动生成首页可点击 TOC 与完整 PDF 书签），报告覆盖范围、排除项与待复核项 |
 | `tfl_finalize` | 按目标范围自动合并、核对哈希与收录版本、双语对账，返回缺表原因和下一步 |
 
-## 自动收尾和验收覆盖（验收器 2.7）
+## 自动收尾和验收覆盖（验收器 2.8）
 
 调用 `tfl_finalize(target_languages=["r","sas"], compare_pdf=true)` 生成目标范围的审阅稿和对比稿。省略 `tfl_ids` 覆盖当前 Tracker 全部任务，限定范围时传非空 ID 数组。单语言传 `target_languages=["r"]` 或 `["sas"]`。默认双语只做结构化对账，用户要求可视化对比时才设 `compare_pdf=true`。合并和对比稿使用原有发布位置，会替换相应批次。该操作不提交代码、不审批、不复验、不扩额。
 
@@ -156,7 +156,7 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 
 ### 对账与发布
 
-- 验收器已升级至 `2.2`。先查看 `tfl_status` 中的 `requires_revalidation`，对旧版通过的记录按表和语言调用 `tfl_revalidate` 复验。旧规则与当前人群冲突时须修订标注并重新审批。
+- 先查看 `tfl_status` 中的 `requires_revalidation`，对旧版通过的记录按表和语言调用 `tfl_revalidate` 复验。旧规则与当前人群冲突时须修订标注并重新审批。
 - `tfl_compare` 和 `tfl_compare_pdf` 共用同一份差异判定。清单列出两侧分节顺序、采用的尝试、最近状态和差异样例中的原始行号。仅末位差异也返回 `different`，另设 `last_digit_only=true`。版本或独立清单失效、复验失败的表标记为 `revalidation_required`，不生成该表的可视化稿。
 - 可视化稿按两侧展示 XPT、报告配置和 Shell 重新排版，不检查原 PDF 的分页、裁切、像素或文字位置。直接 R 报告的表头人数来自原 PDF 提取结果，其他标题和表头使用获批配置与 Shell。发布以最近一次选择为准，重跑子集或没有共有表时会撤下旧批次。提交新通过版本或替换标注也会让关联批次失效。
 - 获批标题明确指定 OC 或 LOCF 时，主报告必须提供匹配的 `report_spec.analysis_method`。可在标注的 `display.analysis_method` 和 `display.parameter` 固定标识。Tracker 或独立清单明确要求双方法时，按分节声明对应方法。方法和参数标识一致仍需验证实际算法。
@@ -171,12 +171,20 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 
 ### 统计验收与问题定位
 
-验收器 2.7 对 R 直接绘制的 PDF 和两种语言的统一渲染路径执行相同的展示数据检查。旧版本通过的项目需复验。复验沿用原程序的模型署名，执行复验的宿主另行记录。
+验收器 2.8 对 R 直接绘制的 PDF 和两种语言的统一渲染路径执行相同的展示数据检查。旧版本通过的项目需复验。复验沿用原程序的模型署名，执行复验的宿主另行记录。
 
 - 受试者比率的分母不得大于该组表头 N。仅对明确要求最高严重程度、且连续子行表示互斥等级的表检查子行人数之和是否超过父行。
 - 按访视核对 Observed、Change 和 Percent Change。若编程说明明确逐参数指定 d，且参数能与冻结目录唯一对应，按统一舍入规则核对展示精度。
 - SAS 预检报告静态 BY 键错误。动态宏无法解析时跳过该项。疑似重复的非零比率、局部全零的 Shift 表、额外访视和有风险的格式覆盖会产生复核提示。合并清单在 `review_pending.statistical_warnings` 列出相关任务，详情见各条目的 `statistical_warnings`。
 - MCP 批量提交先列错误，`issues` 最多返回四条，其余见 `additional_issues`。完整反馈仍可按任务和语言读取。
+
+### 字符型筛选与展示
+
+遵守 `character_filter_rule`。先核对 Define、变量取值目录和编程说明，分开记录筛选编码与 Shell 展示标签。对忽略大小写的分类，只在比较时去首尾空格并统一两侧大小写。例如显示 `Completed`，SAS 用 `upcase(strip(DCSREAS)) = 'COMPLETED'`，R 用 `toupper(trimws(as.character(DCSREAS))) %in% "COMPLETED"`。标识符、连接键和区分大小写的编码保持原样。整行全零时核查条件、缺失和分母，不能凭双语一致认定正确。
+
+验收器 2.8 在 R、SAS 提交和复验时检查可静态识别的字面量比较（含相等、不等和集合成员判断）。完整取值目录能证明大小写或首尾空格不符时阻断。若同时存在多种写法且只命中部分写法，预检会提示复核。字符型 `*REAS`、`EOSSTT`、`EOTSTT` 缺少完整目录时，对含字母的字面量要求显式规范化，不读取或公开额外原因值。宏展开、间接引用、动态取值等可能超出预检范围。可用 `preflight_only=true` 先检查。
+
+独立计数默认沿用区分大小写的筛选。需要忽略大小写时，在送审前为指定队列声明 `"filters":{"DCSREAS":["COMPLETED"]},"case_insensitive_filters":["DCSREAS"]`，并在 `analysis.methods` 写明口径。仅所列字符字段在复算时对两侧去首尾空格并转大写，审阅页会标明。更改既有规则须重新审批。
 
 ### 让核心独立复算获批计数
 

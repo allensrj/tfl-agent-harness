@@ -641,7 +641,8 @@ def render_rule_checks(analysis, shell):
         if cohort.get("within"):
             conditions.append(f'限定于 {cohort["within"]} 的受试者')
         for key, allowed in cohort.get("filters", {}).items():
-            conditions.append(f"{key} 取 {values(allowed)}")
+            mode = "（去首尾空格、忽略大小写）" if key in cohort.get("case_insensitive_filters", []) else ""
+            conditions.append(f"{key}{mode} 取 {values(allowed)}")
         if cohort.get("event_key"):
             conditions.append("按受试者及 " + values(cohort["event_key"]) + " 去重计事件")
         elif any(cell.get("numerator") == name and cell.get("format") in {"event_count", "n_pct_events"}

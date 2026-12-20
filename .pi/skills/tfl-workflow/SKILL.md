@@ -59,6 +59,8 @@ No Data 仅在材料规定的触发条件成立时显示。条件型提示记入
 - 工具返回 `WAITING_HUMAN` 时，把链接告诉用户并结束本轮。用户在页面逐表确认或填写修改意见，再回到 Pi 输入「继续」。批准只来自用户在浏览器的选择。
 - 继续时重新读取任务包和当前标注哈希。以用户在审阅页直接保存的字段为准，保留这些更改。若其与 `analysis` 或 `display` 的具体规则冲突，先指出冲突并送审明确后的版本。`SHELL_ANNOTATION_APPROVED` 可进入编程，附加意见见 `shell_annotation_approval_feedback`。`SHELL_ANNOTATION_CHANGES_REQUESTED` 时读取 `shell_annotation_review_feedback` 及退回稿，修改后提交新版审阅。对用户已要求出表的批次，在首批标注获批后且编写前调用 `tfl_draft_mode(action="select")`，请用户选择主 Agent 逐表编写或子 Agent 并行生成草稿。选择在当前 Pi 会话及研究中复用。
 
+- **字符分类筛选**。标注中 `row_label` 保留 Shell 原文，`condition` 填实际编码，忽略大小写的口径写入 `analysis.methods`。独立复算时在相应 `qc_rules.cohorts` 队列里用 `case_insensitive_filters` 列出需去首尾空格并忽略大小写的 `filters` 字段，例如 `["DCSREAS"]`。取值目录省略时勿猜测编码，先核对 Define 和编程说明。口径有歧义先澄清。
+
 **可独立核验的统计口径**
 
 - 送审前对照编程说明区分人数、记录数与去重事件数。口径明确时优先在 `analysis.qc_rules.cells` 用 `count_only` 核验去重人数，用 `event_count` 核验事件总数。后者默认按记录计数，要求按受试者与事件序号去重时，在分子 cohort 用 `event_key` 列出受试者键以外的事件字段。不要猜测去重键。
@@ -130,5 +132,7 @@ Pi `/resume` 恢复对话。也可在同一项目启动新会话，读取 TFL �
 ### R 与 SAS 程序及展示标准
 
 R/SAS 程序首部使用任务契约 `program_header` 的英文 ASCII 注释，填入实际文件名、生成模型及 `(tfl-agent-harness)`、创建日期、表目的和人群。Implementation Notes 记录输入、筛选及连接键，治疗组、Overall 与分母来源，行变量及统计定义，以及舍入与 PDF/XPT 导出。宿主未提供模型名时填写当前模型名。
+
+遵守 `character_filter_rule`。先核对 Define、变量取值目录和编程说明，分开记录筛选编码与 Shell 展示标签。对忽略大小写的分类，只在比较时去首尾空格并统一两侧大小写。例如显示 `Completed`，SAS 用 `upcase(strip(DCSREAS)) = 'COMPLETED'`，R 用 `toupper(trimws(as.character(DCSREAS))) %in% "COMPLETED"`。标识符、连接键和区分大小写的编码保持原样。整行全零时核查条件、缺失和分母，不能凭双语一致认定正确。
 
 遵守两种语言契约中的 `rounding_rule`。原始精度 d 跨组及访视统一且最高为 3；Min/Max 用 d 位，Mean/SD/Median/四分位数用 d+1 位，CI 跟随估计值。百分比一般为一位，零例省略百分比、零分母用 (NE)、两端按准确人数显示 (<0.1)、(100) 或 (>99.9)。p 值用四位或 <0.0001，OR/HR 用两位。半数远离零，保留尾零并消除负零；Shell 仅规定单元格结构。

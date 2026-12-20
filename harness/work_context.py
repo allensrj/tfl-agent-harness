@@ -15,6 +15,7 @@ from typing import Any
 
 from .common import HarnessError
 from .materials import tracker_footnotes
+from .reused.character_filters import ANNOTATION_RULE
 from .row_definitions import get_row_draft_state, shell_rows_with_ids
 from .treatment import build_treatment_context
 
@@ -162,6 +163,7 @@ def _annotation_projection(
         "dataset_files": {ds: s.get("file") for ds, s in (payload.get("schemas") or {}).items()},
         "dataset_sas_members": {ds: s.get("sas_member") or ds for ds, s in (payload.get("schemas") or {}).items()},
         "variables_index": variables_index,
+        "character_filter_rule": ANNOTATION_RULE,
         "analysis_catalogs": analysis_catalogs,
         "define_variables": define_lookup,
         "treatment_context": treatment_ctx,
