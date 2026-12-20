@@ -45,7 +45,7 @@ EDIT_GROUPS = (
     ("row_definitions", "行定义（表格骨架）", (("row_label", "行标签"), ("row_kind", "行类型"), ("condition", "纳入条件"), ("variables", "涉及变量"))),
     ("filter_variables", "表级筛选条件", (("variable", "变量"), ("dataset", "数据集"), ("condition", "条件"), ("reason", "理由"))),
 )
-EDIT_SCRIPT = """document.addEventListener("keydown", (event) => {
+EDIT_SCRIPT = r"""document.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.isComposing && event.target.matches(".annotation-editor input[type=text]")) {
     event.preventDefault();
   }
@@ -73,7 +73,146 @@ document.addEventListener("click", (event) => {
   }
   const badge = editor.closest("details")?.querySelector("summary small");
   if (badge) badge.textContent = body.rows.length;
-});"""
+  editor.dispatchEvent(new Event("input", {bubbles: true}));
+});
+
+function startReview(bar) {
+  const bulk = bar.querySelector("[data-approve-all]");
+  const reset = bar.querySelector("[data-clear]");
+  const submit = bar.querySelector("[data-finalize]");
+  const summary = bar.querySelector("output");
+  const error = bar.querySelector("[role=alert]");
+  const workspace = document.querySelector(".workspace");
+  // Long local reviews can exceed the detached server's idle limit before the first POST.
+  let lastActivity = Date.now();
+  function keepActive() {
+    if (Date.now() - lastActivity < 60000) return;
+    lastActivity = Date.now();
+    fetch(location.pathname, {method: "HEAD", cache: "no-store"}).catch(() => {});
+  }
+  for (const event of ["click", "input", "scroll"]) {
+    document.addEventListener(event, keepActive, {passive: true});
+  }
+  const rows = Array.from(workspace.querySelectorAll("article form"), form => {
+    const card = form.closest("article");
+    const link = workspace.querySelector('nav a[href="#' + card.id + '"]');
+    const row = {form, card, link, choice: "", edited: false};
+    form.addEventListener("submit", event => event.preventDefault());
+    card.addEventListener("input", event => {
+      if (event.target.name !== "comment") row.edited = true;
+    });
+    card.querySelectorAll("[data-choice]").forEach(button => {
+      button.addEventListener("click", () => {
+        row.choice = button.dataset.choice;
+        update();
+        if (row.choice === "request_changes" && !form.elements.comment.value.trim()) {
+          form.elements.comment.focus();
+        }
+      });
+    });
+    return row;
+  });
+
+  function update() {
+    let approvals = 0, returns = 0;
+    for (const {card, link, choice} of rows) {
+      if (choice === "approve") approvals++;
+      if (choice === "request_changes") returns++;
+      const label = choice === "approve" ? "暂选批准" : choice ? "暂选退回" : "待审阅";
+      link.dataset.choice = card.dataset.choice = choice;
+      link.querySelector("small span").textContent = card.querySelector(".title-meta .pill").textContent = label;
+      for (const button of card.querySelectorAll("[data-choice]")) {
+        if (button.dataset.choice) button.setAttribute("aria-pressed", button.dataset.choice === choice);
+        else button.disabled = !choice;
+      }
+    }
+    const remaining = rows.length - approvals - returns;
+    summary.textContent = "暂选批准 " + approvals + "  ·  暂选退回 " + returns + "  ·  未选择 " + remaining;
+    bulk.disabled = !remaining;
+    submit.disabled = reset.disabled = !(approvals + returns);
+    error.hidden = true;
+  }
+
+  bulk.onclick = () => {
+    for (const row of rows) if (!row.choice) row.choice = "approve";
+    update();
+  };
+  reset.onclick = () => {
+    for (const row of rows) row.choice = "";
+    update();
+  };
+  function hasEdits(row) {
+    return row.edited || row.form.elements.comment.value !== row.form.elements.comment.defaultValue;
+  }
+  function warnOnLeave(event) {
+    if (rows.some(row => row.choice || hasEdits(row))) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+  }
+  window.addEventListener("beforeunload", warnOnLeave);
+  function showError(message, row) {
+    error.textContent = (row ? row.link.querySelector(".nav-num").textContent + " · " : "") + message;
+    error.hidden = false;
+    if (row) {
+      location.hash = row.card.id;
+      row.card.scrollIntoView();
+    }
+  }
+
+  submit.onclick = async () => {
+    const selected = rows.filter(row => row.choice);
+    const missing = selected.find(row => row.choice === "request_changes" && !row.form.elements.comment.value.trim());
+    if (missing) {
+      showError("请填写退回修改意见。", missing);
+      missing.form.elements.comment.focus();
+      return;
+    }
+    const skipped = rows.filter(row => !row.choice && hasEdits(row));
+    const warning = skipped.length ? "\n有 " + skipped.length + " 张未选择的表包含编辑，继续将丢弃这些编辑。" : "";
+    if (!confirm(summary.textContent + warning + "\n仅提交已选择的表，提交后无法撤销。确认最终提交？")) return;
+    const forms = selected.map(({form, choice, edited}) => {
+      const {task_id, edit_version, comment} = form.elements;
+      const values = edited ? Object.fromEntries(new FormData(form)) :
+        {task_id: task_id.value, edit_version: edit_version.value, comment: comment.value};
+      return {...values, decision: choice};
+    });
+    bar.inert = workspace.inert = true;
+    submit.textContent = "提交中…";
+    error.hidden = true;
+    let submitted = false;
+    try {
+      const response = await fetch(location.pathname, {
+        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(forms)
+      });
+      if (response.status === 413) {
+        showError("本次编辑内容过大，请分批提交。");
+        return;
+      }
+      const result = await response.json();
+      if (!result.ok) {
+        const row = rows.find(row => row.card.id === result.task_id);
+        showError([result.message, ...(result.errors || [])].join(" "), row);
+        return;
+      }
+      submitted = true;
+      window.removeEventListener("beforeunload", warnOnLeave);
+      const next = rows.find(row => !row.choice);
+      if (next) history.replaceState(null, "", "#" + next.card.id);
+      location.reload();
+    } catch {
+      showError("未收到提交结果。请检查本机审阅服务，核实状态后再重试。");
+    } finally {
+      if (!submitted) {
+        bar.inert = workspace.inert = false;
+        submit.textContent = "最终提交";
+      }
+    }
+  };
+  update();
+}
+const reviewBar = document.querySelector(".review-bar");
+if (reviewBar) startReview(reviewBar);"""
 EDIT_SCRIPT_CSP = "'sha256-" + b64encode(sha256(EDIT_SCRIPT.encode()).digest()).decode() + "'"
 
 CSS = """
@@ -104,7 +243,19 @@ p,dd,td,li{line-height:1.58;overflow-wrap:anywhere}.muted{color:#486581}.mono{fo
 .workspace{display:grid;grid-template-columns:255px minmax(0,1fr);gap:16px;align-items:start}
 nav,article,.message{background:white;border:1px solid #d9e2ec;border-radius:12px;box-shadow:0 4px 14px #0f3c780a}
 article,.message{margin-bottom:18px}
-nav{position:sticky;top:14px;padding:12px;max-height:calc(100dvh - 28px);overflow:auto}
+nav{position:sticky;top:var(--review-offset,14px);padding:12px;max-height:calc(100dvh - var(--review-offset,14px) - 14px);overflow:auto}
+.review-bar{position:sticky;top:0;z-index:5;padding:12px 16px;background:white;border:1px solid #bcccdc;border-radius:12px;box-shadow:0 4px 12px #102a4310;margin-bottom:14px}
+.review-bar+.workspace{--review-offset:100px}.review-list article{scroll-margin-top:var(--review-offset,14px)}
+.review-bar .actions{justify-content:space-between;gap:8px}.review-bar output{font-size:14px;font-weight:650;white-space:pre-wrap}
+.review-bar small{display:block;margin-top:5px;font-size:12px;color:#486581}
+.review-bar [role=alert]{padding:8px;margin-top:8px;font-size:13px;max-height:18vh;overflow:auto;overflow-wrap:anywhere}
+button:disabled{opacity:.48;cursor:default}
+.review-link[data-choice=approve],article[data-choice=approve] .title-meta .pill{background:#e0f2fe;color:#075985}
+.review-link[data-choice=request_changes],article[data-choice=request_changes] .title-meta .pill{background:#ffedd5;color:#9a3412}
+button[data-choice=approve][aria-pressed=true]{background:#075985;color:white;border-color:#075985}
+button[data-choice=request_changes][aria-pressed=true]{background:#9a3412;color:white;border-color:#9a3412}
+@media(max-width:960px){.review-bar+.workspace{--review-offset:152px}.review-bar button{padding:8px;font-size:13px}.review-bar{padding:10px}}
+@media(max-height:480px){.review-bar{position:static}.review-bar+.workspace{--review-offset:14px}}
 nav strong{display:block;font-size:13px;color:#334e68;margin:0 0 8px 4px}
 .review-link{display:block;padding:9px 10px;margin:3px 0;border-radius:8px;font-size:13px;color:#102a43;text-decoration:none;overflow-wrap:anywhere;border:1px solid transparent}
 .review-link:hover{background:#f0f6ff;border-color:#d0e2ff}
@@ -266,11 +417,12 @@ def review_actions(task, form_id, values=None, *, next_pending=None):
             <label for="{form_id}-comment">审阅批注 / 退回修改意见（确认时可选；如需大幅修改逻辑可直接用人话说明并退回 Agent）</label>
             <textarea id="{form_id}-comment" name="comment" form="{form_id}" rows="3" maxlength="4000" placeholder="例如：确认无误；或退回意见：请在表级筛选补充 SEVERITY='IPD'，并将 Met Eligibility Criteria 归入 Other...">
 {comment}</textarea>
-            <p class="field-help">直接点击「确认此表标注」即按当前口径批准；如需少量微调，可先展开上方「微调常用项」或「高级明细编辑」。</p>
+            <p class="field-help">退回时请填写修改意见。最终提交前可改选、撤销选择或继续编辑，提交以最新内容为准。</p>
           </div>
           <div class="actions">
-            <button class="primary" name="decision" value="approve" form="{form_id}">确认此表标注</button>
-            <button name="decision" value="request_changes" form="{form_id}">退回给 Agent 修改</button>
+            <button type="button" data-choice="approve" aria-pressed="false">批准此表</button>
+            <button type="button" data-choice="request_changes" aria-pressed="false">退回给 Agent 修改</button>
+            <button type="button" data-choice="" disabled>撤销选择</button>
           </div>"""
     if task.get("approved_at"):
         next_btn = (
@@ -878,6 +1030,20 @@ def render_page(study_id, tasks, *, pictures=None, error=None, form_task_id=None
     approved = sum(bool(task.get("approved_at")) for task in tasks)
     changes = sum(task["state"] == "SPEC_CHANGES_REQUESTED" for task in tasks)
     banner = f'<p class="message error" role="alert">{escape(error)}</p>' if error else ""
+    review_bar = """
+  <noscript>请启用 JavaScript 后重新打开页面，才能选择和提交审阅结果。</noscript>
+  <section class="review-bar" aria-label="审阅操作">
+    <div class="actions">
+      <div><output aria-live="polite"></output>
+        <small>一键批准仅勾选未选择的表，保留退回意见。刷新或关闭会丢失未提交的内容。</small></div>
+      <div class="top-actions">
+        <button type="button" data-approve-all disabled>一键批准</button>
+        <button type="button" data-clear disabled>清空选择</button>
+        <button type="button" class="primary" data-finalize disabled>最终提交</button>
+      </div>
+    </div>
+    <div class="error" role="alert" hidden></div>
+  </section>""" if pending else ""
     pictures = pictures or {}
 
     annotated_tasks = [t for t in tasks if t.get("state") != "SPEC_CHANGED" and t.get("spec")]
@@ -907,7 +1073,7 @@ def render_page(study_id, tasks, *, pictures=None, error=None, form_task_id=None
         links.append(
             f'<a class="review-link {style}{initial_class}" href="#{task_id}">'
             f'<span class="nav-num">{number}</span>{" · " + title if title else ""}'
-            f'<small>{escape(status)}{escape(hint)}</small></a>'
+            f'<small><span>{escape(status)}</span>{escape(hint)}</small></a>'
         )
         selected.append(f'.workspace:has(article[id="{task_id}"]:target) .review-link[href="#{task_id}"]')
     selection_style = ",".join(selected) + "{outline:2px solid #2563eb;outline-offset:-2px;font-weight:600}"
@@ -940,6 +1106,6 @@ def render_page(study_id, tasks, *, pictures=None, error=None, form_task_id=None
   <div class="stats"><span class="pill waiting">待审阅 {pending}</span>
   <span class="pill done">已确认 {approved}</span><span class="pill">待修改 {changes}</span>
   <span class="pill ars">ARS 覆盖 {len(annotated_tasks)} 表</span></div>
-  {banner}{study_overview}
+  {banner}{study_overview}{review_bar}
   <div class="workspace"><nav aria-label="表格列表"><strong>表格列表（{len(tasks)}）</strong>{"".join(links)}</nav><div class="review-list">{"".join(cards)}</div></div>
 </main><script>{EDIT_SCRIPT}</script></body></html>"""

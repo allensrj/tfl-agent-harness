@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from base64 import b64encode
+from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
 import re
@@ -107,6 +108,21 @@ def approve_with_archive(project, store, task, spec_hash, actor, *, comment="", 
         target = archive_path(project, task)
         _write_existing_approval(project, store, task, target)
         return current_archive(project, task, store)
+    review = prepare_review(project, store, task, "approve", comment, revision)
+    return publish_reviews(project, store, [review], actor)[0]["shell_annotation_archive"]
+
+
+@dataclass
+class Review:
+    task: dict
+    comment: str
+    revision: dict | None
+    confirmed: dict | None = None
+
+
+def prepare_review(project, store, task, decision, comment, revision):
+    if decision == "request_changes":
+        return Review(task, comment, revision)
     load_legacy_flag_profiles(project, task)
     confirmed = {**task, "approved_at": now(), "state": "SPEC_APPROVED", "approval_feedback": comment}
     if revision:
@@ -118,38 +134,58 @@ def approve_with_archive(project, store, task, spec_hash, actor, *, comment="", 
     issues = flag_coding_errors(confirmed["spec"], confirmed["payload"]["schemas"])
     if issues:
         raise HarnessError("ANNOTATION_CODING_CONFLICT", "请先核对标注中的筛选编码。", errors=issues)
-    target = archive_path(project, confirmed)
-    prepare_target(target)
-    html = archive_html(project, confirmed, actor)
-    paths = [target]
-    if revision:
-        spec_path, obsolete = _revision_paths(project, task, revision)
-        paths.extend([spec_path, *obsolete])
-    begin_file_change(project, paths, task_id=task["id"],
-                      spec_hash=confirmed["spec_hash"], approved_at=confirmed["approved_at"])
-    try:
-        if revision:
-            _write_revision(spec_path, obsolete, revision)
-        artifact = write_archive(target, html)
-        store.approve(task["id"], spec_hash, actor, approved_at=confirmed["approved_at"],
-                      archive_sha256=artifact["sha256"], comment=comment, revision=revision,
-                      base_max_attempts=project.config["execution"]["max_attempts"])
-    finally:
-        recover_file_change(project, store)
-    return current_archive(project, confirmed, store)
+    prepare_target(archive_path(project, confirmed))
+    return Review(task, comment, revision, confirmed)
 
 
-def request_changes_with_revision(project, store, task, comment, revision):
-    if revision is None:
-        store.request_spec_changes(task["id"], task["spec_hash"], comment)
-        return
-    spec_path, obsolete = _revision_paths(project, task, revision)
-    begin_file_change(project, [spec_path, *obsolete], task_id=task["id"], spec_hash=revision["spec_hash"])
+def publish_reviews(project, store, reviews, actor):
+    """Commit all reviewed tables under one project lock, file journal and DB transaction."""
+    paths, revisions, invalidated = [], {}, set()
+    checkpoint = None
+    for review in reviews:
+        task_id = review.task["id"]
+        if review.revision:
+            spec_path, obsolete = _revision_paths(project, review.task, review.revision)
+            # Edited tables can invalidate the same study-wide bundles.
+            obsolete = [path for path in obsolete if path not in invalidated]
+            invalidated.update(obsolete)
+            revisions[task_id] = spec_path, obsolete
+            paths.extend([spec_path, *obsolete])
+            checkpoint = dict(task_id=task_id, spec_hash=review.revision["spec_hash"])
+        if review.confirmed:
+            paths.append(archive_path(project, review.confirmed))
+            checkpoint = dict(task_id=task_id, spec_hash=review.confirmed["spec_hash"],
+                              approved_at=review.confirmed["approved_at"])
+    # Every changed hash or approval timestamp becomes visible at the same SQLite commit.
+    # One such transition therefore identifies the outcome of the entire journal on restart.
+    if paths:
+        begin_file_change(project, paths, **checkpoint)
+    results = []
     try:
-        _write_revision(spec_path, obsolete, revision)
-        store.request_spec_changes(task["id"], task["spec_hash"], comment, revision=revision)
+        with store.db:
+            store.db.execute("BEGIN")
+            for review in reviews:
+                task_id, base_hash = review.task["id"], review.task["spec_hash"]
+                revision, confirmed = review.revision, review.confirmed
+                result = {"tfl_id": task_id, "spec_hash": revision["spec_hash"] if revision else base_hash}
+                if revision:
+                    _write_revision(*revisions[task_id], revision)
+                if confirmed:
+                    artifact = write_archive(archive_path(project, confirmed), archive_html(project, confirmed, actor))
+                    store.approve(task_id, base_hash, actor, approved_at=confirmed["approved_at"],
+                                  archive_sha256=artifact["sha256"], comment=review.comment, revision=revision,
+                                  base_max_attempts=project.config["execution"]["max_attempts"])
+                    result["shell_annotation_archive"] = current_archive(project, confirmed, store)
+                else:
+                    store.request_spec_changes(task_id, base_hash, review.comment, revision=revision)
+                results.append({**result, "state": store.task(task_id)["state"]})
+    except HarnessError as error:
+        error.details["tfl_id"] = task_id
+        raise
     finally:
-        recover_file_change(project, store)
+        if paths:
+            recover_file_change(project, store)
+    return results
 
 
 def backfill_approval_archives(project, store, snapshot):

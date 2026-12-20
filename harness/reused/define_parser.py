@@ -282,6 +282,8 @@ def parse_define(xml_path: str | Path) -> dict[str, Any]:
             definition = dict(item_defs.get(item_oid, {"name": item_oid}))
             definition["oid"] = item_oid
             definition["mandatory"] = item_ref.get("Mandatory", "")
+            if item_ref.get("KeySequence"):
+                definition["key_sequence"] = item_ref.get("KeySequence")
             method_oid = item_ref.get("MethodOID")
             if method_oid and methods.get(method_oid):
                 definition["derivation"] = methods[method_oid]

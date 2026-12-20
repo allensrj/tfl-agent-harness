@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import math
 import re
-import shutil
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 
-from .common import HarnessError, atomic_json, digest, file_hash, read_json, safe_id
+from .common import HarnessError, atomic_json, atomic_text, digest, file_hash, read_json, safe_id
+from .input_dependencies import can_retain_approval, changed_variables
+from .input_quality import inspect_dataset, key_columns, quality_report, render_report
+from .snapshots import freeze_inputs, snapshot_root
 from .project import Project
 from .reused.tracker_reader import header_key
 from .shell_artifacts import write_shell_artifacts
@@ -57,7 +60,7 @@ CATALOG_FIELDS = {"parameters": ("PARAMCD", "PARAM"), "visits": ("AVISITN", "AVI
 _PARAM_CAT_VALUE_COLS = ("AVALC", "BASEC")
 _PROFILE_VERSION = 4
 # Bump for semantic changes to source/row parsing. SHELL_LAYOUT_VERSION is layout-only.
-_PARSER_VERSION = "pi-tfl-v4"
+_PARSER_VERSION = "pi-tfl-v5"
 _NARRATIVE_PARAMETER_RE = re.compile(r"(?:NOTE|COMM|SPEC|TEXT|DESC|REAS|FREE|NARR|OTHER|VERBATIM|TERM)", re.I)
 _IDENTIFYING_VALUE_RE = re.compile(
     r"\d{2,}(?:[-/.:]\d+)+|\b[A-Z0-9]+(?:[-_][A-Z0-9]+){2,}\b|\b[A-Z_-]*\d+[A-Z0-9_-]*\b", re.I,
@@ -178,13 +181,17 @@ def dataset_reader(path):
     return pyreadstat.read_sas7bdat if path.suffix.lower() == ".sas7bdat" else pyreadstat.read_xport
 
 
-def dataset_schema(path: Path, source_sha256: str, *, codelist_vars: set[str] | dict[str, set[str]] | None = None) -> dict:
+def dataset_schema(path: Path, source_sha256: str, *, definition=None, codelist_vars: set[str] | dict[str, set[str]] | None = None) -> dict:
     reader = dataset_reader(path)
     _, meta = reader(str(path), metadataonly=True, output_format="dict")
     columns = meta.column_names
     catalog_columns = set().union(*CATALOG_FIELDS.values()) | set(_PARAM_CAT_VALUE_COLS)
     profile_targets = {c.upper() for c in columns if _should_profile_column(c, codelist_vars)}
-    selected = [c for c in columns if c.upper() in profile_targets | catalog_columns]
+    quality_columns = set(key_columns(path.stem.upper(), definition or {}))
+    if isinstance(codelist_vars, dict):
+        quality_columns.update(codelist_vars)
+    selected = [c for c in columns if c.upper() in profile_targets | catalog_columns | quality_columns]
+    data = {}
     profiles = {}
     catalog = {}
     if selected:
@@ -194,7 +201,8 @@ def dataset_schema(path: Path, source_sha256: str, *, codelist_vars: set[str] | 
             if column.upper() not in profile_targets:
                 continue
             profiles[column] = _profile(column, values, codelist_vars)
-    return {"dataset": path.stem.upper(), "file": path.name, "row_count": meta.number_rows,
+    rows = len(next(iter(data.values()))) if data else meta.number_rows
+    schema = {"dataset": path.stem.upper(), "file": path.name, "row_count": rows,
             "sas_member": meta.table_name or path.stem.upper(), "source_sha256": source_sha256,
             "analysis_catalog": catalog, "profile_version": _PROFILE_VERSION,
             "variables": [{"name": c, "label": (meta.column_names_to_labels or {}).get(c),
@@ -202,6 +210,8 @@ def dataset_schema(path: Path, source_sha256: str, *, codelist_vars: set[str] | 
                            "format": (meta.original_variable_types or {}).get(c),
                            **({"profile": profiles[c]} if c in profiles else {})} for c in columns],
             "privacy": "No row samples; identifier and free-text values are omitted."}
+    schema["input_quality"] = inspect_dataset(schema, definition or {}, data, _is_missing_value)
+    return schema
 
 
 def load_legacy_flag_profiles(project, task):
@@ -406,66 +416,69 @@ def preprocess(project: Project, *, on_invalidate=None, require_revision=False, 
     snapshot = digest({
         "inputs": inputs, "parser_version": _PARSER_VERSION, "tracker_sheet": project.tracker_sheet,
     })
-    destination = project.state / "snapshots" / snapshot
+    root = snapshot_root(project)
+    destination = root / snapshot
+    if destination.is_symlink():
+        raise HarnessError("UNSAFE_PATH", "快照不能是符号链接。")
     artifacts = None
+    shared = 0
     if not (destination / "manifest.json").exists():
-        stage = project.state / "snapshots" / f".{snapshot}.building"
-        if stage.exists():
-            shutil.rmtree(stage)
-        stage.mkdir(parents=True)
-        for item in inputs:
-            source = project.paths[item["kind"]] / item["name"]
-            target = stage / item["kind"] / item["name"]
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
-            if file_hash(target) != item["sha256"]:
-                raise HarnessError("INPUT_CHANGED_DURING_COPY", "冻结材料时源文件变化，请重试预处理。")
-        define_file = next((stage / "define").iterdir())
-        define = parse_define(define_file)
-        define["define_file"] = str(destination / "define" / define_file.name)
-        codelist_vars_by_ds = _codelists(define)
-        data_hashes = {item["name"]: item["sha256"] for item in inputs if item["kind"] == "data"}
-        schemas = {}
-        for path in sorted((stage / "data").iterdir()):
-            name = path.stem.upper()
-            if name in schemas:
-                raise HarnessError("DUPLICATE_DATASET", f"数据集 {name} 有多个版本/格式，请选择一个。")
-            schemas[name] = dataset_schema(path, data_hashes[path.name], codelist_vars=codelist_vars_by_ds.get(name))
-        defined = {d["name"].upper() for d in define.get("datasets", []) if d.get("name")}
-        known_datasets = set(schemas) | defined
-        warnings = list(define.get("warnings", []))
-        if set(schemas) - defined:
-            warnings.append("Define 未包含数据集：" + ", ".join(sorted(set(schemas) - defined)))
-        rows = tracker_rows(next((stage / "tracker").iterdir()), project.tracker_sheet, known_datasets=known_datasets)
-        shells = parse_shell_sources(stage, inputs, known_datasets=known_datasets)
-        tasks = []
-        for i, row in enumerate(rows, start=1):
-            shell = shells.get(row["number"])
-            if not shell:
-                raise HarnessError("SHELL_NOT_FOUND", f"Tracker 编号 {row['number']} 未在 Shell 中找到。")
-            names = list(dict.fromkeys(shell["source"]["datasets"] + row["datasets"]))
-            if not names:
-                raise HarnessError("DATASET_UNSPECIFIED", f"{row['number']} 未声明 Source 数据集，请补充 Tracker。")
-            absent = set(names) - set(schemas)
-            if absent:
-                raise HarnessError("DATASET_NOT_FOUND", f"{row['number']} 缺少数据集 {sorted(absent)}。")
-            task_id = _task_id_for(i, row["number"])
-            task_define_datasets = [d for d in define["datasets"] if d["name"].upper() in names]
-            fp = _table_fingerprint(shell, row, names, data_hashes, schemas, task_define_datasets)
-            tasks.append({"id": task_id, "position": i, "number": row["number"], "category": row["category"],
-                          "datasets": names, "table_fingerprint": fp, "shell": shell, "tracker": row,
-                          "schemas": {n: schemas[n] for n in names},
-                          "define": {**define, "datasets": task_define_datasets}})
-        manifest = {"snapshot": snapshot, "parser_version": _PARSER_VERSION, "inputs": inputs,
-                    "tracker_sheet": project.tracker_sheet, "shell_layout_version": SHELL_LAYOUT_VERSION,
-                    "warnings": warnings,
-                    "tasks": tasks, "dataset_files": {n: s["file"] for n, s in schemas.items()},
-                    "untracked_shells": sorted(set(shells) - {r["number"] for r in rows})}
-        artifacts = write_shell_artifacts(stage, tasks)
-        atomic_json(stage / "manifest.json", manifest)
-        if destination.exists():
-            shutil.rmtree(destination)
-        stage.replace(destination)
+        root.mkdir(mode=0o700, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root, prefix=".building-") as temp:
+            stage = Path(temp)
+            shared = freeze_inputs(project, stage, inputs, existing)
+            define_file = next((stage / "define").iterdir())
+            define = parse_define(define_file)
+            define["define_file"] = str(destination / "define" / define_file.name)
+            codelist_vars_by_ds = _codelists(define)
+            definitions = {d["name"].upper(): d for d in define["datasets"] if d.get("name")}
+            data_hashes = {item["name"]: item["sha256"] for item in inputs if item["kind"] == "data"}
+            schemas = {}
+            for path in sorted((stage / "data").iterdir()):
+                name = path.stem.upper()
+                if name in schemas:
+                    raise HarnessError("DUPLICATE_DATASET", f"数据集 {name} 有多个版本/格式，请选择一个。")
+                schemas[name] = dataset_schema(path, data_hashes[path.name], definition=definitions.get(name),
+                                               codelist_vars=codelist_vars_by_ds.get(name))
+            defined = set(definitions)
+            known_datasets = set(schemas) | defined
+            warnings = list(define.get("warnings", []))
+            if set(schemas) - defined:
+                warnings.append("Define 未包含数据集：" + ", ".join(sorted(set(schemas) - defined)))
+            rows = tracker_rows(next((stage / "tracker").iterdir()), project.tracker_sheet, known_datasets=known_datasets)
+            shells = parse_shell_sources(stage, inputs, known_datasets=known_datasets)
+            tasks = []
+            for i, row in enumerate(rows, start=1):
+                shell = shells.get(row["number"])
+                if not shell:
+                    raise HarnessError("SHELL_NOT_FOUND", f"Tracker 编号 {row['number']} 未在 Shell 中找到。")
+                names = list(dict.fromkeys(shell["source"]["datasets"] + row["datasets"]))
+                if not names:
+                    raise HarnessError("DATASET_UNSPECIFIED", f"{row['number']} 未声明 Source 数据集，请补充 Tracker。")
+                absent = set(names) - set(schemas)
+                if absent:
+                    raise HarnessError("DATASET_NOT_FOUND", f"{row['number']} 缺少数据集 {sorted(absent)}。")
+                task_id = _task_id_for(i, row["number"])
+                task_define_datasets = [d for d in define["datasets"] if d["name"].upper() in names]
+                fp = _table_fingerprint(shell, row, names, data_hashes, schemas, task_define_datasets)
+                tasks.append({"id": task_id, "position": i, "number": row["number"], "category": row["category"],
+                              "datasets": names, "table_fingerprint": fp, "shell": shell, "tracker": row,
+                              "schemas": {n: schemas[n] for n in names},
+                              "define": {**define, "datasets": task_define_datasets}})
+            manifest = {"snapshot": snapshot, "parser_version": _PARSER_VERSION, "inputs": inputs,
+                        "tracker_sheet": project.tracker_sheet, "shell_layout_version": SHELL_LAYOUT_VERSION,
+                        "warnings": warnings,
+                        "tasks": tasks, "dataset_files": {n: s["file"] for n, s in schemas.items()},
+                        "untracked_shells": sorted(set(shells) - {r["number"] for r in rows})}
+            quality = quality_report(snapshot, schemas, definitions, manifest["untracked_shells"])
+            manifest["input_quality"] = quality["summary"]
+            atomic_json(stage / "input_quality.json", quality)
+            atomic_text(stage / "input_quality.html", render_report(quality))
+            artifacts = write_shell_artifacts(stage, tasks)
+            atomic_json(stage / "manifest.json", manifest)
+            if destination.exists():
+                raise HarnessError("SNAPSHOT_CHANGED", "目标快照缺少清单，已停止覆盖。")
+            stage.replace(destination)
     manifest = read_json(destination / "manifest.json")
     if manifest.get("shell_layout_version") != SHELL_LAYOUT_VERSION:
         # Same frozen documents and approval hashes. Only rederive the Shell contract.
@@ -488,6 +501,7 @@ def preprocess(project: Project, *, on_invalidate=None, require_revision=False, 
     invalidated_ids: list[str] = []
     changed_dependencies: dict[str, list[str]] = {}
     removed_ids: list[str] = []
+    retained_approvals, variable_changes, comparison_cache = {}, {}, {}
     try:
         with_store.recover()
         new_by_id = {t["id"]: t for t in manifest["tasks"]}
@@ -506,15 +520,25 @@ def preprocess(project: Project, *, on_invalidate=None, require_revision=False, 
                     changed_dependencies[old_task["id"]] = ["removed"]
                 else:
                     changed_dependencies[old_task["id"]] = Store._diff_components(old_task.get("payload") or {}, incoming)
-                if on_invalidate:
-                    on_invalidate(old_task["id"])
-        with_store.replace_tasks(snapshot, manifest["tasks"])
+                    if "datasets" in changed_dependencies[old_task["id"]]:
+                        delta = changed_variables(project, old_task, incoming, snapshot, comparison_cache)
+                        variable_changes[old_task["id"]] = delta
+                        if can_retain_approval(old_task, incoming, changed_dependencies[old_task["id"]], delta):
+                            retained_approvals[old_task["id"]] = delta
+        if on_invalidate:
+            for task_id in invalidated_ids:
+                on_invalidate(task_id)
+        with_store.replace_tasks(snapshot, manifest["tasks"], retained_approvals=retained_approvals)
     finally:
         with_store.close()
     atomic_json(project.state / "current.json", {"snapshot": snapshot})
     return {"snapshot": snapshot, "previous_snapshot": existing["snapshot"] if existing else None,
+            "input_quality": {**manifest["input_quality"], "report": str(destination / "input_quality.json"),
+                              "html": str(destination / "input_quality.html")},
+            "shared_input_bytes": shared,
             "warnings": manifest.get("warnings", []), "changed_inputs": changes,
-            "changed_dependencies": changed_dependencies,
+            "changed_dependencies": changed_dependencies, "changed_variables": variable_changes,
+            "retained_approvals_requiring_rerun": list(retained_approvals),
             "preserved_tasks": preserved_ids, "invalidated_tasks": invalidated_ids,
             **({"removed_tasks": removed_ids} if removed_ids else {}),
             "tasks": [{k: t[k] for k in ("id", "number", "category", "datasets")} for t in manifest["tasks"]],

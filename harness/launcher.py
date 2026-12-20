@@ -37,6 +37,7 @@ from typing import Any
 import yaml
 
 from adapters.codex.prepare_study import sync_managed_skill
+from .common import HarnessError
 
 HARNESS_ROOT = Path(__file__).resolve().parents[1]
 CANONICAL_SKILL = HARNESS_ROOT / "skills" / "tfl-workflow"
@@ -134,6 +135,7 @@ _CLAUDE_GUARD_MATCHER = "Bash|Read|Edit|Write|MultiEdit|Glob|Grep|NotebookEdit"
 
 _OPENCODE_BASH_DENY_RULES = {
     "*extend_attempts.py*": "deny",
+    "*manage_snapshots.py*": "deny",
     "*approve_spec*": "deny",
     "*approve-spec*": "deny",
     "*harness.cli*": "deny",
@@ -707,7 +709,17 @@ def prepare_for_agent(
         raise ValueError(f"不支持的 Agent：{agent}。支持：{', '.join(ALL_CANONICAL_AGENTS)}")
 
     study = _resolve_study_dir(study_dir)
+    from .project import Project
+    project = Project(study, require_config=False)
     _ensure_draft_dirs(study)
+
+    isolation = {}
+    if canonical in {"dsh", "opencode", "generic"}:
+        isolation = {
+            "guard_command": _guard_command(canonical, study=study),
+            "isolation_notice": "MCP 仅限制工具请求。真实研究请使用 --isolate-host 启动前台 CLI，"
+                                "或由宿主禁止直读数据和 .tfl 目录。独立运行的桌面进程不继承 CLI 隔离。",
+        }
 
     if canonical == "pi":
         return {
@@ -789,7 +801,7 @@ def prepare_for_agent(
             launch_cmd = [dsh_bin, "--profile", dsh_profile, "--patch", str(patch_path)] if dsh_bin else None
 
         return {
-            "agent": "dsh",
+            "agent": "dsh", **isolation,
             "study_root": str(study),
             "dsh_profile": dsh_profile,
             "patch_file": str(patch_path),
@@ -832,9 +844,17 @@ def prepare_for_agent(
         bash_perms = perm_section.get("bash")
         if not isinstance(bash_perms, dict):
             bash_perms = {}
-        for pattern, effect in _OPENCODE_BASH_DENY_RULES.items():
-            bash_perms.setdefault(pattern, effect)
-        perm_section["bash"] = bash_perms
+        # Use native file tools for drafts and MCP for execution. Scope searches to avoid raw input scans.
+        perm_section["bash"] = {**bash_perms, **_OPENCODE_BASH_DENY_RULES, "*": "deny"}
+        for tool in ("grep", "glob", "external_directory"):
+            perm_section[tool] = "deny"
+        reads = perm_section.get("read", {})
+        reads = dict(reads) if isinstance(reads, dict) else {"*": reads}
+        for folder in {study / "data", project.paths["data"], project.state}:
+            for prefix in [str(folder), *([str(folder.relative_to(study))] if folder.is_relative_to(study) else [])]:
+                reads[prefix + "/**"] = "deny"
+        perm_section["read"] = reads
+        perm_section["edit"] = {"*": "deny", "work/R/**": "allow", "work/SAS/**": "allow"}
         _atomic_write_text(opencode_json, json.dumps(existing, ensure_ascii=False, indent=2) + "\n")
         oc_skill = sync_managed_skill(study / ".opencode" / "skills" / "tfl-workflow", force=force_skill)
         agents_skill = sync_managed_skill(study / ".agents" / "skills" / "tfl-workflow", force=force_skill)
@@ -844,7 +864,7 @@ def prepare_for_agent(
             global_skill = str(sync_managed_skill(Path.home() / ".config" / "opencode" / "skills" / "tfl-workflow", force=force_skill))
         oc_bin = shutil.which("opencode")
         return {
-            "agent": "opencode",
+            "agent": "opencode", **isolation,
             "study_root": str(study),
             "project_mcp_json": str(opencode_json),
             "skill_dirs": [str(oc_skill), str(agents_skill)],
@@ -1320,7 +1340,7 @@ def prepare_for_agent(
     agents_skill = sync_managed_skill(study / ".agents" / "skills" / "tfl-workflow", force=force_skill)
     agents_md, created_md = _ensure_study_agents_md(study)
     return {
-        "agent": "generic",
+        "agent": "generic", **isolation,
         "study_root": str(study),
         "project_mcp_json": str(mcp_file),
         "skill_dirs": [str(agents_skill)],
@@ -1400,6 +1420,7 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument("study", nargs="?", help="研究目录路径（如 ../project-test2 或 examples/demo1；使用 --unregister-workbuddy-mcp 时可省略）")
+    parser.add_argument("--isolate-host", action="store_true", help="为前台 MCP CLI 隔离原始数据和内部状态，-- 后可指定完整宿主命令")
     parser.add_argument("--prepare-only", action="store_true", help="仅准备研究目录配置与 Skill，不自动拉起宿主程序")
     parser.add_argument("--no-open-browser", action="store_true", help="启动审阅页时不自动拉起系统浏览器")
     parser.add_argument("--dsh-profile", default="desktop", help="仅 dsh：指定模式（desktop[默认] 或 web / headless）")
@@ -1410,6 +1431,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--install-global", action="store_true", help="同时将配置/Plugin/Skill 安装到用户全局目录")
     parser.add_argument("--force-skill", action="store_true", help="忽略已有非受管 skill 目录检查")
     args, extra_args = parser.parse_known_args(argv)
+    if args.isolate_host and args.prepare_only:
+        parser.error("--isolate-host 需要启动前台 CLI，不能与 --prepare-only 合用。")
+    if args.isolate_host and AGENT_ALIASES.get(args.agent) == "pi":
+        parser.error("Pi 原生扩展使用独立工具护栏，不使用 stdio 隔离模式。")
     if extra_args and extra_args[0] == "--":
         extra_args = extra_args[1:]
 
@@ -1440,13 +1465,21 @@ def main(argv: list[str] | None = None) -> int:
             install_global=args.install_global,
             force_skill=args.force_skill,
         )
-    except (FileNotFoundError, ValueError, OSError) as exc:
+    except (FileNotFoundError, ValueError, OSError, HarnessError) as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 1
 
     print(json.dumps(info, ensure_ascii=False, indent=2))
     if args.prepare_only:
         return 0
+    if args.isolate_host:
+        from .isolated_host import run_isolated
+        try:
+            return run_isolated(info["study_root"], info["agent"], extra_args or info.get("launch_command"),
+                                open_browser=not args.no_open_browser)
+        except (ValueError, OSError, HarnessError) as exc:
+            print(f"隔离启动失败：{exc}", file=sys.stderr)
+            return 1
     return launch_agent(info, extra_args=extra_args)
 
 

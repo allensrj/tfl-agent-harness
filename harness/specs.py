@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 
 from .common import HarnessError
+from .input_dependencies import dependency_errors
+from .input_quality import ISSUE_LABELS, literal_conflict
 
 
 PDF_ORIENTATION = "landscape"
@@ -45,6 +47,11 @@ def shell_for_display(shell, display):
 
 
 def _check_value_against_profile(ds: str, variable: str, values: list, field: dict, errors: list[str]) -> None:
+    for value in values:
+        if problem := literal_conflict(field, value):
+            message = f"{ds}.{variable} {problem}。"
+            if message not in errors:
+                errors.append(message)
     profile = field.get("profile")
     if not isinstance(profile, dict) or profile.get("values_omitted") or profile.get("truncated"):
         return
@@ -53,7 +60,8 @@ def _check_value_against_profile(ds: str, variable: str, values: list, field: di
         return
     levels_by_cf = {str(lvl).strip().casefold(): str(lvl) for lvl in levels if lvl != "<MISSING>"}
     for value in values:
-        if not isinstance(value, str) or value in levels:
+        if (not isinstance(value, str) or value in levels
+                or (field.get("code_variants") and value in field.get("controlled_codes", []))):
             continue
         cf = value.strip().casefold()
         # Catch case-only mismatch (e.g. "severe" vs "SEVERE") or known synonym (Y/Yes, N/No, M/Male, F/Female).
@@ -87,6 +95,28 @@ def flag_coding_errors(spec, schemas):
                 if field.get("name") == var:
                     _check_value_against_profile(ds, var, vals, field, errors)
                     break
+
+    qc = analysis.get("qc_rules")
+    cohorts = qc.get("cohorts") if isinstance(qc, dict) else None
+    for cohort in cohorts.values() if isinstance(cohorts, dict) else ():
+        if not isinstance(cohort, dict) or not isinstance(cohort.get("filters"), dict):
+            continue
+        ds = cohort.get("dataset")
+        if not isinstance(ds, str):
+            continue
+        insensitive = cohort.get("case_insensitive_filters")
+        for field in schemas.get(ds, {}).get("variables", []):
+            var = field["name"]
+            vals = cohort["filters"].get(var)
+            if not isinstance(vals, list):
+                continue
+            if isinstance(insensitive, list) and var in insensitive:
+                for val in vals:
+                    if isinstance(val, str) and (problem := literal_conflict(
+                            field, val.strip().upper(), (str.strip, str.upper))):
+                        errors.append(f"{ds}.{var} {problem}。")
+            else:
+                _check_value_against_profile(ds, var, vals, field, errors)
 
     # 2. Check all structured equality and membership conditions in filter_variables and row_definitions
     for section in ("filter_variables", "row_definitions"):
@@ -266,6 +296,11 @@ def annotation_warnings(spec, schemas, task: dict | None = None) -> list[str]:
     if not isinstance(spec, dict):
         return []
     warnings: list[str] = []
+    for dataset, schema in (schemas or {}).items():
+        issues = schema.get("input_quality", {}).get("issues", [])
+        if issues:
+            codes = [ISSUE_LABELS.get(i["code"], i["code"]) + " " + ",".join(i["variables"]) for i in issues[:8]]
+            warnings.append(f"{dataset} 输入质量提示（共 {len(issues)} 项）：" + "，".join(codes))
     # Include annotation_schema warnings (e.g., expr escape hatch notices)
     validation = validate_annotation(spec, fields=set(spec))
     warnings.extend(validation.warnings)
@@ -451,6 +486,7 @@ def validate_spec(spec: dict, task: dict, *, prior_spec: dict | None = None, str
         subject = analysis.get("subject_key")
         if isinstance(subject, str) and subject not in columns:
             errors.append(f"{dataset} 不存在受试者键 {subject}。")
+    errors.extend(dependency_errors(spec, task["schemas"]))
     errors.extend(flag_coding_errors(spec, task["schemas"]))
     if not isinstance(display.get("title"), str) or not display["title"].strip():
         errors.append("display.title 必填。")

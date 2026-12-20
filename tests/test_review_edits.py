@@ -1,17 +1,20 @@
 import json
 from contextlib import closing
+from copy import deepcopy
 from html.parser import HTMLParser
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import pytest
+from docx import Document
 
 from harness.common import file_hash, read_json
 from harness.project import Project
-from harness.review import handler_for
+from harness.review import handler_for, start_review_server
+from harness.store import Store
 from harness.service import dispatch
 from scripts.create_demo import create_demo
 
@@ -280,3 +283,102 @@ def test_second_browser_tab_cannot_reuse_the_replaced_version(localhost_review):
     assert task["state"] == "SPEC_CHANGES_REQUESTED"
     assert task["spec"]["table_summary"] == first_tab["edit.table_summary"]
     assert task["spec_review_feedback"] == first_tab["comment"] and task["shell_annotation_archive"] is None
+
+
+def two_pending_tables(tmp_path):
+    root = create_demo(tmp_path / "study")
+    shell = root / "shell/shell.docx"
+    doc = Document(shell)
+    for block in list(doc.iter_inner_content()):
+        doc.element.body.sectPr.addprevious(deepcopy(block._element))
+    doc.paragraphs[3].text = "Table 14.1.2 Demographics - Age by treatment"
+    doc.save(shell)
+    with (root / "tracker/tracker.csv").open("a") as tracker:
+        tracker.write("14.1.2,Demographics - Age by treatment,ADSL,demography\n")
+    dispatch(str(root), "preprocess", {})
+    spec = read_json(root / "demo-shell_annotation.json")
+    for task_id in (spec["tfl_id"], "02_14_1_2"):
+        dispatch(str(root), "save-spec", {"tfl_id": task_id, "spec": {**spec, "tfl_id": task_id}})
+    return Project(root)
+
+
+@pytest.fixture
+def batch_review(tmp_path):
+    project = two_pending_tables(tmp_path)
+    server, info = start_review_server(project, {})
+    url = urlsplit(info["review_url"])
+
+    def request(forms=None):
+        with closing(HTTPConnection(url.hostname, url.port, timeout=5)) as connection:
+            connection.request("GET" if forms is None else "POST", url.path,
+                               body=None if forms is None else json.dumps(forms),
+                               headers={"Content-Type": "application/json", "Origin": f"http://{url.netloc}"})
+            response = connection.getresponse()
+            return response.status, response.read().decode()
+
+    try:
+        status, html = request()
+        assert status == 200 and "一键批准" in html and "最终提交" in html
+        assert 'name="decision"' not in html and html.count('data-choice="approve"') == 2
+        parser = FormControls()
+        parser.feed(html)
+        first, second = parser.forms.values()
+        yield project, request, dict(first, decision="approve"), dict(second, decision="approve")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_final_review_validates_all_choices_and_saves_latest_edits(batch_review):
+    project, request, first, second = batch_review
+    first["edit.table_summary"] = "Final reviewed summary"
+    second.update(decision="request_changes", comment="  ")
+    assert request([first, first])[0] == 422
+    assert request([first, dict(second, task_id="unlisted")])[0] == 400
+    assert request([first, dict(second, edit_version=first["edit_version"])])[0] == 409
+    status, body = request([first, second])
+    assert status == 422 and json.loads(body)["task_id"] == second["task_id"]
+    with closing(Store(project.state)) as store:
+        assert all(t["state"] == "SPEC_READY" for t in store.tasks())
+    assert not list(project.paths["shell_annotation"].glob("*.html"))
+
+    second.update(comment="Please check population.")
+    assert request([first, second])[0] == 200
+    assert request([first, second])[0] == 409
+    with closing(Store(project.state)) as store:
+        approved, returned = store.tasks()
+        assert approved["state"] == "SPEC_APPROVED"
+        assert approved["spec"]["table_summary"] == first["edit.table_summary"]
+        assert store.spec_review_feedback(returned) == second["comment"]
+    assert len(list(project.paths["shell_annotation"].glob("*.html"))) == 1
+    assert "<form" not in request()[1]
+
+
+def test_final_review_rolls_back_files_and_events_on_second_failure(batch_review, monkeypatch):
+    project, request, first, second = batch_review
+    from harness.publication import bundle_path
+    bundle = bundle_path(project, "r")
+    bundle.parent.mkdir(parents=True, exist_ok=True)
+    bundle.write_bytes(b"prior bundle")
+    first["edit.table_summary"] = "First revised summary"
+    second["edit.table_summary"] = "Second revised summary"
+    before = set((project.state / "shell_annotations").glob("*.json"))
+    approve = Store.approve
+
+    def failure(store, task_id, *args, **kwargs):
+        approve(store, task_id, *args, **kwargs)
+        if task_id == second["task_id"]:
+            raise OSError("simulated failure after approving second table")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Store, "approve", failure)
+        assert request([first, second])[0] == 503
+    assert bundle.read_bytes() == b"prior bundle"
+    assert not list(project.paths["shell_annotation"].glob("*.html"))
+    assert set((project.state / "shell_annotations").glob("*.json")) == before
+    with closing(Store(project.state)) as store:
+        assert all(t["state"] == "SPEC_READY" for t in store.tasks())
+        assert not store.db.execute("SELECT 1 FROM event WHERE kind='spec_confirmed_by_user'").fetchone()
+    assert request([first, second])[0] == 200
+    assert len(list(project.paths["shell_annotation"].glob("*.html"))) == 2
+    assert not bundle.exists()

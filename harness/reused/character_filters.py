@@ -1,6 +1,8 @@
 """Check literal category comparisons in comment-stripped R and SAS, never source records."""
 import re
 
+from ..input_quality import literal_conflict
+
 
 ANNOTATION_RULE = (
     "Shell 行名只用于展示。按变量目录、Define 和编程说明确认筛选编码，不能把译文当编码。"
@@ -202,7 +204,13 @@ def _comparisons(code, language, names):
 def character_filter_issues(code, task_payload, language):
     sas = language == "sas"
     observed, unknown, strict = _catalogs(task_payload, sas)
-    names = unknown | observed.keys()
+    fields = {}
+    for schema in (task_payload or {}).get("schemas", {}).values():
+        for field in schema.get("variables", ()):
+            key = field["name"].upper() if sas else field["name"]
+            fields.setdefault(key, []).append(field)
+    controlled = {k: fs[0] for k, fs in fields.items() if len(fs) == 1 and fs[0].get("controlled_codes")}
+    names = unknown | observed.keys() | controlled.keys()
     if not names:
         return []
     issues = []
@@ -226,7 +234,12 @@ def character_filter_issues(code, task_payload, language):
         fold = next((t for t in reversed(transforms) if t in (str.upper, str.lower)), None)
         category = "character_filter"
         severity = "error"
-        if value in levels:
+        conflict = literal_conflict(controlled.get(name, {}), value, transforms)
+        if conflict:
+            message = f"{name} {conflict}。"
+        elif controlled.get(name, {}).get("code_variants") and not (fold and str.strip in transforms):
+            message = f"{name} 实际取值与 Define 大小写或空格不一致，须明确核对并统一筛选口径。"
+        elif value in levels:
             if not variants:
                 continue
             severity = "warning"

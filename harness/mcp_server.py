@@ -155,7 +155,7 @@ def _tool_definitions(*, include_project_root: bool) -> list[dict[str, Any]]:
         },
         {
             "name": "tfl_preprocess",
-            "description": "冻结四类输入快照并解析 Tracker、Shell DOCX、Define-XML 与 ADaM，生成逐表任务、Shell JSON 与 Shell PNG。输入变更时先核对哈希再传 accepted_input_revision。",
+            "description": "冻结四类输入快照并解析 Tracker、Shell DOCX、Define-XML 与 ADaM，生成输入质量报告、逐表任务、Shell JSON 与 Shell PNG。返回 changed_variables 和需重跑的 retained_approvals_requiring_rerun。输入变更时先核对哈希再传 accepted_input_revision。",
             "inputSchema": {
                 "type": "object",
                 "properties": with_root({
@@ -564,6 +564,9 @@ class TflMcpServer:
             op = "init" if action == "configure" else str(action or "")
             if op not in {"status", "init", "doctor"}:
                 return self._tool_result({"ok": False, "error": {"code": "INVALID_REQUEST", "message": "tfl_project.action 必须为 status / init / configure / doctor。"}})
+            if op == "init" and os.environ.get("TFL_LOCK_INPUTS") == "1":
+                return self._tool_result({"ok": False, "error": {"code": "INPUTS_LOCKED",
+                    "message": "隔离期间不能修改项目配置，请由研究方在启动前准备好研究目录。"}})
             payload = {k: v for k, v in args.items() if k != "action"}
             resp = self._call_core(project_root, op, payload)
             if resp.get("ok"):
@@ -899,6 +902,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="启动审阅页时自动尝试打开系统浏览器（亦可通过环境变量 TFL_OPEN_BROWSER=1/0 控制）")
     parser.add_argument("--draft-only", action="store_true", help="子 Agent 仅可查询，不可提交、审批或合并")
     args = parser.parse_args(argv)
+    if channel := os.environ.get("TFL_STDIO_SOCKET"):
+        if args.draft_only or not args.study or str(Path(args.study).resolve()) != os.environ.get("TFL_SOCKET_STUDY"):
+            parser.error("隔离连接必须使用本次启动的研究和权限。")
+        from .isolated_host import relay
+        return relay(channel)
     server = TflMcpServer(
         locked_study=args.study,
         default_study=args.default_study,

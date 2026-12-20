@@ -58,6 +58,12 @@ description: 从 ADaM、Tracker、Define-XML 和 TFL Shell 生成经过自动化
 
 ---
 
+### 输入质量与变量变更
+
+- 预处理后汇报 `input_quality` 摘要及 HTML 报告路径，标注前核对各表的质量提示。编码、展示标签、大小写及空格不一致时先核实，不猜测映射或合并规则。禁止自行执行历史快照清理。
+- 能列全依赖时，在标注中给出 `analysis.input_variables`，按数据集列出所有连接键、人群、治疗、筛选、排序、统计、派生及独立 QC 所需的真实列名。例子为 `{"ADSL":["USUBJID","SAFFL","TRT01A","AGE"]}`。无法列全时省略，沿用整文件失效策略。
+- 核对 `changed_variables`。对 `retained_approvals_requiring_rerun` 中的表读取已有批准版本，在授权范围内重新提交程序和收尾。即使保留审批，也不得直接沿用旧结果。
+
 ## 3. 编写 `shell_annotation` 与人工审阅（ARS 驱动）
 
 ### 3.1 读取单表上下文
@@ -94,7 +100,7 @@ description: 从 ADaM、Tracker、Define-XML 和 TFL Shell 生成经过自动化
 ### 3.3 打开本机 ARS 审阅页与导出 ARS JSON
 - 保存本轮待审表的标注后，调用一次 `tfl_confirm_shell_annotation()`（省略 `tfl_id` 可把全部待审表集中到同一页面；传 `mode="approved"` 可查询既有离线批准 HTML 存档）。
 - 审阅页底层由 **CDISC ARS v1.0** 驱动，顶部展示按人话呈现的「批注式表壳对照（Annotated Shell）」，支持内联轻编辑或带意见退回，并提供单表及整研究 ARS JSON 导出。
-- 收到 `WAITING_HUMAN` 时把 `review_url` 给研究方并**结束本轮**，等待研究方在浏览器确认或退回后回复「继续」。
+- 收到 `WAITING_HUMAN` 时把 `review_url` 给研究方并**结束本轮**，等待研究方在浏览器点击「最终提交」后回复「继续」。逐表选择或「一键批准」仅在本页暂存，提交前可改选、撤销或继续编辑。「一键批准」保留已选退回的表。
 - 恢复时重新调用 `tfl_task(action="get")` 获取最新 `shell_annotation_hash`、`shell_annotation_approval_feedback` 或 `shell_annotation_review_feedback`。
 - 如研究方需要机器可读的 CDISC ARS v1.0 ARM 元数据用于审阅或下游 QC，可调用 `tfl_ars(tfl_id=...)`。
 

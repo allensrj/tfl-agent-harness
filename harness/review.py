@@ -43,11 +43,23 @@ DISPLAY_BOOL_FIELDS = ("allow_all_zero", "check_subject_counts", "check_group_to
 ROW_FIELD = re.compile(r"edit\.([a-z_]+)\.(0|[1-9]\d{0,4})\.([a-z_]+)")
 MAX_FORM_BYTES = 2 * 1024 * 1024
 MAX_FORM_FIELDS = 20_000
+MAX_BATCH_BYTES = 16 * 1024 * 1024
 REVIEW_SERVER_STATE_FILE = "review_server.json"
 CONTROL_SHUTDOWN_PATH = "/_control/shutdown"
 DEFAULT_DETACHED_IDLE_TIMEOUT_SEC = 1800.0
 DEFAULT_DETACHED_COMPLETE_GRACE_SEC = 30.0
 DETACHED_STARTUP_TIMEOUT_SEC = 10.0
+
+
+def _review_form(pairs):
+    form = {}
+    for key, value in pairs:
+        if key in form or not isinstance(value, str):
+            raise ValueError
+        form[key] = value.replace("\r\n", "\n")
+    if len(form) > MAX_FORM_FIELDS or len(canonical(form).encode()) > MAX_FORM_BYTES:
+        raise ValueError
+    return form
 
 
 def review_edits(form):
@@ -212,7 +224,7 @@ def handler_for(
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Security-Policy",
                              "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; "
-                             f"script-src {EDIT_SCRIPT_CSP}; form-action 'self'; frame-ancestors 'none'")
+                             f"script-src {EDIT_SCRIPT_CSP}; connect-src 'self'; form-action 'self'; frame-ancestors 'none'")
             # Preserve Origin on same-origin form POSTs and omit referrers to other sites.
             self.send_header("Referrer-Policy", "same-origin")
             self.send_header("Cache-Control", "no-store")
@@ -220,6 +232,13 @@ def handler_for(
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def do_HEAD(self):
+            if self.valid_path():
+                touch_activity()
+                self.send_response(204)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
 
         def do_GET(self):
             if self.headers.get("Host") != host:
@@ -290,6 +309,15 @@ def handler_for(
             self.end_headers()
             self.wfile.write(body)
 
+        def review_response(self, status, **data):
+            body = canonical(data).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_POST(self):
             if (
                 control_token
@@ -316,12 +344,13 @@ def handler_for(
             if self.headers.get("Origin") != origin:
                 self.send_error(403)
                 return
-            if self.headers.get_content_type() != "application/x-www-form-urlencoded":
+            batch = self.headers.get_content_type() == "application/json"
+            if not batch and self.headers.get_content_type() != "application/x-www-form-urlencoded":
                 self.send_error(415)
                 return
             try:
                 size = int(self.headers.get("Content-Length", "0"))
-                if size > MAX_FORM_BYTES:
+                if size > (MAX_BATCH_BYTES if batch else MAX_FORM_BYTES):
                     self.send_error(413)
                     return
                 if size <= 0:
@@ -329,53 +358,75 @@ def handler_for(
                 raw = self.rfile.read(size)
                 if len(raw) != size:
                     raise ValueError
-                fields = parse_qs(raw.decode("utf-8"), max_num_fields=MAX_FORM_FIELDS, errors="strict",
-                                  strict_parsing=True, keep_blank_values=True)
-                if any(len(values) != 1 for values in fields.values()):
-                    raise ValueError
-                form = {key: values[0].replace("\r\n", "\n") for key, values in fields.items()}
-                task_id = form["task_id"]
-                decision = form["decision"]
+                if batch:
+                    forms = json.loads(raw.decode("utf-8"), object_pairs_hook=_review_form)
+                    if not isinstance(forms, list) or not forms or len(forms) > len(selection):
+                        raise ValueError
+                else:
+                    fields = parse_qs(raw.decode("utf-8"), max_num_fields=MAX_FORM_FIELDS, errors="strict",
+                                      strict_parsing=True, keep_blank_values=True)
+                    if any(len(values) != 1 for values in fields.values()):
+                        raise ValueError
+                    forms = [{key: values[0].replace("\r\n", "\n") for key, values in fields.items()}]
                 with selection_lock:
-                    spec_hash = selection[task_id]
-            except (ValueError, KeyError):
+                    allowed = dict(selection)
+                if any(not isinstance(form, dict) or form.get("task_id") not in allowed
+                       or "decision" not in form for form in forms):
+                    raise ValueError
+            except (ValueError, RecursionError):
                 self.send_error(400)
                 return
             try:
-                if "edit_fields" in form and not hmac.compare_digest(
-                    form.get("edit_version", "").encode(), edit_version(task_id, spec_hash).encode()
-                ):
-                    raise HarnessError("SPEC_CHANGED", "当前表单对应的标注已变化，请刷新审阅页后再提交。")
-                edits = review_edits(form)
-                result = dispatch(str(project.root), "review-spec", {
-                    "tfl_id": task_id, "spec_hash": spec_hash,
-                    "decision": decision, "comment": form.get("comment", ""),
-                    **({"edits": edits} if edits is not None else {}),
-                })
+                reviews = []
+                for form in forms:
+                    task_id = form["task_id"]
+                    spec_hash = allowed[task_id]
+                    if (batch or "edit_fields" in form) and not hmac.compare_digest(
+                        form.get("edit_version", "").encode(), edit_version(task_id, spec_hash).encode()
+                    ):
+                        raise HarnessError("SPEC_CHANGED", "当前表单对应的标注已变化，请刷新审阅页后再提交。")
+                    edits = review_edits(form)
+                    reviews.append({"tfl_id": task_id, "spec_hash": spec_hash,
+                                    "decision": form["decision"], "comment": form.get("comment", ""),
+                                    **({"edits": edits} if edits is not None else {})})
+                result = dispatch(str(project.root), "review-spec", {"reviews": reviews} if batch else reviews[0])
             except HarnessError as error:
                 if error.code in {"COMMENT_REQUIRED", "COMMENT_INVALID", "REVIEW_FORM_INVALID",
                                   "SPEC_INVALID", "SHELL_ANNOTATION_INVALID", "INVALID_DECISION",
                                   "ANNOTATION_CODING_CONFLICT", "SHELL_ROW_COVERAGE",
                                   "TREATMENT_SELECTION_INVALID", "QC_RULE_CONFLICT", "QC_RULE_INVALID"}:
-                    self.page(422, error.message, form_task_id=task_id, form_values=form,
-                              form_errors=error.details.get("errors", ()))
+                    status = 422
                 elif error.code in {"PROJECT_BUSY", "ANNOTATION_ARCHIVE_WRITE_FAILED"}:
-                    self.page(503, error.message, form_task_id=task_id, form_values=form)
+                    status = 503
                 else:
-                    self.page(409, error.message, form_task_id=task_id)
+                    status = 409
+                errors = error.details.get("errors", ())
+                if batch:
+                    self.review_response(status, task_id=error.details.get("tfl_id", task_id),
+                                         message=error.message, errors=errors)
+                else:
+                    self.page(status, error.message, form_task_id=task_id,
+                              form_values=None if status == 409 else form, form_errors=errors)
                 return
             except OSError:
-                self.page(503, "暂时无法保存标注，请检查研究目录后重试。",
-                          form_task_id=task_id, form_values=form)
+                message = "暂时无法保存标注，请检查研究目录后重试。"
+                if batch:
+                    self.review_response(503, message=message)
+                else:
+                    self.page(503, message, form_task_id=task_id, form_values=form)
                 return
             with selection_lock:
-                selection[task_id] = result["spec_hash"]
+                for item in result["reviews"] if batch else [result]:
+                    selection[item["tfl_id"]] = item["spec_hash"]
                 updated_selection = dict(selection)
             if on_decision is not None:
                 try:
                     on_decision(updated_selection)
                 except Exception:
                     pass
+            if batch:
+                self.review_response(200, ok=True)
+                return
             self.send_response(303)
             self.send_header("Location", path + "#" + task_id)
             self.send_header("Cache-Control", "no-store")
@@ -410,7 +461,8 @@ def prepare_review_session(project, payload):
         "state": "WAITING_HUMAN" if counts["SPEC_READY"] else review_state.replace("SPEC_", "SHELL_ANNOTATION_"),
         "pending": counts["SPEC_READY"],
         "tfl_ids": list(selection),
-        "message": "请在浏览器审阅。处理完后回到对话输入「继续」。",
+        "message": ("请在浏览器审阅，点击「最终提交」后回到对话输入「继续」。"
+                    if counts["SPEC_READY"] else "请在浏览器查看已处理的标注。"),
     }
     return selection, info
 

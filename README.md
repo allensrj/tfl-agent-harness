@@ -60,7 +60,7 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 
 ## 各 Coding Agent 统一启动方式
 
-所有 Agent 使用**完全一致的启动命令** `./start.sh <agent> <研究目录> [选项]`，全部 12 款目标宿主均提供**完整级适配**（原生 MCP 配置 + 长超时 + 本地受管 Skill + 宿主原生指令文件 + 跨宿主单研究/防直读 `data/` 硬护栏）：
+所有 Agent 使用**完全一致的启动命令** `./start.sh <agent> <研究目录> [选项]`，共提供 12 款目标宿主适配和 Generic MCP 接入。不同宿主的工具护栏及隔离范围见下表：
 
 | Coding Agent | 统一启动命令 | MCP 配置与超时 | 原生硬护栏与隔离机制 |
 |---|---|---|---|
@@ -125,6 +125,50 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 | `tfl_compare_pdf` | 用展示 XPT、报告配置及 Shell 重排差异页，输出单表 PDF、目录汇总稿及清单到 `output/pdf_compare/` |
 | `tfl_merge_pdf` | 按 Tracker 顺序合并审阅稿（自动生成首页可点击 TOC 与完整 PDF 书签），报告覆盖范围、排除项与待复核项 |
 | `tfl_finalize` | 按目标范围自动合并、核对哈希与收录版本、双语对账，返回缺表原因和下一步 |
+
+## 输入质量、变量依赖与历史版本
+
+升级后对已有研究运行一次 `tfl_preprocess`。新版解析器会建立新快照。四类输入原件由研究方维护，文件变更时仍需确认 `accepted_input_revision`。
+
+- `input_quality.html` 和 `input_quality.json` 保存在当前快照内。预处理结果的 `input_quality.html` 和 `input_quality.report` 给出两个文件的路径。`tfl_status` 返回汇总，标注视图按表返回相关问题。
+- 检查包括缺失数据集与变量、变量类型、空数据集、主键缺失与重复、受控编码和展示标签混用、大小写和空格差异、未登记表壳。主键取 Define 的 KeySequence，未指定时仅对 ADSL 使用 USUBJID。报告只列问题和字段，不输出异常原值或重复记录。
+- 质量提示供研究方核对。标注及 R/SAS 静态检查会拦截能明确识别的编码与标签混用。遇到大小写、空格差异须核实临床意义后再处理。不能合并的编码需先澄清或修订输入。
+
+在标注的 `analysis` 中可以声明本表全部数据依赖，例如 `"input_variables":{"ADSL":["USUBJID","SAFFL","TRT01A","AGE"]}`。包括连接、分组、排序、筛选、统计、派生和 QC 用到的输入列。保存时检查实际变量名和标注中出现的变量。它不能证明动态代码的全部依赖，无法列全时请省略该字段。
+
+预处理通过本地分块比较，返回 `changed_variables`，只列变化列名。`null` 表示无法安全逐列比较。仅当表的其他依赖和数据结构不变、审批已明确声明依赖、变化未触及这些变量时，才保留标注审批。原执行结果仍失效，需按 `retained_approvals_requiring_rerun` 重新提交并收尾。其他受影响表重新标注和审批。
+
+### 快照保留与清理
+
+新快照对上一版中内容一致、哈希核验成功的只读副本使用研究内硬链接，文件系统不支持时回退为独立复制。不会与原始输入建立硬链接。`shared_input_bytes` 为本次共享的逻辑字节数。共享副本使用相同文件内容，请勿修改权限或手工编辑。删除单个快照不会释放仍被其他版本引用的数据块。
+
+默认不清理。以下命令仅供研究方在研究目录外的 Harness 安装目录运行。第一条仅预览。核对 `remove` 列表、归档义务与备份后，第二条使用本次预览返回的 token 永久删除列出的快照。
+
+```bash
+.venv/bin/python scripts/manage_snapshots.py /path/to/study --keep 3
+.venv/bin/python scripts/manage_snapshots.py /path/to/study --keep 3 --apply <预览返回的token>
+```
+
+清理会保护当前快照、最近指定数量的快照、活动任务和上一版标注引用的快照，以及记录在当前审批事件中的快照。历史审批事件可能缺少快照引用。其他历史运行、归档仍保留，但清理其输入后可能无法复现。计划变更或执行未结束时拒绝删除。
+
+### 通用 MCP 宿主的本机隔离
+
+`--isolate-host` 适用于已初始化的研究和可直接启动的前台 MCP CLI。macOS 使用 sandbox-exec，Linux 需要可用的 bubblewrap。指定该选项后若无法隔离，启动会失败。示例中 `--` 后是完整的宿主命令。
+
+```bash
+./start.sh opencode /path/to/study --isolate-host -- opencode
+./start.sh generic /path/to/study --isolate-host -- my-agent
+```
+
+宿主须加载生成的 stdio 配置并继承启动环境。启动器限制该进程及子进程访问默认和自定义 Data 目录、内部状态，保护已有研究输入和项目配置。隔离外的本机 MCP 服务只接受固定研究的工具请求，隔离期间不能重新配置项目。文件方式提交程序仅接受对应 `work/R/` 或 `work/SAS/` 下的独立草稿。
+
+`--prepare-only` 只生成配置。Generic、DSH 和 OpenCode 的准备结果还提供 `guard_command`，可由支持命令钩子的宿主接入，拒绝时返回退出码 2。Pi 使用原生扩展。独立启动的桌面应用、已运行的远程服务及其他进程不会继承 CLI 隔离。真实研究请核实宿主权限和索引范围，MCP 绑定本身不限制宿主自己的文件工具。
+
+## 在浏览器提交 Shell 标注审阅结果
+
+在本机审阅页逐表选择「批准此表」或「退回给 Agent 修改」。也可以点「一键批准」，批量选中本页尚未选择的待审表，保留已选退回的表。退回时需填写意见。
+
+点击「最终提交」并确认前，可以改选、撤销选择、清空选择或继续编辑。选择和编辑仅保留在当前页面，刷新或关闭会丢失。提交只处理已选择的表，按最新内容整批校验并保存。未选择的表仍然待审。提交成功后无法在该页撤销，回到 Agent 输入「继续」。
 
 ## 自动收尾和验收覆盖（验收器 2.9）
 

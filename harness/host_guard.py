@@ -148,41 +148,13 @@ SHELL_TOOLS = frozenset({
     "before_shell_execution",
 })
 
-PROTECTED_WRITE_SEGMENTS = frozenset({
-    "data",
-    "define",
-    "shell",
-    "tracker",
-    "output",
-    ".tfl",
-    ".agents",
-    ".claude",
-    ".codex",
-    ".dsh",
-    ".kimi",
-    ".cursor",
-    ".vscode",
-    ".github",
-    ".gemini",
-    ".workbuddy",
-    ".codebuddy",
-    ".opencode",
-    "tfl-project.json",
-    "AGENTS.md",
-    "CLAUDE.md",
-    "GEMINI.md",
-    "CODEBUDDY.md",
-    ".mcp.json",
-    "opencode.json",
-})
-
 _DIRECT_BYPASS_RE = re.compile(
     r"(?:"
     r"\b(?:docker|podman|opensas|Rscript)\b"
     r"|harness\.(?:cli|service|mcp_server|review|runner|host_guard)\b"
     r"|harness/(?:cli|service|mcp_server|review|runner|host_guard)\.py\b"
     r"|\btfl-agent-harness\b"
-    r"|\bextend_attempts\.py\b"
+    r"|\b(?:extend_attempts|manage_snapshots)\.py\b"
     r"|\bapprove[-_]spec\b"
     r"|\bpyreadstat\b"
     r"|\bhaven::read_xpt\b"
@@ -201,18 +173,6 @@ _PROTECTED_DATA_DIR_RE = re.compile(
     r"(?:^|[\s\"'=/:;,(\[])(?:\./)?data(?:/|\\)"
     r"|\b(?:ls|find|tree|du|stat|cd|cat|head|tail|less|more|file|strings|hexdump|xxd|cp|mv|rm|chmod|chown|tar|zip)\b[^\n;|&]*?(?:^|[\s\"'=])(?:\./)?data(?:[\s\"';|&)]|$)"
     r"|\b(?:listdir|scandir|walk|Path|open|glob|rglob|iglob|chdir)\s*\(\s*['\"](?:\./)?data['\"]"
-)
-_SHELL_MUTATION_RE = re.compile(
-    r"(?:>>?|\b(?:rm|mv|cp|chmod|chown|ln|tee|touch|mkdir|truncate|unlink)\b|\bsed\s+-i\b|\bperl\s+-i\b)"
-)
-_SAFE_ABS_BIN_PREFIXES = (
-    "/dev/null",
-    "/bin/",
-    "/usr/bin/",
-    "/usr/local/bin/",
-    "/opt/homebrew/bin/",
-    "/sbin/",
-    "/usr/sbin/",
 )
 _BENIGN_CAT_HEREDOC_PATTERNS = (
     re.compile(
@@ -242,6 +202,8 @@ def _safe_realpath(path: Path) -> Path:
 def _is_inside(target: Path, parent: Path) -> bool:
     t = _safe_realpath(target)
     p = _safe_realpath(parent)
+    if sys.platform == "darwin":
+        t, p = Path(str(t).casefold()), Path(str(p).casefold())
     return t == p or p in t.parents
 
 
@@ -390,10 +352,9 @@ def _resolve_against(raw: str, base_dir: Path) -> Path:
 
 
 def _check_read_path(raw: str, base_dir: Path, study_root: Path) -> GuardDecision:
-    if _PARENT_ESCAPE_RE.search(raw):
-        target = _resolve_against(raw, base_dir)
-    else:
-        target = _resolve_against(raw, base_dir)
+    target = _resolve_against(raw, base_dir)
+    if target.is_file() and target.stat().st_nlink > 1:
+        return GuardDecision(False, "拒绝读取带有硬链接别名的文件。")
     if _is_inside(target, study_root):
         for protected in _protected_read_dirs(study_root):
             if _is_inside(target, protected):
@@ -437,6 +398,11 @@ def _extract_benign_draft_heredoc_target(command: str, base_dir: Path, study_roo
             break
     if not target_raw:
         return None
+    header, *body, delimiter = command.splitlines()
+    if (not re.search(r"""<<-?\s*(['"])[A-Za-z0-9_]+\1""", header)
+            or not re.fullmatch(r"[\w./-]+", target_raw)
+            or any(line.strip() == delimiter.strip() for line in body)):
+        return None
     decision = _check_write_path(target_raw, base_dir, study_root)
     return _resolve_against(target_raw, base_dir) if decision.allowed else None
 
@@ -455,6 +421,11 @@ def _check_shell_command(command: str, base_dir: Path, study_root: Path) -> Guar
     if _extract_benign_draft_heredoc_target(text, base_dir, study_root) is not None:
         return GuardDecision(True)
 
+    if text == "python3 -B .agents/skills/tfl-workflow/check_permissions.py" and base_dir == study_root:
+        return GuardDecision(True)
+    if (not re.match(r"^(?:pwd|ls|head|tail|cat|wc|grep|rg|diff)(?:\s|$)", text)
+            or re.search(r"[|;&$<>*?\x60\n\\{}\[\]]", text)):
+        return GuardDecision(False, "终端仅允许简单只读检查。代码编辑请使用草稿工具，执行请使用 TFL MCP。")
     if _DIRECT_BYPASS_RE.search(text):
         return GuardDecision(
             False,
@@ -473,85 +444,30 @@ def _check_shell_command(command: str, base_dir: Path, study_root: Path) -> Guar
             "禁止在终端直接访问原始数据集目录（data/）或内部状态目录（.tfl/）；请使用 tfl_task 与 tfl_status MCP 工具。",
         )
 
-    # Check custom configured data directory name/path if non-default
-    configured_data = _configured_data_dir(study_root)
-    if configured_data and configured_data != _safe_realpath(study_root / "data"):
-        if str(configured_data) in text or configured_data.name in re.findall(r"[A-Za-z0-9._-]+", text):
-            rel = None
-            try:
-                rel = str(configured_data.relative_to(study_root))
-            except ValueError:
-                rel = str(configured_data)
-            if rel and rel in text:
-                return GuardDecision(
-                    False,
-                    f"禁止在终端直接访问受保护的数据目录（{rel}）；请使用 tfl_* MCP 工具。",
-                )
-
-    # Inspect explicit absolute or home paths mentioned in shell command
     try:
         tokens = shlex.split(text)
     except ValueError:
-        tokens = text.split()
-
-    study_resolved = _safe_realpath(study_root)
-    protected_reads = _protected_read_dirs(study_root)
-    draft_dirs = _allowed_draft_dirs(study_root)
-    has_mutation = bool(_SHELL_MUTATION_RE.search(text))
-
-    for tok in tokens:
-        clean = tok.strip("\"'()[]{};,|&")
-        if not clean:
-            continue
-        # Strip redirection prefix like >work/R/a.R or 2>/dev/null
-        clean = re.sub(r"^[0-9]*>>?", "", clean)
-        if not clean:
-            continue
-        if clean.startswith("~/"):
-            resolved = _safe_realpath(Path(clean).expanduser())
-            if not _is_inside(resolved, study_resolved):
-                return GuardDecision(
-                    False,
-                    f"严格单研究隔离：禁止在终端访问研究目录之外的主目录路径（{clean}）。",
-                )
-        elif clean.startswith("/"):
-            if any(clean == p or clean.startswith(p) for p in _SAFE_ABS_BIN_PREFIXES):
-                continue
-            resolved = _safe_realpath(Path(clean))
-            if any(_is_inside(resolved, p) for p in protected_reads):
-                return GuardDecision(
-                    False,
-                    f"禁止直接访问受保护目录（{clean}）；请使用 tfl_* MCP 工具。",
-                )
-            if not _is_inside(resolved, study_resolved):
-                # Allow reading the harness python binary itself ONLY if not bypassing MCP (already checked above)
-                if not any(_is_inside(resolved, d) for d in _allowed_harness_read_dirs()):
-                    return GuardDecision(
-                        False,
-                        f"严格单研究隔离：禁止在终端访问当前研究目录之外的绝对路径（{clean}）。",
-                    )
-
-        if has_mutation:
-            # Block mutations targeting protected directories/files inside the study
-            top = clean.lstrip("./").split("/", 1)[0]
-            if top in PROTECTED_WRITE_SEGMENTS:
-                return GuardDecision(
-                    False,
-                    f"禁止在终端修改受保护的输入、状态、输出或宿主配置路径（{clean}）；草稿仅限 work/R/ 与 work/SAS/。",
-                )
-            if "/" in clean or clean.startswith("."):
-                cand = _resolve_against(clean, base_dir)
-                if _is_inside(cand, study_resolved) and not any(d in cand.parents or cand == d for d in draft_dirs):
-                    # Allow read-only command flags/args like check_permissions.py, only block redirections or rm/mv targets
-                    if tok.startswith((">", ">>")) or re.search(
-                        rf"\b(?:rm|mv|cp|chmod|chown|ln|tee|touch|truncate|sed\s+-i|perl\s+-i)\b[^\n;]*{re.escape(clean)}",
-                        text,
-                    ):
-                        return GuardDecision(
-                            False,
-                            f"禁止在终端写入或修改草稿目录之外的路径（{clean}）；草稿仅限 work/R/ 与 work/SAS/。",
-                        )
-
+        return GuardDecision(False, "无法解析终端命令。")
+    tool, *args = tokens
+    # Only simple display flags, never options that execute programs or load extra files.
+    positional = []
+    for arg in args:
+        if arg.startswith("-"):
+            if not re.fullmatch(r"-(?:[nialhFwc]+|[0-9]+|-)", arg):
+                return GuardDecision(False, "请使用简单只读命令。")
+        else:
+            positional.append(arg)
+    if tool in {"rg", "grep"}:
+        positional = positional[1:]  # pattern
+        if not positional:
+            return GuardDecision(False, "请指定待检索的独立文件。")
+    for raw in positional or ["."]:
+        decision = _check_read_path(raw, base_dir, study_root)
+        if not decision.allowed:
+            return decision
+        target = _resolve_against(raw, base_dir)
+        if tool in {"rg", "grep", "diff"} and not target.is_file():
+            return GuardDecision(False, "搜索和比较仅支持明确指定的文件。")
     return GuardDecision(True)
 
 
@@ -575,6 +491,13 @@ def evaluate_tool_call(
 
     if norm in READ_TOOLS:
         paths = _extract_paths(args)
+        recursive = norm in {"grep", "grep_search", "search_file_content", "find", "find_by_name",
+                             "glob", "read_many_files", "file_search", "ripgrep"}
+        if recursive:
+            for raw in paths or ["."]:
+                target = _resolve_against(raw, base_dir)
+                if any(_is_inside(d, target) for d in _protected_read_dirs(study)):
+                    return GuardDecision(False, "请限定在草稿目录搜索，搜索范围不能包含数据或内部状态。")
         if not paths:
             # Check glob/pattern for explicit traversal or protected dirs
             pat = str(args.get("pattern") or args.get("glob") or args.get("Query") or "")
@@ -723,7 +646,7 @@ def format_hook_response(host: str, decision: GuardDecision) -> tuple[int, str, 
         out = {"decision": "deny", "reason": decision.reason}
         return 0, json.dumps(out, ensure_ascii=False) + "\n", ""
 
-    if dialect == "kimi":
+    if dialect in {"kimi", "generic", "dsh", "opencode"}:
         if decision.allowed:
             return 0, "", ""
         # Exit code 2 + stderr reason is the native block contract in both Kimi Code v2.x and legacy kimi-cli v1.x.
@@ -748,6 +671,7 @@ def main(argv: list[str] | None = None) -> int:
         "--host",
         required=True,
         choices=(
+            "generic", "dsh", "opencode",
             "claude-code",
             "antigravity",
             "kimi",

@@ -8,7 +8,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from .annotation_archive import approve_with_archive, backfill_approval_archives, current_archive, request_changes_with_revision
+from .annotation_archive import approve_with_archive, backfill_approval_archives, current_archive, prepare_review, publish_reviews
 from .common import HarnessError, ProjectLock, atomic_json, atomic_text, canonical, digest, file_hash, now, read_json, safe_id
 from .materials import analysis_catalog, current_manifest, dataset_reader, load_legacy_flag_profiles, preprocess
 from .publication import (
@@ -43,8 +43,9 @@ def attempts_for(attempts, task, language):
         return []
     task_fp = (task.get("payload") or {}).get("table_fingerprint")
     result = []
+    since = max(task["approved_at"], (task.get("payload") or {}).get("rerun_after", ""))
     for a in attempts:
-        if a["started_at"] < task["approved_at"]:
+        if a["started_at"] < since:
             continue
         report = a["report"]
         if not report or report.get("language", "r") != language:
@@ -162,7 +163,10 @@ def list_tasks(project, store, *, check_files=False):
 
 
 def active_task(project, store, task_id, *, fast_hash=False):
-    manifest = current_manifest(project, fast_hash=fast_hash)
+    return _manifest_task(project, store, task_id, current_manifest(project, fast_hash=fast_hash))
+
+
+def _manifest_task(project, store, task_id, manifest):
     task = store.task(safe_id(task_id))
     if task["snapshot"] != manifest["snapshot"] or task["state"] == "REMOVED":
         raise HarnessError("STALE_TASK", "任务已不属于当前研究清单，请重新读取当前任务。")
@@ -203,7 +207,9 @@ def status(project, *, startup=False, targets=None):
         result["budget_used"] = {lang: sum(t["budget"][lang]["charged"] for t in result["tasks"])
                                  for lang in LANGUAGES}
         try:
-            current_manifest(project, fast_hash=True)
+            manifest = current_manifest(project, fast_hash=True)
+            if manifest.get("input_quality"):
+                result["input_quality"] = manifest["input_quality"]
             result["inputs_current"] = True
             result.update(summarize_progress(result["tasks"], targets))
         except HarnessError as e:
@@ -524,7 +530,7 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
 
     require_language(language)
     manifest = current_manifest(project)
-    task = active_task(project, store, task_id)
+    task = _manifest_task(project, store, task_id, manifest)
     if not task["approved_at"] or task["spec_hash"] != spec_hash:
         raise HarnessError("SPEC_NOT_CONFIRMED", "当前 Spec 未经用户确认或 Hash 不匹配；请读取并确认当前规格。")
     check_approved_flags(task)
@@ -551,8 +557,12 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
     suffix = ".sas" if language == "sas" else ".R"
     if program_path is not None:
         path = project.resolve(program_path)
-        if project.root not in path.parents or path.suffix.lower() != suffix.lower() or not path.is_file():
-            raise HarnessError("INVALID_PROGRAM_PATH", f"程序必须是项目目录内现有的 {suffix} 文件。")
+        drafts = project.root / "work" / language.upper()
+        raw = Path(program_path).expanduser()
+        raw = raw if raw.is_absolute() else project.root / raw
+        if (drafts not in path.parents or raw != path or path.suffix.lower() != suffix.lower()
+                or not path.is_file() or path.stat().st_nlink != 1):
+            raise HarnessError("INVALID_PROGRAM_PATH", f"程序必须是 work/{language.upper()}/ 内独立的 {suffix} 草稿。")
         if path.stat().st_size > 1024 * 1024:
             raise HarnessError("INVALID_PROGRAM", "程序文件不得超过 1 MiB。")
         code = path.read_text(encoding="utf-8")
@@ -1234,6 +1244,31 @@ def _handle_read_operation(project: Project, store: Store, operation: str, paylo
     raise HarnessError("UNKNOWN_OPERATION", f"未知操作 {operation}。")
 
 
+def _validate_review_form(project, store, payload, manifest):
+    task = _manifest_task(project, store, payload["tfl_id"], manifest)
+    if task["spec_hash"] != payload["spec_hash"]:
+        raise HarnessError("SPEC_CHANGED", "规格已更新。请打开新版审阅页。")
+    if task["state"] != "SPEC_READY":
+        raise HarnessError("SPEC_REVIEW_CLOSED", "这版规格已处理，请刷新页面查看状态。")
+    decision = payload["decision"]
+    if decision not in ("approve", "request_changes"):
+        raise HarnessError("INVALID_DECISION", "请在页面选择确认或退回修改。")
+    comment = payload.get("comment", "")
+    if not isinstance(comment, str) or len(comment) > 4000:
+        raise HarnessError("COMMENT_INVALID", "审阅意见必须为文本，最多 4000 字。")
+    comment = comment.strip()
+    if decision == "request_changes" and not comment:
+        raise HarnessError("COMMENT_REQUIRED", "请填写修改意见，最多 4000 字。")
+    revision = review_revision(task, payload.get("edits", {}))
+    if revision is not None:
+        if decision == "approve":
+            from .rule_checks import check_review_dependencies
+            check_review_dependencies(task["spec"], revision["spec"])
+        validate_spec(revision["spec"], task["payload"], prior_spec=store.last_approved_spec(task, project.state),
+                      returning_draft=decision == "request_changes")
+    return prepare_review(project, store, task, decision, comment, revision)
+
+
 def dispatch(root: str, operation: str, payload: dict) -> dict:
     if operation == "init":
         return initialize(
@@ -1293,34 +1328,19 @@ def dispatch(root: str, operation: str, payload: dict) -> dict:
                 return {"tfl_id": task["id"], "spec_hash": task["spec_hash"], "state": store.task(task["id"])["state"],
                         "shell_annotation_archive": archive}
             if operation == "review-spec":
-                task = active_task(project, store, payload["tfl_id"])
-                if task["spec_hash"] != payload["spec_hash"]:
-                    raise HarnessError("SPEC_CHANGED", "规格已更新。请打开新版审阅页。")
-                if task["state"] != "SPEC_READY":
-                    raise HarnessError("SPEC_REVIEW_CLOSED", "这版规格已处理，请刷新页面查看状态。")
-                decision = payload["decision"]
-                if decision not in ("approve", "request_changes"):
-                    raise HarnessError("INVALID_DECISION", "请在页面选择确认或退回修改。")
-                comment = payload.get("comment", "")
-                if not isinstance(comment, str) or len(comment) > 4000:
-                    raise HarnessError("COMMENT_INVALID", "审阅意见必须为文本，最多 4000 字。")
-                comment = comment.strip()
-                if decision == "request_changes" and not comment:
-                    raise HarnessError("COMMENT_REQUIRED", "请填写修改意见，最多 4000 字。")
-                revision = review_revision(task, payload.get("edits", {}))
-                if revision is not None:
-                    if decision == "approve":
-                        from .rule_checks import check_review_dependencies
-                        check_review_dependencies(task["spec"], revision["spec"])
-                    validate_spec(revision["spec"], task["payload"], prior_spec=store.last_approved_spec(task, project.state),
-                                  returning_draft=decision == "request_changes")
-                result = {"tfl_id": task["id"], "spec_hash": revision["spec_hash"] if revision else task["spec_hash"]}
-                if decision == "approve":
-                    result["shell_annotation_archive"] = approve_with_archive(
-                        project, store, task, task["spec_hash"], "localhost-review", comment=comment, revision=revision)
-                else:
-                    request_changes_with_revision(project, store, task, comment, revision)
-                return {**result, "state": store.task(task["id"])["state"]}
+                items = payload.get("reviews", [payload])
+                if not items or len({item["tfl_id"] for item in items}) != len(items):
+                    raise HarnessError("REVIEW_FORM_INVALID", "请选择待审表，每表只能提交一次。")
+                manifest = current_manifest(project)
+                reviews = []
+                for item in items:
+                    try:
+                        reviews.append(_validate_review_form(project, store, item, manifest))
+                    except HarnessError as error:
+                        error.details["tfl_id"] = item["tfl_id"]
+                        raise
+                results = publish_reviews(project, store, reviews, "localhost-review")
+                return {"reviews": results} if "reviews" in payload else results[0]
             if operation == "submit":
                 report = submit(project, store, payload["tfl_id"], payload["spec_hash"], payload.get("code"), payload.get("program_path"), payload.get("host_context"), language=payload.get("language", "r"),
                               report_spec=payload.get("report_spec"), additional_reports=payload.get("additional_reports", ...),

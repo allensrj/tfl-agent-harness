@@ -38,6 +38,12 @@ No Data 仅在材料规定的触发条件成立时显示。条件型提示记入
 
 预处理会为 Tracker 的每张表保留 Shell JSON 及重绘 PNG。按 `shell_artifacts` 汇报覆盖情况。旧快照缺文件时，可在同一输入下重新预处理以补齐。
 
+### 输入质量与变量变更
+
+- 预处理后汇报 `input_quality` 摘要及 HTML 报告路径，标注前核对各表的质量提示。编码、展示标签、大小写及空格不一致时先核实，不猜测映射或合并规则。禁止自行执行历史快照清理。
+- 能列全依赖时，在标注中给出 `analysis.input_variables`，按数据集列出所有连接键、人群、治疗、筛选、排序、统计、派生及独立 QC 所需的真实列名。例子为 `{"ADSL":["USUBJID","SAFFL","TRT01A","AGE"]}`。无法列全时省略，沿用整文件失效策略。
+- 核对 `changed_variables`。对 `retained_approvals_requiring_rerun` 中的表读取已有批准版本，在授权范围内重新提交程序和收尾。即使保留审批，也不得直接沿用旧结果。
+
 ### 2. shell_annotation 标注与人工复核
 
 - `tfl_task(action="get",tfl_id=...)` 取得单表精简任务包；标注阶段推荐传 `detail="annotation"`（含稳定 `row_id`、治疗候选 `treatment_context`、行草稿 `row_draft_token`，并可传 `variables=[...]` 按需展开指定变量的完整 Define-XML 派生与编码）；代码修复阶段推荐传 `detail="repair", language="r"|"sas"`。支持图像的模型会收到表壳截图，重复读任务时用 `include_image=false`，缺少结构化依据时传 `detail="full"`。
@@ -56,7 +62,7 @@ No Data 仅在材料规定的触发条件成立时显示。条件型提示记入
 - 多表任务先保存本轮需要审阅的标注，再调用一次 `tfl_confirm_shell_annotation`，省略参数将待审阅的表集中到同一 localhost 页面。只审阅指定表时传 `tfl_id`。
 - 用户可展开「表壳截图对照」查看 PNG，也可打开结构化「表壳对照」。六组标注字段已预填，用户可在线修改并确认，或附上修改意见后退回给 Pi。通过审批后该表在左栏呈浅绿色。
 - 人工确认后，Harness 将当前版本归档为 `output/shell_annotation/` 中的离线 HTML。可从 `tfl_task(action="get")` 获取存档路径。
-- 工具返回 `WAITING_HUMAN` 时，把链接告诉用户并结束本轮。用户在页面逐表确认或填写修改意见，再回到 Pi 输入「继续」。批准只来自用户在浏览器的选择。
+- 工具返回 `WAITING_HUMAN` 时，把链接告诉用户并结束本轮。用户在页面逐表选择或「一键批准」，点击「最终提交」后再回到 Pi 输入「继续」。提交前可改选、撤销或继续编辑。「一键批准」保留已选退回的表。批准只来自用户在浏览器的最终提交。
 - 继续时重新读取任务包和当前标注哈希。以用户在审阅页直接保存的字段为准，保留这些更改。若其与 `analysis` 或 `display` 的具体规则冲突，先指出冲突并送审明确后的版本。`SHELL_ANNOTATION_APPROVED` 可进入编程，附加意见见 `shell_annotation_approval_feedback`。`SHELL_ANNOTATION_CHANGES_REQUESTED` 时读取 `shell_annotation_review_feedback` 及退回稿，修改后提交新版审阅。对用户已要求出表的批次，在首批标注获批后且编写前调用 `tfl_draft_mode(action="select")`，请用户选择主 Agent 逐表编写或子 Agent 并行生成草稿。选择在当前 Pi 会话及研究中复用。
 
 - 保存标注时，传最新 `row_draft_token` 就省略 `row_definitions`。直接提交整表行定义时省略令牌。条件树引用的变量须存在于任务数据集中。

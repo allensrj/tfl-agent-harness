@@ -163,6 +163,8 @@ def _annotation_projection(
         "dataset_files": {ds: s.get("file") for ds, s in (payload.get("schemas") or {}).items()},
         "dataset_sas_members": {ds: s.get("sas_member") or ds for ds, s in (payload.get("schemas") or {}).items()},
         "variables_index": variables_index,
+        "input_quality": {ds: s["input_quality"] for ds, s in (payload.get("schemas") or {}).items()
+                          if "input_quality" in s},
         "character_filter_rule": ANNOTATION_RULE,
         "analysis_catalogs": analysis_catalogs,
         "define_variables": define_lookup,
@@ -198,6 +200,7 @@ def _annotation_projection(
             "sources": [{"field": "population", "source": "SHELL", "location": "段落位置", "quote": "原文"}],
             "record_check_example": {"cohort": "eligible", "variables": ["SUBJID", "SEQ"], "columns": [1, 3],
                                      "carry": [1], "detail_column": 3},
+            "analysis.input_variables": {"ADSL": ["USUBJID", "SAFFL", "TRT01A", "AGE"]},
             "analysis.qc_rules": {"cohorts": {"eligible": {"dataset": "DS", "filters": {"FLAG": ["Y"]}}},
                                   "categories": [{"cohort": "eligible", "variable": "CATEGORY", "stub": 1}]},
         }

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+from contextlib import nullcontext
 from pathlib import Path
 
 from .common import HarnessError, canonical, now
@@ -143,7 +144,7 @@ class Store:
             changed.append("define")
         return changed or ["inputs"]
 
-    def replace_tasks(self, snapshot, tasks):
+    def replace_tasks(self, snapshot, tasks, *, retained_approvals=None):
         active = {task["id"] for task in tasks}
         with self.db:
             for old in self.tasks():
@@ -157,6 +158,12 @@ class Store:
                     "SELECT snapshot,payload,spec,spec_hash,approved_at,state,annotation_state FROM task WHERE id=?",
                     (task["id"],),
                 ).fetchone()
+                if row and row["state"] != "REMOVED":
+                    previous = json.loads(row["payload"])
+                    if task["id"] in (retained_approvals or {}):
+                        task = {**task, "rerun_after": now()}
+                    elif previous.get("rerun_after") and previous.get("table_fingerprint") == task.get("table_fingerprint"):
+                        task = {**task, "rerun_after": previous["rerun_after"]}
                 payload_json = canonical(task)
                 if row and row["state"] == "REMOVED":
                     self.db.execute(
@@ -175,7 +182,7 @@ class Store:
                                         (payload_json, task["position"], now(), task["id"]))
                     continue
                 if row:
-                    old_payload = json.loads(row["payload"])
+                    old_payload = previous
                     old_fp = old_payload.get("table_fingerprint")
                     new_fp = task.get("table_fingerprint")
                     # Per-table incremental preservation: if this table's own inputs did not change,
@@ -187,6 +194,17 @@ class Store:
                         )
                         self.event(task["id"], "task_preserved_across_snapshot", {
                             "previous_snapshot": row["snapshot"], "snapshot": snapshot, "table_fingerprint": new_fp,
+                        })
+                        continue
+                    if retained_approvals and task["id"] in retained_approvals and row["approved_at"]:
+                        self.db.execute(
+                            """UPDATE task SET snapshot=?,position=?,payload=?,state='SPEC_APPROVED',
+                               annotation_state='SPEC_APPROVED',latest_attempt=NULL,updated_at=? WHERE id=?""",
+                            (snapshot, task["position"], payload_json, now(), task["id"]),
+                        )
+                        self.event(task["id"], "approval_retained_rerun_required", {
+                            "snapshot": snapshot, "previous_snapshot": row["snapshot"],
+                            "changed_variables": retained_approvals[task["id"]],
                         })
                         continue
                     prior = None
@@ -260,7 +278,7 @@ class Store:
         if task["approved_at"]:
             return
         timestamp = approved_at or now()
-        with self.db:
+        with nullcontext() if self.db.in_transaction else self.db:
             if revision is not None:
                 spec_hash = self._apply_review_revision(task_id, spec_hash, revision)
             self.db.execute(
@@ -269,7 +287,7 @@ class Store:
             )
             spec = revision["spec"] if revision is not None else task["spec"]
             treatment = (spec.get("analysis") or {}).get("treatment") or {}
-            event = {"spec_hash": spec_hash, "actor": actor,
+            event = {"spec_hash": spec_hash, "actor": actor, "snapshot": task["snapshot"],
                      "treatment": {key: treatment[key] for key in ("dataset", "variable") if key in treatment}}
             if base_max_attempts is not None:
                 event["base_max_attempts"] = base_max_attempts
@@ -332,7 +350,7 @@ class Store:
         return self.approval_record(task).get("comment") if task["approved_at"] else None
 
     def request_spec_changes(self, task_id, spec_hash, comment, *, revision=None):
-        with self.db:
+        with nullcontext() if self.db.in_transaction else self.db:
             if revision is not None:
                 spec_hash = self._apply_review_revision(task_id, spec_hash, revision)
             self.db.execute(

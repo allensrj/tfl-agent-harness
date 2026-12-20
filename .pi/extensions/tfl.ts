@@ -1,6 +1,6 @@
 /** Pi 1.4 adapter. All domain logic lives in the host-neutral Python JSON service. */
 import { spawn } from "node:child_process";
-import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -746,10 +746,18 @@ export default function (pi: ExtensionAPI) {
         return { block: true, reason: "严格单研究隔离：禁止读取当前研究目录之外的路径（包括父目录与兄弟研究目录）。" };
       }
       if (insideProject) {
-        const configuredData = typeof (projectSummary as any)?.paths?.data === "string"
-          ? safeRealpath((projectSummary as any).paths.data) : join(project, "data");
-        const protectedReadDirs = [configuredData, join(project, ".tfl")];
-        if (protectedReadDirs.some(dir => isInside(target, dir))) {
+        const protectedReadDirs = [join(project, "data"), join(project, ".tfl")];
+        try {
+          const config = join(project, CONFIG);
+          const raw = existsSync(config) && JSON.parse(readFileSync(config, "utf8")).paths?.data;
+          if (raw) protectedReadDirs.push(safeRealpath(resolve(project, raw)));
+        } catch {
+          return { block: true, reason: "无法核实研究输入目录，请先检查项目配置。" };
+        }
+        const stat = lstatSync(target, { throwIfNoEntry: false });
+        const recursive = ["find", "grep"].includes(event.toolName);
+        if ((stat?.isFile() && stat.nlink > 1) || protectedReadDirs.some(dir =>
+            isInside(target, dir) || (recursive && isInside(dir, target)))) {
           return { block: true, reason: "禁止直接读取原始数据集目录（data/）或内部状态目录（.tfl/）；请使用 tfl_task 与 tfl_status 获取合规元数据。" };
         }
       }
