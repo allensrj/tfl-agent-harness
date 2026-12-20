@@ -182,3 +182,7 @@ def test_annotated_shell_classifies_dynamic_conditional_and_shared_objects():
     html = render_page("TEST-STUDY", tasks, review_path="/review/tok")
     assert '<details class="study-ars" open>' in html
     assert "条件显示" in html and "动态展开" in html
+
+    base_spec["filter_variables"][0]["condition"]["value"] = "N"
+    changed = build_study_ars_bundle("TEST-STUDY", tasks)
+    assert len(changed["study_summary"]["data_subsets"]) == 2

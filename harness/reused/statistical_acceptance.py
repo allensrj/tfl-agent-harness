@@ -47,7 +47,7 @@ def verify_expected_values(data: dict, headers: dict[str, str], expected: Expect
         if count < 0 or match is None or int(match[1]) != count:
             raise ValueError(f"独立数值验收的表头分母不符：{column}")
 
-    checked_cells = 0
+    checked_cells = set()
     number_of_rows = len(next(iter(data.values()))) if data else 0
     for ordinal, row in enumerate(expected.rows, 1):
         missing = (row.where.keys() | row.cells.keys()) - data.keys()
@@ -62,5 +62,5 @@ def verify_expected_values(data: dict, headers: dict[str, str], expected: Expect
         for column, value in row.cells.items():
             if not same_cell(data[column][matches[0]], value):
                 raise ValueError(f"独立数值验收的第 {ordinal} 项数据格不符：{column}")
-        checked_cells += len(row.cells)
-    return {"cells": checked_cells, "headers": len(expected.header_n)}
+            checked_cells.add((matches[0], column))
+    return {"cells": len(checked_cells), "headers": len(expected.header_n)}

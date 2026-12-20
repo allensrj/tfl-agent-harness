@@ -102,7 +102,7 @@ def test_privacy_exclusions_precede_codelists_and_preserve_clinical_categories(t
     for column in ("AVALC", "BASEC"):
         allowed_values = schema["analysis_catalog"][f"parameter_{column.lower()}"]["values"]
         assert {item[column] for item in allowed_values} == {
-            "Normal", "AB, CS", "Abnormal, NCS", "LOW", "HIGH", "Controlled category",
+            "Normal", "AB, CS", "Abnormal, NCS", "LOW", "HIGH",
         }
 
 

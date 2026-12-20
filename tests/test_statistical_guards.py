@@ -142,7 +142,7 @@ def test_approved_category_coverage_and_counts(tmp_path):
     rules = rule_checks.rules_for({"analysis": analysis}, payload)
     assert "未舍入发生率" in render_rule_checks(analysis, spec)
     counts = rule_checks.compute(rules, "ID", {"DS": source})
-    assert counts["categories", 0] == {"a": 2, "b": 2, "c": 2, "d": 2}
+    assert counts["categories", 0] == {"A": 2, "B": 2, "C": 2, "D": 2}
     data = {"S": ["A", "B", "C"], "D": ["2", "2", "2"]}
     with pytest.raises(ValueError, match="缺少 1 个"):
         rule_checks.verify(rules, counts, "primary", data, list(data), {}, spec)

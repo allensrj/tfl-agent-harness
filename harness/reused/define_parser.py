@@ -159,10 +159,14 @@ def parse_define(xml_path: str | Path) -> dict[str, Any]:
     def D(tag: str) -> str:  # noqa: N802
         return f"{{{def_ns}}}{tag}"
 
-    metadata = root.find(f".//{N('MetaDataVersion')}")
+    versions = root.findall(f".//{N('MetaDataVersion')}")
+    metadata = versions[0] if versions else None
     if metadata is None:
         raise ValueError(f"{path} 中缺少 MetaDataVersion")
 
+    warnings = []
+    if len(versions) > 1:
+        warnings.append(f"Define 有 {len(versions)} 个 MetaDataVersion，当前使用首个 {metadata.get('OID', '')}。")
     # ---- CodeList：OID → coded values & decode pairs ----
     codelists: dict[str, list[str]] = {}
     codelist_items: dict[str, list[dict[str, str]]] = {}
@@ -298,7 +302,15 @@ def parse_define(xml_path: str | Path) -> dict[str, Any]:
             }
         )
 
+    for attribute, registry in (("ItemOID", item_defs), ("MethodOID", methods), ("CodeListOID", codelists),
+                                ("WhereClauseOID", where_clauses), ("ValueListOID", value_lists)):
+        refs = (node.get(attribute) or node.get(D(attribute)) for node in metadata.iter())
+        missing = sorted({ref for ref in refs if ref and ref not in registry})
+        if missing:
+            warnings.append(f"Define 中 {len(missing)} 个 {attribute} 引用未解析：" + ", ".join(missing[:10]))
+
     return {
+        **({"warnings": warnings} if warnings else {}),
         "define_file": str(path),
         "define_namespace": def_ns,
         "metadata_version_oid": metadata.get("OID", ""),

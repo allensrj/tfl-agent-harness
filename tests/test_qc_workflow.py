@@ -18,7 +18,7 @@ from harness.mcp_server import TflMcpServer
 from harness.reused.sas_reports import (ReportSpec, DisplayMismatch, validate_cell_patterns,
                                          validate_summary_blocks_by_columns, render_report)
 from harness.reused.statistical_checks import check_statistical_relationships
-from harness.service import dispatch, summarize_progress, partial_cover
+from harness.service import dispatch, summarize_progress
 from scripts.create_demo import create_demo, demo_program
 from test_p0_p1_guards import shift_table
 from test_workflow import demo_r_report
@@ -134,7 +134,7 @@ def test_comparison_classifies_mismatches():
     assert compare_sections(a, a, 1)["status"] == "matched"
 
 
-def test_language_coverage_and_partial_cover():
+def test_language_coverage():
     task = {"id": "t", "state": "AUTO_VALIDATED", "languages": {
         "r": {"latest_attempt": "a", "validated_attempt": None},
         "sas": {"latest_attempt": "b", "validated_attempt": "b"}}}
@@ -142,8 +142,6 @@ def test_language_coverage_and_partial_cover():
     assert result["coverage"]["r"]["missing"] == ["t"] and result["next_action"] != "merge"
     assert task["state"] == "PARTIALLY_VALIDATED"
     assert summarize_progress([task], ["sas"])["complete"]
-    cover = partial_cover(1, 2, [{"tfl_id": "t", "reason": "NOT_SELECTED"}])
-    assert "PARTIAL DRAFT" in cover.pages[0].extract_text()
 
 
 def test_host_context_draft_role_and_cancel(tmp_path, monkeypatch):
@@ -441,10 +439,13 @@ def test_failed_revalidation_even_with_unchanged_reference(pipeline, monkeypatch
     for lang in ("r", "sas"):
         assert send(lang)["status"] == "AUTO_VALIDATED"
     previous = op("compare-pdf")
+    bundles = {lang: Path(op("merge", language=lang)["path"]) for lang in ("r", "sas")}
     with monkeypatch.context() as m:
         m.setattr("harness.runner.execute_r", lambda *args: {"status": "failed", "returncode": 1})
         assert op("revalidate", tfl_id=tid, language="r")["status"] == "AUTO_CHECK_FAILED"
     assert not Path(previous["bundle_pdf"]).exists()
+    for lang, path in bundles.items():
+        assert path.exists() == path.with_suffix(".manifest.json").exists() == (lang == "sas")
     item = op("compare")["tables"][0]
     assert item["reasons"] == {"r": "REVALIDATION_FAILED"}
     assert op("compare-pdf")["tables"] == [item]
@@ -453,3 +454,74 @@ def test_failed_revalidation_even_with_unchanged_reference(pipeline, monkeypatch
         op("merge", language="r")
     assert op("revalidate", tfl_id=tid, language="r")["status"] == "AUTO_VALIDATED"
     assert op("compare")["summary"] == {"matched": 1}
+
+
+def test_merge_includes_filter_and_section_warnings(pipeline, monkeypatch):
+    from harness import sas_workflow
+    op, send, _, tid = pipeline
+    prepare, check = sas_workflow.prepare, sas_workflow.check
+
+    def with_filter(*args, **kwargs):
+        static, reports = prepare(*args, **kwargs)
+        static["issues"].append({"severity": "warning", "check": "character_filter", "message": "partial"})
+        return static, reports
+
+    def with_pdf(*args, **kwargs):
+        result, sources = check(*args, **kwargs)
+        result["reports"]["primary"]["pdf_warnings"] = [{"message": "section warning"}]
+        return result, sources
+
+    monkeypatch.setattr(sas_workflow, "prepare", with_filter)
+    monkeypatch.setattr(sas_workflow, "check", with_pdf)
+    assert send("sas")["status"] == "AUTO_VALIDATED"
+    bundle = op("merge", language="sas")
+    assert {"partial", "section warning"} <= set(bundle["entries"][0]["statistical_warnings"])
+    result = op("finalize", target_languages=["sas"])
+    assert result["status"] == "REVIEW_REQUIRED"
+    assert result["bundles"]["sas"]["review_pending"]["statistical_warnings"] == [tid]
+
+
+def test_exact_filter_trims_both_sides_and_categories_keep_case(tmp_path):
+    source = tmp_path / "synthetic.xpt"
+    pyreadstat.write_xport(pd.DataFrame({"ID": ["X", "Y"], "FLAG": [" Y", "Y"], "CAT": ["A", "a"]}),
+                          source, file_format_version=5)
+    rules = rule_checks.RuleSet.model_validate({
+        "cohorts": {"all": {"dataset": "DS", "filters": {"FLAG": [" Y "]}}},
+        "categories": [{"cohort": "all", "variable": "CAT", "column": 1}]})
+    counts = rule_checks.compute(rules, "ID", {"DS": source})
+    assert counts["categories", 0] == {"A": 1, "a": 1}
+    data = {"S": ["A", "a"], "N": ["1", "1"]}
+    rule_checks.verify(rules, counts, "primary", data, list(data), {}, {"table": {"rows": []}})
+
+
+def test_batch_bounds_details_and_stops_on_study_failure(tmp_path, monkeypatch):
+    server = TflMcpServer(locked_study=str(tmp_path))
+    error = {"code": "SANDBOX_UNAVAILABLE", "message": "no sandbox"}
+    monkeypatch.setattr(server, "_call_core", lambda *args: {"ok": True, "result": {
+        "error": error, "status": "AUTO_CHECK_FAILED", "run": {"errors": ["x"] * 30}}})
+    out = server.call_tool("tfl_submit_batch", {"language": "r", "submissions": [{"tfl_id": "a"}, {"tfl_id": "b"}]})
+    first, last = json.loads(out["content"][0]["text"])["result"]["results"]
+    assert first["issue_count"] == 31 and len(first["additional_issues"]) == 16
+    assert last["status"] == "NOT_RUN" and last["reason"] == error
+
+
+def test_consolidation_detects_truncation(tmp_path, monkeypatch):
+    from harness.sas_workflow import consolidate_sections
+    sections = []
+    for name in ("primary", "extra"):
+        source = tmp_path / f"{name}.xpt"
+        pyreadstat.write_xport(pd.DataFrame({"ROW": ["Long text"]}), source, file_format_version=5)
+        sections.append((name, tmp_path / "unused.pdf", source))
+    write = pyreadstat.write_xport
+    monkeypatch.setattr(pyreadstat, "write_xport", lambda data, *a, **kw: write(data.assign(ROW="Lo"), *a, **kw))
+    with pytest.raises(ValueError, match="合并 XPT 回读"):
+        consolidate_sections(tmp_path, sections)
+
+
+def test_missing_glyph_warning(tmp_path):
+    path = tmp_path / "summary.xpt"
+    pyreadstat.write_xport(pd.DataFrame({"ROW": ["Age"], "A": ["1"]}), path, file_format_version=5)
+    spec = ReportSpec(title="Summary \U0010fffd", columns=[{"name": "ROW", "label": "Statistic"},
+                                                          {"name": "A", "label": "Active"}])
+    result = render_report(path, spec, tmp_path / "summary.pdf")
+    assert "U+10FFFD" in str(result["statistical_warnings"])

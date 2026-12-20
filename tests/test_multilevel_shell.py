@@ -132,3 +132,17 @@ def test_row_label_override_requires_user_source_and_preserves_shell(tmp_path):
     assert validate_display_row_labels(rows, ["ROW"], effective) == 4
     with pytest.raises(ValueError, match="evaluable n"):
         validate_display_row_labels({**rows, "ROW": ["n", *rows["ROW"][1:]]}, ["ROW"], effective)
+
+
+def test_layout_only_refresh_refuses_semantic_changes(tmp_path):
+    root = create_demo(tmp_path / "study")
+    snapshot = dispatch(str(root), "preprocess", {})["snapshot"]
+    path = Project(root).state / "snapshots" / snapshot / "manifest.json"
+    manifest = read_json(path)
+    manifest.pop("shell_layout_version")
+    manifest["tasks"][0]["shell"]["source"]["datasets"].append("ADAE")
+    atomic_json(path, manifest)
+    with pytest.raises(HarnessError) as err:
+        dispatch(str(root), "preprocess", {})
+    assert err.value.code == "SHELL_SEMANTICS_CHANGED"
+    assert read_json(path) == manifest

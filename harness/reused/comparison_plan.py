@@ -7,7 +7,8 @@ import re
 from typing import Any
 
 from .report_pdf import _header_band_spans, header_rows, title_lines
-from .sas_reports import _normalize_row_label
+from .row_labels import label_text, normalize_row_label
+from .shell_parser import output_kind
 
 
 def _difference(left, right):
@@ -47,10 +48,11 @@ def align_section_rows(
     r_rows: list[tuple[Any, ...]],
     sas_rows: list[tuple[Any, ...]],
     stub_count: int,
+    *, normalize=normalize_row_label,
 ) -> list[tuple[str, tuple[Any, ...] | None, tuple[Any, ...] | None]]:
     """Align R and SAS display rows by normalized stub labels without cascading drift."""
-    r_keys = [tuple(_normalize_row_label(c) for c in row[:stub_count]) for row in r_rows]
-    s_keys = [tuple(_normalize_row_label(c) for c in row[:stub_count]) for row in sas_rows]
+    r_keys = [tuple(normalize(c) for c in row[:stub_count]) for row in r_rows]
+    s_keys = [tuple(normalize(c) for c in row[:stub_count]) for row in sas_rows]
     if len(r_rows) == len(sas_rows) and r_keys == s_keys:
         return [("pair", r, s) for r, s in zip(r_rows, sas_rows)]
 
@@ -107,6 +109,14 @@ def section_plan(section, left, right, shell, stubs, *, order=None, limit=12, di
                 note(key, a, b)
                 notices.append(f"{key} R: {a[:100] or 'missing'} / SAS: {b[:100] or 'missing'}")
 
+        if (left and right and left.get("footnotes_source") != "annotation"
+                and right.get("footnotes_source") != "annotation"):
+            a = [_clean_text(n) for n in r_spec.footnotes if _clean_text(n)]
+            b = [_clean_text(n) for n in s_spec.footnotes if _clean_text(n)]
+            if a != b:
+                note("footnotes", a, b)
+                notices.append("Footnotes differ")
+
     r_headers, s_headers = (left or ref)["headers"], (right or ref)["headers"]
     width = max(len(r_headers), len(s_headers))
     if len(r_headers) != len(s_headers):
@@ -134,9 +144,11 @@ def section_plan(section, left, right, shell, stubs, *, order=None, limit=12, di
         note("denominator" if ns[0] != ns[1] else "header", a, b, col+1,
              header_level=level+1, end_column=spans.get((level, col), col+1))
 
+    normalize = label_text if output_kind(shell) == "Listing" else normalize_row_label
     matrix = []
     ri = si = 0
-    for tag, r, s in align_section_rows((left or {}).get("rows", []), (right or {}).get("rows", []), stubs):
+    for tag, r, s in align_section_rows((left or {}).get("rows", []), (right or {}).get("rows", []),
+                                        stubs, normalize=normalize):
         ri += r is not None
         si += s is not None
         if tag != "pair":
@@ -151,7 +163,7 @@ def section_plan(section, left, right, shell, stubs, *, order=None, limit=12, di
             kind = tag
             if tag == "pair":
                 if j < stubs:
-                    kind = "same" if _normalize_row_label(a) == _normalize_row_label(b) else "row_label"
+                    kind = "same" if normalize(x) == normalize(y) else "row_label"
                 else:
                     kind = "same" if a == b else (diff_classifier or _difference)(a, b)
                 if kind != "same":
@@ -182,9 +194,11 @@ def table_plan(left, right, shell, stubs, limit=12):
                              r_rows=a["rows"] if a else [], sas_rows=b["rows"] if b else []))
     result = dict(status="different" if counts else "matched", counts=dict(counts), examples=examples,
                   section_order={"r": list(r), "sas": list(sas)})
-    from .shell_parser import output_kind
     if output_kind(shell) == "Listing":
         result["alignment"] = {key: listing_alignment(r[key], sas[key]) for key in r if key in sas}
+        unmatched = sum(v.get("r_only", 0) + v.get("sas_only", 0) for v in result["alignment"].values())
+        if not counts and unmatched:
+            result.update(status="different", counts={"listing_keys": unmatched})
         for example in examples:
             if example.get("row") is not None:
                 example.pop("r", None)
@@ -214,7 +228,7 @@ def listing_alignment(left, right):
         for row in section["rows"]:
             if len(row) != len(headers):
                 return None
-            raw = _clean_text(row[identity])
+            raw = label_text(row[identity]).strip()
             if raw.casefold() in {"", ".", "-", "--", "n/a", "na", "ne"}:
                 raw = ""
             if raw:

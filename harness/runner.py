@@ -250,9 +250,10 @@ def execute(project: Project, directory: Path, environment: dict, data_dir: Path
             process.kill()
             process.wait(timeout=10)
         try:
-            subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=15)
+            removal = subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=15)
+            cleanup_failed = removal.returncode != 0
         except (OSError, subprocess.TimeoutExpired):
-            pass
+            cleanup_failed = True
     log_limit = log_limit or sum(p.stat().st_size for p in (stdout_path, stderr_path)) > 16 * 1024 * 1024
     # Keep raw logs local and only send bounded diagnostic lines back to the host.
     log_parts = []
@@ -270,13 +271,14 @@ def execute(project: Project, directory: Path, environment: dict, data_dir: Path
         errors = re.findall(r"(?im)^\s*(?:ERROR|UNSUPPORTED)\b[^\n]*", log)
         program = directory / "program.sas"
         notes = sas_note_diagnostics(log, program.read_text() if program.is_file() else "")
-        if any(re.search(r"\bfile .+? does not exist", error, re.I) for error in errors):
-            notes.insert(0, {"code": "SAS_FILE_NOT_FOUND", "severity": "error", "repair_target": "program",
+        missing_files = sum(bool(re.search(r"\bfile .+? does not exist", error, re.I)) for error in errors)
+        if missing_files:
+            notes.insert(0, {"code": "SAS_FILE_NOT_FOUND", "occurrences": missing_files, "severity": "error", "repair_target": "program",
                              "message": "输入库请照 contract.xport_inputs 逐文件绑定，文件名区分大小写，"
                                         "SET 使用文件内成员名。WORK 表请检查上游 DATA/PROC 输出及执行顺序。"})
         for note in notes:
             destination = errors if note["severity"] == "error" else warnings
-            destination.append(f"{note['code']} ({note['occurrences']}) {note['message']}")
+            destination.append(f"{note['code']} ({note.get('occurrences', 1)}) {note['message']}")
         if not errors and returncode not in (0, 137):
             errors.append(f"OpenSAS 非零退出（returncode={returncode}），未发现明确的错误行。")
         for pattern, code, hint in [
@@ -301,6 +303,8 @@ def execute(project: Project, directory: Path, environment: dict, data_dir: Path
         "warnings": [_redact_diagnostic(s) for s in warnings[:8]],
         "stdout_path": str(stdout_path), "stderr_path": str(stderr_path),
     }
+    if cleanup_failed:
+        result["container_cleanup_failed"] = True
     if returncode == 137:
         result["oom_killed"] = oom
         explanation = {True: "Docker 确认内存超限，先筛选并裁剪输入列，检查多对多连接。",
@@ -555,13 +559,8 @@ def _check_r_xpt_value_sanity(data: dict, display_cols: list[str], stub_count: i
     """Reject leaked subject ID columns, negative counts, and out-of-range percentages (SAS parity)."""
     from .reused.statistical_checks import percentage_out_of_range, subject_percent_cell
 
-    hidden_ids = {
-        name for name in data
-        if name.upper() in {"USUBJID", "SUBJID", "STUDYID"}
-        and name.casefold() not in {c.casefold() for c in display_cols}
-    }
-    if hidden_ids:
-        raise ValueError("最终展示 XPT 夹带未声明展示的原始标识列：" + ", ".join(sorted(hidden_ids)) + "；请只保留展示列及必要排序字段。")
+    from .materials import check_hidden_columns
+    check_hidden_columns(data, display_cols)
     if not display_cols or stub_count >= len(display_cols):
         return
     row_count = len(data[display_cols[0]])
@@ -618,7 +617,7 @@ def check_outputs(directory: Path, task: dict, spec: dict, *, acceptance=None) -
             issues.append({"check": "PDF_EMPTY", "severity": "error", "message": "PDF 没有页面。"})
         if not any((p.extract_text() or "").strip() for p in reader.pages):
             issues.append({"check": "PDF_UNREADABLE", "severity": "error", "message": "无法提取 PDF 内容，首版不能验收。"})
-        data, _meta = pyreadstat.read_xport(str(expected["xpt"]), output_format="dict")
+        data, _meta = pyreadstat.read_xport(str(expected["xpt"]), output_format="dict", disable_datetime_conversion=True)
         statistics["section_ids"].append("primary")
         rows = len(next(iter(data.values()))) if data else 0
         width = shell.get("table", {}).get("column_count") or len(data)
@@ -670,7 +669,7 @@ def check_outputs(directory: Path, task: dict, spec: dict, *, acceptance=None) -
     except Exception as e:
         from .diagnostics import output_issue
         from .reused.shell_parser import output_kind
-        issues.append(output_issue(e, listing=output_kind(task["shell"]) == "Listing"))
+        issues.append(output_issue(e, directory=directory, listing=output_kind(task["shell"]) == "Listing"))
     return {"status": "fail" if any(i["severity"] == "error" for i in issues) else "pass", "issues": issues,
             "column_headers": column_headers, "statistical_relationships_checked": relationships, "summary_blocks_checked": summary_blocks, "paired_count_checks": paired,
             "statistical_acceptance": statistics,

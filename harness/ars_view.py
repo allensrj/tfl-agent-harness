@@ -120,17 +120,7 @@ def _dsl_to_where_clause(
 ) -> dict[str, Any]:
     """Convert harness condition DSL into a CDISC ARS v1.0 WhereClause object."""
     if not isinstance(node, dict):
-        text = str(node or "").strip()
-        return {
-            "level": level,
-            "order": order,
-            "condition": {
-                "dataset": dataset,
-                "variable": variable or "USUBJID",
-                "comparator": "EQ",
-                "value": [text] if text else [""],
-            },
-        }
+        return {"level": level, "order": order, "description": str(node or "").strip()}
     op = str(node.get("op") or "").strip().lower()
     if op in ("and", "or"):
         children = [
@@ -156,17 +146,7 @@ def _dsl_to_where_clause(
             },
         }
     if op == "expr":
-        text = str(node.get("text") or "").strip()
-        return {
-            "level": level,
-            "order": order,
-            "condition": {
-                "dataset": dataset,
-                "variable": variable or "EXPRESSION",
-                "comparator": "EQ",
-                "value": [text],
-            },
-        }
+        return {"level": level, "order": order, "description": str(node.get("text") or "").strip()}
     var = str(node.get("variable") or variable or "").strip()
     comp = _COMPARATOR_MAP.get(op, "EQ")
     if op in ("missing", "is_missing", "not_missing"):
@@ -606,8 +586,12 @@ def build_study_ars_bundle(study_id: str, tasks: list[dict]) -> dict[str, Any]:
             f_var = str(flt.get("variable") or "")
             f_cond = flt.get("condition")
             # Skip duplicate of the AnalysisSet population filter
-            if f_ds.upper() == pop_ds.upper() and f_var.upper() == pop_var.upper() and pop_var:
-                continue
+            if (pop_var and f_ds.upper() == pop_ds.upper() and f_var.upper() == pop_var.upper()
+                    and isinstance(f_cond, dict) and str(f_cond.get("variable") or f_var).upper() == pop_var.upper()):
+                op = f_cond.get("op")
+                values = [f_cond.get("value")] if op == "eq" else f_cond.get("values", []) if op == "in" else []
+                if (pop_vals and set(map(str, values)) == set(pop_vals)) or (not pop_vals and op == "not_missing"):
+                    continue
             f_reason = str(flt.get("usage") or flt.get("reason") or "").strip()
             f_human = human_condition(f_cond, dataset=f_ds) if f_cond else (f"{f_ds}.{f_var}" if f_var else f_reason)
             wc = _dsl_to_where_clause(f_cond or f_reason, dataset=f_ds, variable=f_var)
@@ -618,7 +602,7 @@ def build_study_ars_bundle(study_id: str, tasks: list[dict]) -> dict[str, Any]:
                 "label": f"{_r}（{_h}）" if _r and _h and _r != _h else (_h or _r),
                 "level": 1,
                 "order": n,
-                **({k: v for k, v in _wc.items() if k in ("condition", "compoundExpression")}),
+                **({k: v for k, v in _wc.items() if k in ("condition", "compoundExpression", "description")}),
                 "_human": _h,
                 "_dataset": _ds,
                 "_variable": _v,

@@ -16,6 +16,8 @@ from scripts.smoke_sas import PROGRAM
 def test_real_dual_language_qc(tmp_path, multi_stub):
     root = create_demo(tmp_path / "synthetic")
     if multi_stub:
+        # Exercise XPORT input in both languages. Only the SAS mount gets an .xpt alias.
+        (root / "data/adsl.xpt").rename(root / "data/adsl.xport")
         from docx import Document
         from docx.shared import Inches
 
@@ -44,6 +46,7 @@ def test_real_dual_language_qc(tmp_path, multi_stub):
         if multi_stub:
             view = call("tfl_task", action="get", tfl_id=tid, detail="annotation", include_image=False)
             assert view["shell"]["table"]["body_rows"][0]["raw_row_labels"] == ["Age", "n"]
+            spec["source_datasets"][0]["file_name"] = "adsl.xport"
             spec["row_definitions"][0]["row_label"] = "Age / n"
             spec["display"]["required_row_labels"] = ["Age / n", "Mean (SD)"]
         rules = {"cohorts": {}, "cells": []}
@@ -311,3 +314,54 @@ data dest.final; set work.display; run;
         assert call("tfl_compare")["summary"] == {"matched": 1}
     finally:
         client.close()
+
+
+@pytest.mark.skipif(os.environ.get("TFL_TEST_DOCKER") != "1", reason="requires OpenSAS")
+def test_sas_diagnostics_and_helpers(tmp_path):
+    from harness.project import Project
+    from harness.runner import execute, image_info
+
+    project = Project(create_demo(tmp_path / "demo"))
+    environment = image_info(project, language="sas")
+
+    def run(name, code):
+        job = tmp_path / name
+        job.mkdir()
+        inputs = job / "inputs"
+        inputs.mkdir()
+        (job / "program.sas").write_text(code)
+        return execute(project, job, environment, inputs, None, language="sas")
+
+    missing = run("missing", "data work.demo; set work.absent; run;")
+    assert missing["status"] == "failed"
+    assert any(n["code"] == "SAS_FILE_NOT_FOUND" and n["occurrences"] >= 1 for n in missing["diagnostics"])
+    bad = run("invalid", """
+data _null_;
+  length a b c d e $200;
+  %tfl_fmt_pct(n=1,dn=0,out=a);
+  %tfl_fmt_npct(n=3,dn=2,out=b);
+  %tfl_fmt_npct_e(n=1,dn=4,e=0,out=c);
+  %tfl_fmt_ratio_npct(n=2,dn=1,out=d);
+  %tfl_fmt_pval(value=-0.1,out=e);
+run;""")
+    assert bad["status"] == "failed"
+    assert sum("TFL_INVALID_COUNT" in msg for msg in bad["errors"]) == 3
+    assert "TFL_INVALID_EVENT_COUNT" in str(bad["errors"]) and "TFL_INVALID_PVALUE" in str(bad["errors"])
+    good = run("valid", """
+data _null_;
+  length a b c d e $200;
+  %tfl_fmt_pct(n=0,dn=0,out=a);
+  %tfl_fmt_npct(n=1,dn=16,out=b);
+  %tfl_fmt_npct_e(n=1,dn=1001,e=2,out=c);
+  %tfl_fmt_ratio_npct(n=1999,dn=2000,out=d);
+  %tfl_fmt_pval(value=0.01,out=e);
+  if a ne '(NE)' or b ne '1 (6.3)' or c ne '1 (<0.1) [2]' or d ne '1999/2000 (>99.9)'
+     or e ne '0.0100' then put 'ERROR: formatting mismatch';
+run;
+data work.arms; grp=1; trtcode=1; run;
+data work.subjects; length usubjid $8; flag='Y'; trt=1; usubjid='s1'; output; trt=2; usubjid='s2'; output; run;
+%tfl_population(data=work.subjects,groups=work.arms,flag=flag,trt=trt);
+data _null_; set work.pop; if usubjid ne 's1' then put 'ERROR: invalid group'; run;
+""")
+    assert good["status"] == "passed", good
+    assert "TFL_UNMAPPED_TREATMENT" in str(good["warnings"])

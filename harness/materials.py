@@ -4,11 +4,12 @@ from __future__ import annotations
 import math
 import re
 import shutil
-from collections import Counter, defaultdict
+from collections import defaultdict
 from pathlib import Path
 
 from .common import HarnessError, atomic_json, digest, file_hash, read_json, safe_id
 from .project import Project
+from .reused.tracker_reader import header_key
 from .shell_artifacts import write_shell_artifacts
 from .store import Store
 
@@ -54,7 +55,9 @@ CATALOG_FIELDS = {"parameters": ("PARAMCD", "PARAM"), "visits": ("AVISITN", "AVI
                   "parameter_visit_timepoint": ("PARAMCD", "AVISITN", "AVISIT", "ATPTN", "ATPT"),
                   "parameter_criteria_flags": ("PARAMCD", "CRIT1FL")}
 _PARAM_CAT_VALUE_COLS = ("AVALC", "BASEC")
-_PROFILE_VERSION = 3
+_PROFILE_VERSION = 4
+# Bump for semantic changes to source/row parsing. SHELL_LAYOUT_VERSION is layout-only.
+_PARSER_VERSION = "pi-tfl-v4"
 _NARRATIVE_PARAMETER_RE = re.compile(r"(?:NOTE|COMM|SPEC|TEXT|DESC|REAS|FREE|NARR|OTHER|VERBATIM|TERM)", re.I)
 _IDENTIFYING_VALUE_RE = re.compile(
     r"\d{2,}(?:[-/.:]\d+)+|\b[A-Z0-9]+(?:[-_][A-Z0-9]+){2,}\b|\b[A-Z_-]*\d+[A-Z0-9_-]*\b", re.I,
@@ -63,6 +66,17 @@ _CLINICAL_CATEGORY_RE = re.compile(
     r"(?:normal|(?:ab\.?|abnormal)(?:(?:\s*,\s*|\s+)(?:ncs|cs))?|low|high|positive|negative|"
     r"yes|no|mild|moderate|severe|ncs|cs|not done|missing|unknown|grade\s+[0-5])", re.I,
 )
+
+
+def check_hidden_columns(data, display_cols):
+    """Disallow sensitive source columns, while allowing ordinary sort and denominator fields."""
+    visible = {c.upper() for c in display_cols}
+    hidden = [c for c in data if c.upper() not in visible and (
+        c.upper() in _PRIVACY_EXCLUDED_EXACT or
+        re.search(r"^SUBJ|SUBJID|SITEID|PATID|INVEST|(?:DT|DTC|DTM|TERM|DECOD|TEXT|TXT|NOTE|REAS|COMM)$", c, re.I))]
+    if hidden:
+        raise ValueError("最终展示 XPT 夹带未声明展示的原始标识列或敏感列：" + ", ".join(sorted(hidden)) +
+                         "。请只保留展示列、实算分母及必要排序字段。")
 
 
 def _codelists(define):
@@ -106,28 +120,27 @@ def _is_missing_value(value) -> bool:
     return False
 
 
-def _parameter_categories(parameters, values, *, coded):
-    by_parameter = defaultdict(Counter)
+def _parameter_categories(parameters, values, *, allowed):
+    by_parameter = defaultdict(set)
     for parameter, value in zip(parameters, values):
         if _is_missing_value(parameter) or _is_missing_value(value):
             continue
         parameter, value = str(parameter).strip(), str(value).strip()
         if not _NARRATIVE_PARAMETER_RE.search(parameter):
-            by_parameter[parameter][value] += 1
+            by_parameter[parameter].add(value)
 
-    for parameter, counts in by_parameter.items():
-        if len(counts) > 20:
+    for parameter, levels in by_parameter.items():
+        if len(levels) > 20:
             continue
         controlled = {
-            value for value in counts
+            value for value in levels
             if len(value) <= 48 and len(value.split()) <= 6
             and (_CLINICAL_CATEGORY_RE.fullmatch(value) or not _IDENTIFYING_VALUE_RE.search(value))
         }
-        if len(controlled) != len(counts):
+        if len(controlled) != len(levels):
             continue
-        mostly_singletons = sum(count == 1 for count in counts.values()) > len(counts) / 2
-        for value, count in counts.items():
-            if coded or _CLINICAL_CATEGORY_RE.fullmatch(value) or (count > 1 and not mostly_singletons):
+        for value in levels:
+            if (value in allowed if allowed is not None else _CLINICAL_CATEGORY_RE.fullmatch(value)):
                 yield parameter, value
 
 
@@ -150,8 +163,8 @@ def analysis_catalog(data, *, codelist_vars: set[str] | dict[str, set[str]] | No
     if "PARAMCD" in upper:
         for val_col in _PARAM_CAT_VALUE_COLS:
             if val_col in upper:
-                pairs = list(_parameter_categories(upper["PARAMCD"], upper[val_col],
-                                                    coded=val_col in (codelist_vars or ())))
+                allowed = codelist_vars.get(val_col) if isinstance(codelist_vars, dict) else None
+                pairs = list(_parameter_categories(upper["PARAMCD"], upper[val_col], allowed=allowed))
                 if pairs:
                     catalog[f"parameter_{val_col.lower()}"] = {
                         "values": [{"PARAMCD": p, val_col: v} for p, v in sorted(pairs)] if len(pairs) <= 300 else [],
@@ -266,7 +279,7 @@ def tracker_footnotes(tracker_row: dict | None) -> list[str]:
     if not isinstance(tracker_row, dict):
         return []
     orig = tracker_row.get("original") if isinstance(tracker_row.get("original"), dict) else tracker_row
-    lower = {str(k).strip().lower().replace("_", " "): v for k, v in orig.items() if k is not None}
+    lower = {header_key(str(k)): v for k, v in orig.items() if k is not None}
     raw = lower.get("footnotes") or lower.get("footnote") or ""
     if not raw or not str(raw).strip():
         return []
@@ -286,7 +299,7 @@ def tracker_rows(path: Path, sheet: str | None = None, *, known_datasets: set[st
     result = []
     for row in rows:
         row = {str(k).strip(): str(v or "").strip() for k, v in row.items() if k is not None}
-        lower = {k.lower().replace("_", " "): v for k, v in row.items()}
+        lower = {header_key(k): v for k, v in row.items()}
         number = normalize_number(lower.get("table number") or lower.get("tfl id") or lower.get("number"))
         if number:
             src_raw = lower.get("source") or lower.get("source data") or lower.get("datasets", "")
@@ -351,6 +364,11 @@ def parse_shell_sources(directory, inputs, *, known_datasets: set[str] | None = 
     return shells
 
 
+def _shell_semantics(shell):
+    return (shell.get("source"), shell.get("programming_note"), shell.get("footnotes"),
+            [(row.get("is_header"), row.get("cells")) for row in shell["table"]["rows"]])
+
+
 def _task_id_for(index: int, number: str) -> str:
     sanitized = re.sub(r"[^A-Za-z0-9_.-]+", "_", number.replace(".", "_")).strip("_")
     return safe_id(f"{index:02d}_{sanitized}")
@@ -385,9 +403,8 @@ def preprocess(project: Project, *, on_invalidate=None, require_revision=False, 
         if accepted_input_revision != revision:
             raise HarnessError("INPUT_REVISION_REQUIRED", "请向研究方核对文件变更，确认新版后传入 accepted_input_revision。",
                                previous_snapshot=existing["snapshot"], changed_inputs=changes, input_revision=revision)
-    same_inputs = existing is not None and existing["inputs"] == inputs and not sheet_changed
-    snapshot = existing["snapshot"] if same_inputs else digest({
-        "inputs": inputs, "parser_version": "pi-tfl-v3", "tracker_sheet": project.tracker_sheet,
+    snapshot = digest({
+        "inputs": inputs, "parser_version": _PARSER_VERSION, "tracker_sheet": project.tracker_sheet,
     })
     destination = project.state / "snapshots" / snapshot
     artifacts = None
@@ -414,7 +431,11 @@ def preprocess(project: Project, *, on_invalidate=None, require_revision=False, 
             if name in schemas:
                 raise HarnessError("DUPLICATE_DATASET", f"数据集 {name} 有多个版本/格式，请选择一个。")
             schemas[name] = dataset_schema(path, data_hashes[path.name], codelist_vars=codelist_vars_by_ds.get(name))
-        known_datasets = set(schemas) | {d["name"].upper() for d in define.get("datasets", []) if d.get("name")}
+        defined = {d["name"].upper() for d in define.get("datasets", []) if d.get("name")}
+        known_datasets = set(schemas) | defined
+        warnings = list(define.get("warnings", []))
+        if set(schemas) - defined:
+            warnings.append("Define 未包含数据集：" + ", ".join(sorted(set(schemas) - defined)))
         rows = tracker_rows(next((stage / "tracker").iterdir()), project.tracker_sheet, known_datasets=known_datasets)
         shells = parse_shell_sources(stage, inputs, known_datasets=known_datasets)
         tasks = []
@@ -435,7 +456,9 @@ def preprocess(project: Project, *, on_invalidate=None, require_revision=False, 
                           "datasets": names, "table_fingerprint": fp, "shell": shell, "tracker": row,
                           "schemas": {n: schemas[n] for n in names},
                           "define": {**define, "datasets": task_define_datasets}})
-        manifest = {"snapshot": snapshot, "inputs": inputs, "tracker_sheet": project.tracker_sheet, "shell_layout_version": SHELL_LAYOUT_VERSION,
+        manifest = {"snapshot": snapshot, "parser_version": _PARSER_VERSION, "inputs": inputs,
+                    "tracker_sheet": project.tracker_sheet, "shell_layout_version": SHELL_LAYOUT_VERSION,
+                    "warnings": warnings,
                     "tasks": tasks, "dataset_files": {n: s["file"] for n, s in schemas.items()},
                     "untracked_shells": sorted(set(shells) - {r["number"] for r in rows})}
         artifacts = write_shell_artifacts(stage, tasks)
@@ -451,7 +474,10 @@ def preprocess(project: Project, *, on_invalidate=None, require_revision=False, 
         for task in manifest["tasks"]:
             if task["number"] not in shells:
                 raise HarnessError("SHELL_NOT_FOUND", f"冻结 Shell 缺少已登记表 {task['number']}。")
-            task["shell"] = shells[task["number"]]
+            refreshed = shells[task["number"]]
+            if _shell_semantics(task["shell"]) != _shell_semantics(refreshed):
+                raise HarnessError("SHELL_SEMANTICS_CHANGED", "布局更新改变了来源或行内容，请升级 parser_version 后重新预处理。")
+            task["shell"] = refreshed
         manifest["shell_layout_version"] = SHELL_LAYOUT_VERSION
         artifacts = write_shell_artifacts(destination, manifest["tasks"])
         atomic_json(destination / "manifest.json", manifest)
@@ -487,7 +513,7 @@ def preprocess(project: Project, *, on_invalidate=None, require_revision=False, 
         with_store.close()
     atomic_json(project.state / "current.json", {"snapshot": snapshot})
     return {"snapshot": snapshot, "previous_snapshot": existing["snapshot"] if existing else None,
-            "changed_inputs": changes,
+            "warnings": manifest.get("warnings", []), "changed_inputs": changes,
             "changed_dependencies": changed_dependencies,
             "preserved_tasks": preserved_ids, "invalidated_tasks": invalidated_ids,
             **({"removed_tasks": removed_ids} if removed_ids else {}),

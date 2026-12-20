@@ -59,6 +59,9 @@ No Data 仅在材料规定的触发条件成立时显示。条件型提示记入
 - 工具返回 `WAITING_HUMAN` 时，把链接告诉用户并结束本轮。用户在页面逐表确认或填写修改意见，再回到 Pi 输入「继续」。批准只来自用户在浏览器的选择。
 - 继续时重新读取任务包和当前标注哈希。以用户在审阅页直接保存的字段为准，保留这些更改。若其与 `analysis` 或 `display` 的具体规则冲突，先指出冲突并送审明确后的版本。`SHELL_ANNOTATION_APPROVED` 可进入编程，附加意见见 `shell_annotation_approval_feedback`。`SHELL_ANNOTATION_CHANGES_REQUESTED` 时读取 `shell_annotation_review_feedback` 及退回稿，修改后提交新版审阅。对用户已要求出表的批次，在首批标注获批后且编写前调用 `tfl_draft_mode(action="select")`，请用户选择主 Agent 逐表编写或子 Agent 并行生成草稿。选择在当前 Pi 会话及研究中复用。
 
+- 保存标注时，传最新 `row_draft_token` 就省略 `row_definitions`。直接提交整表行定义时省略令牌。条件树引用的变量须存在于任务数据集中。
+- 独立 QC 的动态分类区分大小写。人工编辑行条件、数据来源、计数单位、分母或 Overall 后，须退回核对已有核验规则再送审。复查合并清单中的字符筛选和分节 PDF 告警。
+- SAS 按契约 `xport_inputs` 使用沙箱内文件名和成员名，尤其注意 `.xport` 输入的临时 `.xpt` 名。人数不能超过分母，分母为零时人数必须为零。R 人数、分母和事件数只允许等长向量或标量广播。
 - **字符分类筛选**。标注中 `row_label` 保留 Shell 原文，`condition` 填实际编码，忽略大小写的口径写入 `analysis.methods`。独立复算时在相应 `qc_rules.cohorts` 队列里用 `case_insensitive_filters` 列出需去首尾空格并忽略大小写的 `filters` 字段，例如 `["DCSREAS"]`。取值目录省略时勿猜测编码，先核对 Define 和编程说明。口径有歧义先澄清。
 
 **可独立核验的统计口径**

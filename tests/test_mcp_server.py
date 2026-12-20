@@ -162,6 +162,11 @@ def test_mcp_end_to_end_locked_study_review_ars_and_batch(tmp_path):
         upd, _ = client.call_tool("tfl_task", {"action": "update_rows", "tfl_id": tfl_id, "row_draft_token": token, "rows": row_payload})
         assert upd["ok"] is True and upd["result"]["remaining_count"] == 0
 
+        conflict, _ = client.call_tool("tfl_task", {
+            "action": "save_shell_annotation", "tfl_id": tfl_id,
+            "row_draft_token": upd["result"]["row_draft_token"], "shell_annotation": spec,
+        })
+        assert conflict["error"]["code"] == "ROW_DRAFT_CONFLICT"
         spec_no_rows = {k: v for k, v in spec.items() if k != "row_definitions"}
         saved, _ = client.call_tool("tfl_task", {
             "action": "save_shell_annotation",
@@ -646,3 +651,30 @@ def test_mcp_server_survives_host_realpath_on_venv_python(tmp_path):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=5)
+
+
+def test_preprocessing_and_nested_condition_guards(tmp_path):
+    study = create_demo(tmp_path / "study")
+    spec = read_json(study / "demo-shell_annotation.json")
+    tracker = study / "tracker/tracker.csv"
+    original = tracker.read_text()
+    tracker.write_text(original.replace(",ADSL,", ",ADSL ADAE,"))
+    client = _McpClient(["--study", str(study)])
+    try:
+        client.request("initialize", {"protocolVersion": "2025-03-26"})
+        bad = client.call_tool("tfl_preprocess")[0]
+        assert bad["error"]["code"] == "DATASET_NOT_FOUND" and "ADAE" in bad["error"]["message"]
+        tracker.write_text(original)
+        define = study / "define/define.xml"
+        define.write_text(define.read_text().replace("</Study>", '<MetaDataVersion OID="MDV.B"/></Study>')
+                          .replace("</ItemGroupDef>", '<ItemRef ItemOID="MISSING"/></ItemGroupDef>'))
+        prep = client.call_tool("tfl_preprocess")[0]
+        assert prep["ok"] and "MISSING" in str(prep["result"]["warnings"])
+        assert "MetaDataVersion" in str(prep["result"]["warnings"])
+        spec["row_definitions"][0]["condition"] = {
+            "op": "and", "conditions": [{"op": "not", "condition": {"op": "not_missing", "variable": "NO_VAR"}}]}
+        saved = client.call_tool("tfl_task", {"action": "save_shell_annotation", "tfl_id": spec["tfl_id"],
+                                               "shell_annotation": spec})[0]
+        assert not saved["ok"] and "NO_VAR" in str(saved["error"])
+    finally:
+        client.close()

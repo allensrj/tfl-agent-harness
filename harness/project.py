@@ -160,7 +160,7 @@ class Project:
         directory = self.paths[kind]
         if not directory.exists():
             return []
-        return sorted((p for p in directory.iterdir() if p.is_file() and p.suffix.lower() in EXTENSIONS[kind]),
+        return sorted((p for p in directory.iterdir() if not p.is_symlink() and p.is_file() and p.suffix.lower() in EXTENSIONS[kind]),
                       key=lambda p: p.name.lower())
 
     def _load_hash_cache(self) -> dict:

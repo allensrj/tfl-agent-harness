@@ -901,3 +901,15 @@ def test_reapproval_preserves_charges_and_finalization_obeys_stop(approved):
     assert result["pending_by_reason"] == {"ATTEMPT_BUDGET_EXHAUSTED": 1, "NOT_ATTEMPTED": 1}
     assert result["pending"][0]["next_action"] == "stop_and_report"
     assert result["pending"][1]["next_action"] == "tfl_submit_sas"
+
+
+def test_direct_r_respects_tracker_required_sections(study):
+    tracker = study / "tracker/tracker.csv"
+    tracker.write_text(tracker.read_text().replace("category\n", "category,Programming_Note\n")
+                       .replace("demography\n", "demography,separate Observed Case and LOCF\n"))
+    dispatch(str(study), "preprocess", {})
+    spec = read_json(study / "demo-shell_annotation.json")
+    version = dispatch(str(study), "save-spec", {"tfl_id": spec["tfl_id"], "spec": spec})
+    dispatch(str(study), "approve-spec", {"tfl_id": spec["tfl_id"], "spec_hash": version["spec_hash"]})
+    result = submit(study, version["spec_hash"], code="print(1)", preflight_only=True)
+    assert any(i.get("check") == "r_report_spec" for i in result["static"]["issues"])

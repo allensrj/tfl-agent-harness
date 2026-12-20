@@ -183,6 +183,19 @@ def _known_variables(task_payload: dict[str, Any]) -> set[str]:
     }
 
 
+def _check_condition_vars(node, path, known, errors):
+    if not known or not isinstance(node, dict):
+        return
+    name = node.get("variable")
+    if isinstance(name, str) and name and name not in known:
+        errors.append(f"{path}: 任务数据集中不存在变量 {name}。")
+    if isinstance(node.get("conditions"), list):
+        for i, child in enumerate(node["conditions"]):
+            _check_condition_vars(child, f"{path}.conditions[{i}]", known, errors)
+    if "condition" in node:
+        _check_condition_vars(node["condition"], f"{path}.condition", known, errors)
+
+
 def _normalize_row_updates(rows: Any) -> list[tuple[str, dict[str, Any] | None]]:
     """Accept either {row_id: {...}} mapping or [{row_id: ..., ...}] list."""
     items: list[tuple[str, dict[str, Any] | None]] = []
@@ -250,6 +263,8 @@ def _validate_single_row_entry(
             pass
         else:
             validate_condition(condition, f"{rid}.condition", errors, warnings, strict_dsl=True)
+            if not errors:
+                _check_condition_vars(condition, f"{rid}.condition", known_vars, errors)
 
     normalized: dict[str, Any] = {
         "row_id": rid,
@@ -365,7 +380,7 @@ def materialize_row_draft(
             current_row_draft_token=current_token,
         )
     if spec.get("row_definitions"):
-        return spec
+        raise HarnessError("ROW_DRAFT_CONFLICT", "请勿同时提交 row_draft_token 和非空 row_definitions，行草稿已保留。")
     missing = [
         {"row_id": sr["row_id"], "row_label": sr["row_label"], "section": sr["section"]}
         for sr in shell_rows if sr["row_id"] not in draft_rows
@@ -398,7 +413,7 @@ def check_row_coverage(spec: dict[str, Any], task_payload: dict[str, Any], *, re
     shell_rows = shell_rows_with_ids(task_payload.get("shell") or {})
     shell_by_id = {sr["row_id"]: sr for sr in shell_rows}
     row_defs = spec.get("row_definitions") if isinstance(spec, dict) else None
-    if not isinstance(row_defs, list) or not shell_rows:
+    if not isinstance(row_defs, list):
         return {"errors": [], "warnings": [], "missing_rows": [], "covered": 0, "total": len(shell_rows)}
 
     errors: list[str] = []
@@ -406,6 +421,12 @@ def check_row_coverage(spec: dict[str, Any], task_payload: dict[str, Any], *, re
     known_vars = _known_variables(task_payload)
     has_row_ids = any(isinstance(r, dict) and r.get("row_id") for r in row_defs)
     strict = require_complete or has_row_ids
+    for i, row in enumerate(row_defs):
+        if isinstance(row, dict):
+            rid = row.get("row_id") or f"row_definitions[{i}]"
+            _check_condition_vars(row.get("condition"), f"{rid}.condition", known_vars, errors)
+    if not shell_rows:
+        return {"errors": errors, "warnings": [], "missing_rows": [], "covered": 0, "total": 0}
 
     if has_row_ids:
         seen_ids: Counter[str] = Counter()

@@ -6,7 +6,7 @@ from pathlib import Path
 import site
 import sys
 
-__version__ = "0.1.0"
+__version__ = "1.0.0"
 
 
 def _bootstrap_harness_venv_site_packages() -> None:

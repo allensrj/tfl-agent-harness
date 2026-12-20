@@ -2,6 +2,7 @@
 from collections import Counter
 from pathlib import Path
 
+from .annotation_archive import current_archive
 from .common import HarnessError, atomic_json, file_hash, now, read_json
 from .comparison import compare_pdf_deliverables, compare_tasks
 from .materials import current_manifest
@@ -48,6 +49,9 @@ def finalize(project, store, payload):
     pending, risks, bundles = [], [], {}
     for task in tasks:
         tid = task["id"]
+        archive = current_archive(project, task, store)
+        if archive and archive["integrity"] == "modified":
+            risks.append({"tfl_id": tid, "code": "ANNOTATION_ARCHIVE_MODIFIED"})
         attempts = store.attempts(tid)
         states = language_status(project, store, attempts, task)
         for lang in languages:

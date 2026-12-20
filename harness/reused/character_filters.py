@@ -112,6 +112,25 @@ _WRAPPERS = {
 }
 
 
+_R_NORMALIZE_SELF = re.compile(
+    r"(?P<ref>(?:[\w.]+\s*\$\s*)?[\w.]+)\s*<-\s*(?P<fold>toupper|tolower)\s*\(\s*"
+    r"trimws\s*\(\s*(?P<cast>as\.character\s*\(\s*)?(?P=ref)\s*(?(cast)\))\s*\)\s*\)"
+)
+
+
+def _prior_r_normalization(code, start, ref):
+    """Only trust an adjacent standalone self-assignment to the very same reference."""
+    prefix = code[max(0, start - 512):start]
+    parts = re.split(r"[;\n]", prefix)
+    if len(parts) < 2 or not re.fullmatch(r"\s*(?:[\w.$]+\s*<-\s*)?", parts[-1]):
+        return []
+    previous = next((s.strip() for s in reversed(parts[:-1]) if s.strip()), "")
+    match = _R_NORMALIZE_SELF.fullmatch(previous)
+    if match and ref == match["ref"]:
+        return [str.strip, _WRAPPERS["r"][match["fold"]]]
+    return []
+
+
 def _comparisons(code, language, names):
     """Keep string contents opaque. Recognize simple column references and unary wrappers."""
     sas = language == "sas"
@@ -138,6 +157,9 @@ def _comparisons(code, language, names):
                and words[end:end+1] == [")"]):
             transforms.append(wrappers[words[start-2]])
             start, end = start - 2, end + 1
+        if not sas and not transforms and end < len(words) and words[end] in {"==", "!=", "%in%"}:
+            first = tokens[start].start()
+            transforms = _prior_r_normalization(code, first, code[first:token.end()])
         prev = words[start-1] if start > 0 else ""
         op = words[end] if end < len(words) else ""
         if start >= 2 and prev in ops and tokens[start-2].lastgroup == "string":

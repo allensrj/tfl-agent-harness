@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from .common import HarnessError, canonical
 from .materials import dataset_reader
 from .row_definitions import shell_rows_with_ids
-from .reused.row_labels import normalize_row_label
+from .reused.row_labels import clean_label, normalize_row_label
 from .reused.statistical_checks import SUBJECT_PERCENT, as_count, check_percentage
 
 
@@ -142,6 +142,9 @@ def check_review_dependencies(before, after):
         return {"population": (pop["dataset"], pop.get("variable"),
                                frozenset(map(canonical, pop.get("values") or []))),
                 "treatment": (trt["dataset"], trt["variable"]), "subject_key": analysis["subject_key"],
+                "row_definitions": [(r.get("row_id"), r.get("row_kind"), r.get("variables"), r.get("condition"))
+                                    for r in spec.get("row_definitions", [])],
+                **{k: analysis.get(k) for k in ("count_unit", "denominator", "total_rule", "datasets")},
                 "filter_variables": [(r["dataset"], r["variable"], r.get("condition"))
                                      for r in spec.get("filter_variables", [])],
                 "column_variables": [(r["dataset"], r["variable"]) for r in spec.get("column_variables", [])]}
@@ -157,16 +160,15 @@ def _validate_population(rules, population):
     variable = population.get("variable")
     if not variable:
         return
-    allowed = population["values"]
+    allowed = {_scalar(v) for v in population["values"]}
     bound = set()
     for name, cohort in rules.cohorts.items():
         if cohort.population_scope == "independent":
             continue
         direct = cohort.dataset == population["dataset"] and variable in cohort.filters
         if direct:
-            values = cohort.filters[variable]
-            complies = all(v in allowed for v in values) and (
-                cohort.population_scope == "subset" or all(v in values for v in allowed))
+            values = {_scalar(v) for v in cohort.filters[variable]}
+            complies = values <= allowed if cohort.population_scope == "subset" else values == allowed
         else:
             complies = cohort.within in bound
         if not complies:
@@ -285,7 +287,7 @@ def compute(rules, subject, paths):
         events = 0
         distinct_events = set()
         insensitive = set(rule.case_insensitive_filters)
-        filters = {k: {_filter_key(v, True) for v in values} if k in insensitive else set(values)
+        filters = {k: {_filter_key(v, k in insensitive) for v in values}
                    for k, values in rule.filters.items()}
         for i, value in enumerate(data[subject]):
             key = _scalar(value)
@@ -305,7 +307,7 @@ def compute(rules, subject, paths):
                 counter[projection] = 1 if record.distinct else counter[projection] + 1
             for category, levels in categories:
                 values = [_text(data[v][i]) for v in [category.variable, *category.label_variables]]
-                label = normalize_row_label(category.separator.join(values)) if values[0] else ""
+                label = clean_label(category.separator.join(values)) if values[0] else ""
                 if label:
                     levels[label].add(key)
             ids.add(key)
@@ -417,7 +419,7 @@ def verify(rules, counts, section, data, columns, limits, shell, *, progress=Non
         expected = counts["categories", idx]
         positions = defaultdict(list)
         for i, value in enumerate(data[columns[category.stub-1]]):
-            positions[normalize_row_label(value)].append(i)
+            positions[clean_label(value)].append(i)
         missing = len(expected.keys() - positions.keys())
         location = f"{section} {category.variable} 标签列 {category.stub}"
         if missing:

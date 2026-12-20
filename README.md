@@ -32,7 +32,7 @@ Unified TFL Core (harness/)
     - `adapters/workbuddy/`：默认向 `~/.workbuddy/mcp.json` 写入 `${CODEBUDDY_PROJECT_DIR}` 稳定模板（适配 WorkBuddy 5.13+ strict MCP 与 `McpTrustStore` 一次审批长期复用，兼容 5.11.x，支持 `--no-sync-workbuddy-mcp` 与 `--unregister-workbuddy-mcp`），并生成项目级配置与硬护栏。
     - `adapters/pi/` + 根目录 `.pi/`：保留 Pi 1.4+ 原生扩展、`tool_call` 拦截与子 Agent 并行起草能力，并统一由 `./start.sh pi <研究目录>` 启动。
 - **融合 Codex Desktop 四项核心临床与治理增强**：
-  1. **逐行 `row_id` 与增量行草稿（`harness/row_definitions.py`）**：冻结 Shell 每个非空正文行生成稳定 `row_id`（`row_<index>`）；支持 `tfl_task(action="update_rows")` 凭乐观锁 `row_draft_token` 分批填写长表（过期报 `ROW_DRAFT_CHANGED`）；保存标注时可传 `row_draft_token` 自动按 Shell 顺序合并并做全行覆盖校验（`SHELL_ROW_COVERAGE`），同时 100% 向后兼容整表直接提交 `row_definitions`。
+  1. **逐行 `row_id` 与增量行草稿（`harness/row_definitions.py`）**：冻结 Shell 每个非空正文行生成稳定 `row_id`（`row_<index>`）；支持 `tfl_task(action="update_rows")` 凭乐观锁 `row_draft_token` 分批填写长表（过期报 `ROW_DRAFT_CHANGED`）；保存标注时可传 `row_draft_token` 自动按 Shell 顺序合并并做全行覆盖校验（`SHELL_ROW_COVERAGE`）。也可不传令牌，直接提交完整 `row_definitions`。两种来源同时给出会报 `ROW_DRAFT_CONFLICT` 并保留草稿。
   2. **多候选治疗变量发现与校验（`harness/treatment.py`）**：自动汇总跨数据集治疗变量候选（planned/actual、period、Define 派生与观察取值），在 ITT/随机表自动识别 `equivalent_planned_groups`；支持可选结构化 `analysis.treatment.selection`（`basis`、`period`、`display_labels`、`evidence`、`change_reason`）与严格校验（`TREATMENT_SELECTION_INVALID`），向后兼容既有无 `selection` 标注。
   3. **场景化任务包投影（`harness/work_context.py`）**：新增 `detail="annotation"`（含 `body_rows`、`treatment_context`、`row_draft` 与按需 `variables=[...]` Define-XML 展开）与 `detail="repair"`（按 `language="r"|"sas"` 聚焦失败阶段、诊断、草稿路径与语言契约），并保留 `summary` / `full`。
   4. **预处理依赖拆分与补充证据保活**：`preprocess` 明确分离文件级 `changed_inputs` 与逐表组件级 `changed_dependencies`；已批准标注仅追加 `sources` 证据时记入 `supplemental_evidence` 事件并**保留原批准哈希与尝试预算**；`tfl_confirm_shell_annotation` 新增 `mode="approved"` 直接返回离线审批 HTML 存档；保留 `scripts/extend_attempts.py` 单表追加额度（上限 20）。
@@ -126,7 +126,7 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 | `tfl_merge_pdf` | 按 Tracker 顺序合并审阅稿（自动生成首页可点击 TOC 与完整 PDF 书签），报告覆盖范围、排除项与待复核项 |
 | `tfl_finalize` | 按目标范围自动合并、核对哈希与收录版本、双语对账，返回缺表原因和下一步 |
 
-## 自动收尾和验收覆盖（验收器 2.8）
+## 自动收尾和验收覆盖（验收器 2.9）
 
 调用 `tfl_finalize(target_languages=["r","sas"], compare_pdf=true)` 生成目标范围的审阅稿和对比稿。省略 `tfl_ids` 覆盖当前 Tracker 全部任务，限定范围时传非空 ID 数组。单语言传 `target_languages=["r"]` 或 `["sas"]`。默认双语只做结构化对账，用户要求可视化对比时才设 `compare_pdf=true`。合并和对比稿使用原有发布位置，会替换相应批次。该操作不提交代码、不审批、不复验、不扩额。
 
@@ -134,7 +134,7 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 - 先看 `resume_count` 和按语言列出的 `resume`，按 `pending[].next_action` 续做，最后按原范围再次收尾。审批、规则冲突、环境问题和额度耗尽单独报告。当前版本复验已失败时转修复，避免重复复验旧稿。
 - `INCOMPLETE` 表示还有目标缺失。按 `pending` 的语言及原因逐项处理，额度耗尽项停下报告。所有目标已收录但有双语差异、无法对账、运行或统计告警、待处理占位符，或使用较早的通过版本时返回 `REVIEW_REQUIRED`。其余返回 `DRAFT_COMPLETE`，仅表示审阅稿已收齐。
 - `checks` 分开列执行、产物、统计关系、独立期望值、获批规则状态及已核验数量。`not_checked` 表示缺乏已执行的检查证据。部分单元格通过不能外推至全表。双语匹配也不证明统计正确。
-- Listing 的 `alignment` 按明确的受试者标识、可识别的事件序号辅助定位差异。重复键和无键行不参加逐格匹配。严格展示差异仍保留。
+- Listing 行头严格区分大小写和前导零，明确的独有键会阻止匹配。`alignment` 按明确的受试者标识、可识别的事件序号辅助定位差异。重复键和无键行不参加辅助对齐。双方都有 `report_spec` 时也会核对脚注。直接绘制的 R PDF 沿用标注脚注作为参考，未做双语脚注实值对账。
 - `tfl_status` 的 `budget_used` 汇总当前有效任务的扣费次数。每项 `budget` 同时列出当前核准上限、同输入累计扣费和本版本扣费。相同输入或依赖指纹下重新审批不恢复已消耗额度，人工扩额仍受原批准版本约束。已移除后重新加入的任务按新生命周期统计。旧验收版本须先用 `tfl_revalidate` 免费复验。
 
 ## 增强核验契约
@@ -143,9 +143,9 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 - 单标签表可在 `display.exhaustive_row_blocks` 列出 `required_row_blocks` 中互斥且穷尽的父行名。仅对这些父行强制直接子项计数合计相等。Listing 的 `display.required_listing_columns` 按从 1 开始的绝对列号声明不可整列缺失的字段，允许组首显示和续行留空。
 - `analysis.qc_rules.categories` 可用 `label_variables` 追加同一来源的字段，按 `separator` 拼接复合标签，默认分隔符为 ` / `。只有能还原展示标签的字段才适用。
 - `analysis.qc_rules.records` 对已筛选人群核对记录内容及每种组合出现次数。示例 `{"cohort":"eligible","variables":["SUBJID","SEQ","RESULT"],"columns":[1,3,4],"carry":[1],"detail_column":3}`。展示列从 1 开始，含标签列。`carry` 声明组首后沿用的列。`detail_column` 为空的行只更新组首信息。`distinct=true` 时先按声明的源字段组合去重，仍会发现展示端多余重复。仅用于能直接对应的字段，源数据日期数值与展示日期字符串不能直接相比。报告仅含差异数量，不返回原始键或投影。
-- SAS 的 `contract.xport_inputs` 提供当前任务逐文件 LIBNAME 和成员名。`SAS_UNINITIALIZED` 提供变量名。仅能证明该变量只控制不保留且未被读取的单个赋值时降为警告，复杂语法和未知影响仍阻断。
+- SAS 的 `contract.xport_inputs` 提供当前任务逐文件 LIBNAME 和成员名。OpenSAS 0.9.1 使用临时 `.xpt` 文件名挂载 `.xport`，请按契约编程。`.sas7bdat` 输入需选用 R 或由研究方提供 XPT。`SAS_UNINITIALIZED` 提供变量名。仅能证明该变量只控制不保留且未被读取的单个赋值时降为警告，复杂语法和未知影响仍阻断。
 - 事件序号支持 AE No. 等明确表头。仅辅助对齐会归一纯数字序号的前导零，碰撞键排除。Listing 日期列整体错位、带编号的可评价人数汇总矛盾会阻断，部分日期、研究日缺项、可疑访视范围进入复核。
-- 批量返回 `issues` 前四项及 `additional_issues` 后续项，保留行列、正确值、错误代码与修复建议。SAS 明确的数据错误会阻断，隐式类型转换等风险进入 `run.diagnostics`。退出码 137 的 `oom_killed` 为 null 时缺少容器证据。
+- 批量返回 `issues` 前四项及 `additional_issues` 后续最多 16 项，保留行列、正确值、错误代码与修复建议。SAS 明确的数据错误会阻断，隐式类型转换等风险进入 `run.diagnostics`。退出码 137 的 `oom_killed` 为 null 时缺少容器证据。
 
 ## 统计验收与迁移
 
@@ -171,20 +171,20 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # 需要 SAS 时
 
 ### 统计验收与问题定位
 
-验收器 2.8 对 R 直接绘制的 PDF 和两种语言的统一渲染路径执行相同的展示数据检查。旧版本通过的项目需复验。复验沿用原程序的模型署名，执行复验的宿主另行记录。
+验收器 2.9 对 R 直接绘制的 PDF 和两种语言的统一渲染路径执行相同的展示数据检查。旧版本通过的项目需复验。复验沿用原程序的模型署名，执行复验的宿主另行记录。
 
 - 受试者比率的分母不得大于该组表头 N。仅对明确要求最高严重程度、且连续子行表示互斥等级的表检查子行人数之和是否超过父行。
 - 按访视核对 Observed、Change 和 Percent Change。若编程说明明确逐参数指定 d，且参数能与冻结目录唯一对应，按统一舍入规则核对展示精度。
 - SAS 预检报告静态 BY 键错误。动态宏无法解析时跳过该项。疑似重复的非零比率、局部全零的 Shift 表、额外访视和有风险的格式覆盖会产生复核提示。合并清单在 `review_pending.statistical_warnings` 列出相关任务，详情见各条目的 `statistical_warnings`。
-- MCP 批量提交先列错误，`issues` 最多返回四条，其余见 `additional_issues`。完整反馈仍可按任务和语言读取。
+- MCP 批量提交先列错误，`issues` 最多返回四条，再返回至多 16 条 `additional_issues`，总数见 `issue_count`。完整反馈仍可按任务和语言读取。
 
 ### 字符型筛选与展示
 
 遵守 `character_filter_rule`。先核对 Define、变量取值目录和编程说明，分开记录筛选编码与 Shell 展示标签。对忽略大小写的分类，只在比较时去首尾空格并统一两侧大小写。例如显示 `Completed`，SAS 用 `upcase(strip(DCSREAS)) = 'COMPLETED'`，R 用 `toupper(trimws(as.character(DCSREAS))) %in% "COMPLETED"`。标识符、连接键和区分大小写的编码保持原样。整行全零时核查条件、缺失和分母，不能凭双语一致认定正确。
 
-验收器 2.8 在 R、SAS 提交和复验时检查可静态识别的字面量比较（含相等、不等和集合成员判断）。完整取值目录能证明大小写或首尾空格不符时阻断。若同时存在多种写法且只命中部分写法，预检会提示复核。字符型 `*REAS`、`EOSSTT`、`EOTSTT` 缺少完整目录时，对含字母的字面量要求显式规范化，不读取或公开额外原因值。宏展开、间接引用、动态取值等可能超出预检范围。可用 `preflight_only=true` 先检查。
+验收器 2.9 在 R、SAS 提交和复验时检查可静态识别的字面量比较（含相等、不等和集合成员判断）。完整取值目录能证明大小写或首尾空格不符时阻断。若同时存在多种写法且只命中部分写法，预检和收尾都会提示复核。R 支持相邻语句对同一字段先执行 `DCSREAS <- toupper(trimws(DCSREAS))` 再比较。字符型 `*REAS`、`EOSSTT`、`EOTSTT` 缺少完整目录时，对含字母的字面量要求显式规范化，不读取或公开额外原因值。宏展开、间接引用、动态取值等可能超出预检范围。可用 `preflight_only=true` 先检查。
 
-独立计数默认沿用区分大小写的筛选。需要忽略大小写时，在送审前为指定队列声明 `"filters":{"DCSREAS":["COMPLETED"]},"case_insensitive_filters":["DCSREAS"]`，并在 `analysis.methods` 写明口径。仅所列字符字段在复算时对两侧去首尾空格并转大写，审阅页会标明。更改既有规则须重新审批。
+独立计数的字符筛选会去除两侧首尾空格，默认区分大小写。动态分类保留大小写。需要忽略大小写时，在送审前为指定队列声明 `"filters":{"DCSREAS":["COMPLETED"]},"case_insensitive_filters":["DCSREAS"]`，并在 `analysis.methods` 写明口径。仅所列字符字段在复算时额外转大写，审阅页会标明。更改既有规则须重新审批。
 
 ### 让核心独立复算获批计数
 

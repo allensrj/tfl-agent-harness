@@ -3,6 +3,8 @@
 from hashlib import sha256
 
 from .common import HarnessError, atomic_json
+from .diagnostics import output_issue
+from .reused.shell_parser import output_kind
 from .reused.character_filters import character_filter_issues
 from .reused.pdf_checks import non_landscape_pages, text_outside_page, verify_pdf
 from .reused.sas_data_steps import formatting_warnings
@@ -51,13 +53,18 @@ def prepare_report_spec(config, task, expectations):
     return errors, reports
 
 
+def mounted_filename(filename):
+    # OpenSAS 0.9.1 recognizes XPORT by the .xpt suffix, even with LIBNAME XPORT.
+    return filename[:-6] + ".xpt" if filename.lower().endswith(".xport") else filename
+
+
 def xport_inputs(payload, spec):
     """Offer usable libref/member pairs only for files mounted for this task."""
     import re
     bindings = {}
     for dataset in (spec or {}).get("analysis", {}).get("datasets", []):
         schema = payload.get("schemas", {}).get(dataset, {})
-        file = schema.get("file") or ""
+        file = mounted_filename(schema.get("file") or "")
         member = schema.get("sas_member") or dataset
         if (not re.fullmatch(r"[\w .-]+\.xpt", file, re.I)
                 or not re.fullmatch(r"[a-zA-Z_]\w{0,31}", member, re.ASCII)):
@@ -70,6 +77,10 @@ def xport_inputs(payload, spec):
 
 def prepare(code, config, task, expectations, *, require_header: bool = True, expected_model=None):
     errors = static_sas(code, require_header=require_header, task_id=task.get("id"), expected_model=expected_model)
+    for name in task["spec"]["analysis"]["datasets"]:
+        filename = task["payload"]["schemas"][name]["file"]
+        if filename.lower().endswith(".sas7bdat"):
+            errors.append(f"OpenSAS 的 XPORT 绑定不支持 {name} 的 .sas7bdat，请由研究方提供 XPT 或改用 R。")
     spec_errors, reports = prepare_report_spec(config, task, expectations)
     issues = [{"check": check, "severity": "error", "message": message}
               for check, messages in (("sas_preflight", errors), ("sas_report_spec", spec_errors))
@@ -112,7 +123,11 @@ def consolidate_sections(render_dir, sections):
         data.columns = data.columns.str.upper()
         data.insert(0, "RPTID", name)
         frames.append(data[["RPTID", *columns]])
-    pyreadstat.write_xport(pd.concat(frames, ignore_index=True), str(xpt), table_name="FINAL", file_format_version=5)
+    expected = pd.concat(frames, ignore_index=True)
+    pyreadstat.write_xport(expected, str(xpt), table_name="FINAL", file_format_version=5)
+    actual, _ = pyreadstat.read_xport(str(xpt), disable_datetime_conversion=True)
+    if not actual.equals(expected):
+        raise ValueError("合并 XPT 回读与原分节不一致，请核对行列、顺序、数据类型及字符截断。")
 
     with PdfWriter() as writer:
         for name, source, _ in sections:
@@ -179,9 +194,7 @@ def check(
                              **({"pdf_warnings": pdf_warnings} if pdf_warnings else {})}
             sections.append((name, pdf, xpt))
         except Exception as e:
-            from .diagnostics import output_issue
-            from .reused.shell_parser import output_kind
-            issues.append(output_issue(e, report_id=name, listing=output_kind(shell) == "Listing"))
+            issues.append(output_issue(e, directory=directory, report_id=name, listing=output_kind(shell) == "Listing"))
     populated = len(reports) >= 2 and any(result["has_nonzero_values"] for result in metrics.values())
     for name, (section_allowed, item) in section_zero_checks.items():
         if name not in metrics:
@@ -195,7 +208,8 @@ def check(
         try:
             sources = consolidate_sections(render_dir, sections)
         except Exception as e:
-            issues.append({"check": "section_schema", "severity": "error", "message": str(e)})
+            issue = output_issue(e, directory=directory, listing=output_kind(shell) == "Listing")
+            issues.append({**issue, "check": "section_schema"})
     statistics = {"status": "not_configured", "section_ids": inspected}
     if expectations:
         totals = {key: sum(m["statistical_checks"][key] for m in metrics.values()) for key in ("cells", "headers")}

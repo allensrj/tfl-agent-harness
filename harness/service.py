@@ -29,7 +29,7 @@ from .work_context import VALID_DETAILS, project_task_package
 
 LANGUAGES = ("r", "sas")
 # Bump when the deterministic output rules change. Missing versions require revalidation.
-VALIDATOR_VERSION = "2.8"
+VALIDATOR_VERSION = "2.9"
 _UI_ONLY_FILES = frozenset({"review.py", "review_page.py", "annotation_archive.py", "mcp_server.py", "launcher.py"})
 
 
@@ -102,9 +102,9 @@ def language_status(project, store, attempts, task, *, check_files=False):
             result[language]["landscape_checked"] = passed.get("pdf_orientation") == PDF_ORIENTATION
         if check_files and passed:
             artifacts = passed.get("artifacts", {})
-            result[language]["files_present"] = {"pdf", "xpt"} <= artifacts.keys() and all(
+            result[language]["files_present"] = {"pdf", "xpt", language} <= artifacts.keys() and all(
                 Path(item["path"]).is_file() for key, item in artifacts.items()
-                if key.partition(":")[0] in {"pdf", "xpt"})
+                if key.partition(":")[0] in {"pdf", "xpt", language})
     return result
 
 
@@ -516,7 +516,9 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
     from pydantic import ValidationError
 
     from .reused.r_static import run_static_r_checks
-    from .reused.sas_reports import ADDITIONAL_REPORTS, ReportSpec, approved_identity, extract_required_continuation_sections, title_methods
+    from .reused.sas_reports import (ADDITIONAL_REPORTS, ReportSpec, approved_identity,
+                                     extract_required_continuation_sections, requires_oc_locf, title_methods)
+    from .reused.tracker_reader import programming_note
     from .runner import check_outputs, execute, execute_r, image_info
     from . import sas_workflow
 
@@ -590,6 +592,7 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
         )
         display = task["spec"]["display"]
         if (needs_variants or additional_reports or any(approved_identity(display)) or title_methods(display["title"])
+                or requires_oc_locf(programming_note(task["payload"]["tracker"]["original"]))
                 or extract_required_continuation_sections(task["payload"]["shell"].get("programming_note"))):
             static["issues"].append({
                 "check": "r_report_spec", "severity": "error",
@@ -686,18 +689,19 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
         else:
             data_dir.mkdir()
             data_hashes = {i["name"]: i["sha256"] for i in manifest["inputs"] if i["kind"] == "data"}
+            inputs = {}
             for name in task["spec"]["analysis"]["datasets"]:
                 filename = manifest["dataset_files"][name]
                 source = project.state / "snapshots" / manifest["snapshot"] / "data" / filename
                 if source.is_symlink() or not source.is_file() or file_hash(source) != data_hashes[filename]:
                     raise HarnessError("SNAPSHOT_CHANGED", "冻结的输入已被修改，请恢复原件。")
-                shutil.copy2(source, data_dir / filename)
+                inputs[name] = data_dir / (sas_workflow.mounted_filename(filename) if language == "sas" else filename)
+                shutil.copy2(source, inputs[name])
             counts = None
             if rules:
                 analysis = task["spec"]["analysis"]
                 try:
-                    counts = rule_checks.compute(rules, analysis["subject_key"],
-                                                {k: data_dir / manifest["dataset_files"][k] for k in analysis["datasets"]})
+                    counts = rule_checks.compute(rules, analysis["subject_key"], inputs)
                 except ValueError as exc:
                     raise HarnessError("QC_RULE_CONFLICT", str(exc)) from exc
             if reuse:
@@ -711,6 +715,8 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
                 run = (execute(project, directory, environment, data_dir, spec_path, language=language) if language == "sas"
                        else execute_r(project, directory, environment, data_dir, spec_path))
             report["run"] = run
+            if run.get("container_cleanup_failed") and not reuse:
+                store.event(task_id, "container_cleanup_failed", {"attempt_id": attempt_id})
             if run["status"] != "passed":
                 report["failure_stage"] = "infrastructure" if run["returncode"] in {125, 126, 127} else f"{language}_execution"
             elif language == "r" and run.get("warning_count"):
@@ -778,7 +784,12 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
     finally:
         # Remove transient per-attempt dataset copies; immutable originals remain verified in the snapshot.
         if data_dir.exists():
-            shutil.rmtree(data_dir, ignore_errors=True)
+            try:
+                shutil.rmtree(data_dir)
+            except OSError as exc:
+                store.event(task_id, "attempt_data_cleanup_failed", {
+                    "attempt_id": attempt_id, "error": type(exc).__name__, "errno": exc.errno,
+                })
         if report["status"] != "AUTO_VALIDATED":
             restore_publication(directory)
             if report.get("failure_stage") in {"infrastructure", "approved_rules"}:
@@ -791,6 +802,16 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
         store.finish_attempt(attempt_id, task_id, report)
         if source_run_id and report["status"] == "AUTO_CHECK_FAILED":
             stale = comparison_paths(project, task_id)
+            bundle = bundle_path(project, language)
+            index = bundle.with_suffix(".manifest.json")
+            if index.is_file() and not index.is_symlink():
+                try:
+                    affected = any(e["tfl_id"] == task_id and e["attempt_id"] == source_run_id
+                                   for e in read_json(index)["entries"])
+                except (OSError, ValueError, KeyError, TypeError, HarnessError):
+                    affected = False  # A malformed index cannot establish ownership of this selection.
+                if affected:
+                    stale.update(p for p in (bundle, index) if p.is_file())
             if finalization_path(project).is_file():
                 stale.add(finalization_path(project))
             if stale:
@@ -841,26 +862,6 @@ def select_tasks(tasks, ids):
             or len(set(ids)) != len(ids) or set(ids) - {t["id"] for t in tasks}):
         raise HarnessError("INVALID_BUNDLE_TASKS", "清单为空或有重复、未知 TFL ID。")
     return [t for t in tasks if t["id"] in ids]
-
-
-def partial_cover(included, expected, excluded):
-    from io import BytesIO
-    from reportlab.pdfgen.canvas import Canvas
-    from pypdf import PdfReader
-
-    buf = BytesIO()
-    pdf = Canvas(buf, pagesize=(792, 612))
-    for index, item in enumerate(excluded):
-        if index % 23 == 0:
-            if index:
-                pdf.showPage()
-            pdf.setFont("Helvetica-Bold", 17)
-            pdf.drawString(54, 554, f"PARTIAL DRAFT   {included} / {expected} tables")
-            pdf.setFont("Helvetica", 11)
-            pdf.drawString(54, 528, "Independent QC and release review pending. Excluded tables:")
-        pdf.drawString(54, 496-(index % 23)*19, f"{item['tfl_id'][:58]}    {item['reason']}")
-    pdf.save()
-    return PdfReader(buf)
 
 
 def merge(project, store, task_ids=None, *, language="r", require_match=False):
@@ -978,7 +979,9 @@ def merge(project, store, task_ids=None, *, language="r", require_match=False):
                                                  for i in report.get(stage, {}).get("issues", [])
                                                  if i.get("severity") == "warning" and
                                                  (i.get("check") or i.get("category")) in
-                                                 {"statistical_review", "sas_format"}],
+                                                 {"statistical_review", "sas_format", "character_filter"}] +
+                            [w["message"] for section in report["output_check"].get("reports", {}).values()
+                             for w in section.get("pdf_warnings", [])],
                         "latest_attempt": reports[-1]["attempt_id"], "latest_status": reports[-1]["status"],
                         "approved_rule_checks": report["output_check"].get("approved_rule_checks", {"status": "not_configured"}),
                         "pdf_sha256": artifact["sha256"], "pages": len(source_pages),

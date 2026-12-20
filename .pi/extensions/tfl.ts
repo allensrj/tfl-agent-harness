@@ -492,7 +492,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.registerTool({
     name: "tfl_task", label: "TFL 任务与标注",
-    description: "list 列出任务。get 默认读取单表精简任务包（支持 detail=annotation|repair|summary|full，annotation 可传 variables 按需展开 Define 细节，repair 可传 language=r|sas，支持图像的模型会附表壳截图，重复读取传 include_image=false）。update_rows 凭 row_draft_token 分批写行定义。save_shell_annotation 保存完整标注（可传 row_draft_token 合并行草稿）。ars 导出 CDISC ARS v1.0 JSON。",
+    description: "list 列出任务。get 默认读取单表精简任务包（支持 detail=annotation|repair|summary|full，annotation 可传 variables 按需展开 Define 细节，repair 可传 language=r|sas，支持图像的模型会附表壳截图，重复读取传 include_image=false）。update_rows 凭 row_draft_token 分批写行定义。save_shell_annotation 保存完整标注（传 row_draft_token 时省略 row_definitions，自动合并行草稿）。ars 导出 CDISC ARS v1.0 JSON。",
     parameters: Type.Object({
       action: Type.Union([
         Type.Literal("list"),

@@ -115,3 +115,31 @@ def test_exact_match_with_other_spellings_prompts_review(lang, raw, normalized):
     assert not issues(lang, normalized, task)
     [impossible] = issues(lang, normalized.replace("COMPLETED", "Completed"), payload(profile={"levels": ["OTHER"]}))
     assert impossible["severity"] == "error"
+
+
+@pytest.mark.parametrize("ref", ["DCSREAS", "d$DCSREAS"])
+def test_1411_normalized_self_assignment(ref):
+    assignment = f"{ref} <- toupper(trimws({ref}))"
+    test = f'F7 <- {ref} == "COMPLETED"'
+    assert not issues("r", assignment + "\n" + test, payload())
+    assert not issues("r", assignment + "; " + test, payload())
+    assert issues("r", assignment + "\n" + test.replace("COMPLETED", "Completed"), payload())
+    assert issues("r", assignment + f"\n{ref} <- old\n" + test, payload())
+    assert issues("r", assignment + "\nother$DCSREAS == 'COMPLETED'", payload())
+
+
+def test_disposition_approved_count_rejects_shared_zero(tmp_path):
+    source = tmp_path / "adsl.xpt"
+    pyreadstat.write_xport(pd.DataFrame({"ID": ["1", "2", "3", "4"],
+        "DCSREAS": ["COMPLETED", "Completed", " completed ", ""]}), source, file_format_version=5)
+    rules = rule_checks.RuleSet.model_validate({
+        "cohorts": {"done": {"dataset": "ADSL", "filters": {"DCSREAS": ["COMPLETED"]},
+                             "case_insensitive_filters": ["DCSREAS"]}},
+        "cells": [{"row_id": "row_0", "column": 1, "format": "count_only", "numerator": "done"}]})
+    counts = rule_checks.compute(rules, "ID", {"ADSL": source})
+    shell = {"table": {"rows": [{"cells": ["Completed", "xx"]}]}}
+    data = {"ROW": ["Completed"], "A": ["3"]}
+    rule_checks.verify(rules, counts, "primary", data, list(data), {}, shell)
+    data["A"] = ["0"]
+    with pytest.raises(ValueError):
+        rule_checks.verify(rules, counts, "primary", data, list(data), {}, shell)

@@ -38,6 +38,7 @@ MAX_BATCH_SUBMISSIONS = 100
 _STUDY_STOP_CODES = frozenset({
     "INPUT_CHANGED",
     "INPUT_REVISION_REQUIRED",
+    "PREPROCESS_REQUIRED",
     "PROJECT_BUSY",
     "PROJECT_NOT_CONFIGURED",
     "SANDBOX_UNAVAILABLE",
@@ -166,7 +167,7 @@ def _tool_definitions(*, include_project_root: bool) -> list[dict[str, Any]]:
             "name": "tfl_task",
             "description": (
                 "管理单表任务与 shell_annotation：list 列出任务；get 读取任务包（detail 默认 annotation，含稳定 row_id、treatment_context、row_draft_token，可传 variables 按需展开 Define 细节；也支持 repair / summary / full；支持图像时附 Shell PNG）；"
-                "update_rows 凭 row_draft_token 分批写入逐行定义；save_shell_annotation 保存完整标注草案（可传 row_draft_token 自动合并行草稿）。"
+                "update_rows 凭 row_draft_token 分批写入逐行定义；save_shell_annotation 保存完整标注草案（传 row_draft_token 时省略 row_definitions，自动合并行草稿）。"
             ),
             "inputSchema": {
                 "type": "object",
@@ -692,10 +693,12 @@ class TflMcpServer:
                                            "message": message})
                     if r.get("error"):
                         issues.append({**r["error"], "severity": "error"})
+                        if r["error"].get("code") in _STUDY_STOP_CODES:
+                            stopped_reason = r["error"]
                     issues.sort(key=lambda issue: issue.get("severity") != "error")
                     results.append({
                         "issues": issues[:4],
-                        "additional_issues": issues[4:],
+                        "additional_issues": issues[4:20],
                         "issue_count": len(issues),
                         "checks": r.get("checks"),
                         "diagnostics": run.get("diagnostics", []),
@@ -828,6 +831,8 @@ def _read_message(stream) -> tuple[dict[str, Any] | None, bool]:
             continue
         if stripped.lower().startswith(b"content-length:"):
             length = int(stripped.split(b":", 1)[1].strip())
+            if not 0 <= length <= 32 * 1024 * 1024:
+                raise ValueError("Invalid MCP Content-Length")
             # Consume remaining headers until blank line
             while True:
                 hdr = stream.readline()

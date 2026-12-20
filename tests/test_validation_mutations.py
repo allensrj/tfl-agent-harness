@@ -495,3 +495,122 @@ def test_continuous_repair_distinguishes_missing_and_inconsistent_precision():
     with pytest.raises(ValidationIssue) as caught:
         validate_summary_blocks_by_columns(data, list(data), {})
     assert caught.value.details["inferred_digits"] == [0, 1]
+
+
+def test_listing_keys_are_strict_but_table_labels_are_not():
+    def part(key):
+        return [{"section": "primary", "headers": ["Subject ID", "Value"], "rows": [(key, "2")]}]
+    for a, b in [("SynA", "SYNA"), ("001", "1"), ("A-B", "A–B")]:
+        result, _ = table_plan(part(a), part(b), {"tfl_type": "Listing"}, 1)
+        assert result["status"] == "different" and result["counts"]
+        assert all("r" not in item and "sas" not in item for item in result["examples"])
+    assert table_plan(part("Sex"), part("SEX"), {"tfl_type": "Table"}, 1)[0]["status"] == "matched"
+
+
+def test_footnotes_compare_actual_sources_only():
+    from harness.reused.sas_reports import ReportSpec
+    def part(note, source="report_spec"):
+        spec = ReportSpec(title="Example", footnotes=[note], columns=[{"name": "ROW", "label": "Age"}])
+        return [{"section": "primary", "spec": spec, "headers": ["Age"], "rows": [("n",)],
+                 "footnotes_source": source}]
+    left = part("Dictionary  v1")
+    assert table_plan(left, part("Dictionary v1"), {}, 1)[0]["status"] == "matched"
+    assert table_plan(left, part("Dictionary v2"), {}, 1)[0]["counts"] == {"footnotes": 1}
+    assert table_plan(left, part("Dictionary xx", "annotation"), {}, 1)[0]["status"] == "matched"
+
+
+def test_listing_generic_error_redaction_and_local_log(tmp_path):
+    secret = "Synthetic    Narrative"
+    for error in (ValueError(secret), ValidationIssue("SUMMARY_ORDER", secret, context=secret)):
+        issue = output_issue(error, listing=True, directory=tmp_path)
+        assert secret not in str(issue)
+    assert secret in (tmp_path / "listing-validation.log").read_text()
+    safe = output_issue(ValidationIssue("LISTING_ID_EMPTY", "empty", column="C1"), listing=True)
+    assert safe["column"] == "C1" and safe["code"] == "LISTING_ID_EMPTY"
+
+
+def test_param_catalog_checks_membership_and_no_frequency_exception():
+    from harness.materials import analysis_catalog
+    for col in ("AVALC", "BASEC"):
+        data = {"PARAMCD": ["X"] * 5, col: ["HIGH", "LOW", "Private", "Private", "Controlled"]}
+        for policy, expected in [(None, {"HIGH", "LOW"}), ({col: {"LOW", "Controlled"}}, {"LOW", "Controlled"})]:
+            catalog = analysis_catalog(data, codelist_vars=policy)
+            assert {v[col] for v in catalog["parameter_" + col.lower()]["values"]} == expected
+
+
+def test_qc_review_binds_calculation_not_label(pipeline):
+    from copy import deepcopy
+    op, _, _, tid = pipeline
+    before = op("get-task", tfl_id=tid)["spec"]
+    after = deepcopy(before)
+    after["row_definitions"][0]["row_label"] = "New wording"
+    rule_checks.check_review_dependencies(before, after)
+    for key in ("count_unit", "denominator", "total_rule", "datasets", "condition", "row_kind", "variables"):
+        after = deepcopy(before)
+        target = after["row_definitions"][0] if key in ("condition", "row_kind", "variables") else after["analysis"]
+        target[key] = "changed"
+        with pytest.raises(HarnessError) as err:
+            rule_checks.check_review_dependencies(before, after)
+        assert err.value.code == "QC_RULE_CONFLICT"
+
+
+def test_mixed_source_and_tracker_header_normalization():
+    from harness.reused.shell_parser import extract_dataset_names
+    from harness.reused.tracker_reader import _records
+    from harness.reused.sas_reports import report_set
+    assert extract_dataset_names("ADaM DM ADAE ADSL DM", {"DM", "ADSL"}) == ["DM", "ADAE", "ADSL"]
+    with pytest.raises(ValueError, match="重复列名"):
+        _records(["Table Number", "Source", "source"], [["1", "ADSL", "ADAE"]])
+    report = {"title": "Example", "columns": [{"name": "ROW", "label": "Age"}]}
+    for key in ("Programming Note", "Programming_Note", "programming note"):
+        with pytest.raises(ValueError, match="LOCF"):
+            report_set(report, [], {key: "Produce separate Observed Case and LOCF reports"})
+
+
+def test_ars_expression_remains_descriptive():
+    from harness.ars_view import _dsl_to_where_clause
+    text = "select last nonmissing value"
+    for expr in (text, {"op": "expr", "text": text}):
+        result = _dsl_to_where_clause(expr, dataset="ADSL", variable="AGE")
+        assert result["description"] == text and "condition" not in result
+
+
+def test_hidden_sensitive_columns_and_approved_listing_columns():
+    from harness.materials import check_hidden_columns
+    for field in ("SUBJID", "AETERM", "SITEID", "DCSREAS", "FREETXT"):
+        with pytest.raises(ValueError, match="敏感列"):
+            check_hidden_columns(["ROW", "ROWID", field], ["ROW"])
+        check_hidden_columns(["ROW", "ROWID", field], ["ROW", field])
+
+
+def test_unique_expectations():
+    from harness.reused.statistical_acceptance import ExpectedReport, verify_expected_values
+    row = {"where": {"ROW": "n"}, "cells": {"A": 2}}
+    expected = ExpectedReport(rows=[row, row])
+    assert verify_expected_values({"ROW": ["n"], "A": [2]}, {}, expected)["cells"] == 1
+
+
+def test_archive_and_program_changes_are_visible(pipeline):
+    op, send, _, tid = pipeline
+    passed = send()
+    archive = Path(op("get-task", tfl_id=tid)["shell_annotation_archive"]["path"])
+    archive.write_text("modified")
+    result = op("finalize", target_languages=["r"])
+    assert result["status"] == "REVIEW_REQUIRED"
+    assert {"code": "ANNOTATION_ARCHIVE_MODIFIED", "tfl_id": tid} in result["risks"]
+    Path(passed["artifacts"]["r"]["path"]).unlink()
+    assert not op("status", target_languages=["r"])["complete"]
+
+
+def test_xport_alias_and_sas7bdat_hint(pipeline):
+    from harness.sas_workflow import prepare, xport_inputs
+    from test_workflow import demo_r_report
+    op, _, _, tid = pipeline
+    info = op("get-task", tfl_id=tid)
+    task = dict(id=tid, payload=info["task"], spec=info["spec"])
+    schema = task["payload"]["schemas"]["ADSL"]
+    schema["file"] = "ADSL.XPORT"
+    assert "ADSL.xpt" in xport_inputs(task["payload"], task["spec"])["ADSL"]["libname"]
+    schema["file"] = "ADSL.sas7bdat"
+    result, _ = prepare("data work.t; x=1; run;", {"report_spec": demo_r_report()}, task, None, require_header=False)
+    assert any(i["severity"] == "error" and ".sas7bdat" in i["message"] for i in result["issues"])

@@ -9,15 +9,21 @@
   proc sql;
     create table work._tf_pop as
     select a.USUBJID, g.GRP
-    from &data as a inner join &groups as g on a.&trt=g.TRTCODE
+    from &data as a left join &groups as g on a.&trt=g.TRTCODE
     where a.&flag='Y' and not missing(a.USUBJID)
-      and not missing(a.&trt) and not missing(g.TRTCODE);
+      and not missing(a.&trt);
   quit;
   proc sort data=work._tf_pop nodupkey;
     by USUBJID GRP;
   run;
   data &out;
     set work._tf_pop;
+    retain _TF_WARNED 0;
+    if missing(GRP) then do;
+      if not _TF_WARNED then put 'WARNING: TFL_UNMAPPED_TREATMENT check GROUPS mapping';
+      _TF_WARNED=1;
+      delete;
+    end;
     output;
     GRP=&overall;
     output;
@@ -88,7 +94,12 @@
 %mend;
 
 %macro tfl_fmt_pct(n=, dn=, out=);
-  if &dn<=0 then &out='(NE)';
+  if missing(&n) or &n<0 or &n ne int(&n)
+      or (not missing(&dn) and (&dn<&n or &dn ne int(&dn))) then do;
+    put 'ERROR: TFL_INVALID_COUNT expected integer 0 <= n <= N';
+    &out='INVALID';
+  end;
+  else if missing(&dn) or &dn=0 then &out='(NE)';
   else if &n=0 then &out='';
   else if &n=&dn then &out='(100)';
   else if 1000*&n<&dn then &out='(<0.1)';
@@ -102,32 +113,22 @@
 
 /* Format n (%) with exact single space before '(' and ironclad boundary rules. */
 %macro tfl_fmt_npct(n=, dn=, out=);
-  if &dn<=0 then &out=strip(put(&n,best32.))||' (NE)';
-  else if &n=0 then &out='0';
-  else if &n=&dn then &out=strip(put(&n,best32.))||' (100)';
-  else if 1000*&n<&dn then &out=strip(put(&n,best32.))||' (<0.1)';
-  else if 1000*&n>999*&dn then &out=strip(put(&n,best32.))||' (>99.9)';
-  else &out=strip(put(&n,best32.))||' ('||strip(put(floor((2000*&n+&dn)/(2*&dn))/10,5.1))||')';
+  %tfl_fmt_pct(n=&n,dn=&dn,out=&out);
+  &out=catx(' ',strip(put(&n,best32.)),&out);
 %mend;
 
-/* Format n (%) [E] with ironclad boundary rules. */
 %macro tfl_fmt_npct_e(n=, dn=, e=, out=);
-  if &dn<=0 then &out=strip(put(&n,best32.))||' (NE) ['||strip(put(&e,best32.))||']';
-  else if &n=0 then &out='0 ['||strip(put(&e,best32.))||']';
-  else if &n=&dn then &out=strip(put(&n,best32.))||' (100) ['||strip(put(&e,best32.))||']';
-  else if 1000*&n<&dn then &out=strip(put(&n,best32.))||' (<0.1) ['||strip(put(&e,best32.))||']';
-  else if 1000*&n>999*&dn then &out=strip(put(&n,best32.))||' (>99.9) ['||strip(put(&e,best32.))||']';
-  else &out=strip(put(&n,best32.))||' ('||strip(put(floor((2000*&n+&dn)/(2*&dn))/10,5.1))||') ['||strip(put(&e,best32.))||']';
+  %tfl_fmt_npct(n=&n,dn=&dn,out=&out);
+  if missing(&e) or &e ne int(&e) or &e<&n or (&n=0 and &e ne 0) then do;
+    put 'ERROR: TFL_INVALID_EVENT_COUNT check events and subjects';
+    &out='INVALID';
+  end;
+  else &out=strip(&out)||' ['||strip(put(&e,best32.))||']';
 %mend;
 
-/* Format n/N1 (%) for evaluable-denominator threshold tables (e.g. LFT/Lab). */
 %macro tfl_fmt_ratio_npct(n=, dn=, out=);
-  if &dn<=0 then &out=strip(put(&n,best32.))||'/0 (NE)';
-  else if &n=0 then &out='0/'||strip(put(&dn,best32.));
-  else if &n=&dn then &out=strip(put(&n,best32.))||'/'||strip(put(&dn,best32.))||' (100)';
-  else if 1000*&n<&dn then &out=strip(put(&n,best32.))||'/'||strip(put(&dn,best32.))||' (<0.1)';
-  else if 1000*&n>999*&dn then &out=strip(put(&n,best32.))||'/'||strip(put(&dn,best32.))||' (>99.9)';
-  else &out=strip(put(&n,best32.))||'/'||strip(put(&dn,best32.))||' ('||strip(put(floor((2000*&n+&dn)/(2*&dn))/10,5.1))||')';
+  %tfl_fmt_pct(n=&n,dn=&dn,out=&out);
+  &out=catx(' ',strip(put(&n,best32.))||'/'||strip(put(&dn,best32.)),&out);
 %mend;
 
 /* Format Mean (SD) at dp+1 decimals (dp = original precision d in 0..3).
@@ -161,6 +162,10 @@
 
 %macro tfl_fmt_pval(value=, out=);
   if missing(&value) then &out='NE';
+  else if &value<0 or &value>1 then do;
+    put 'ERROR: TFL_INVALID_PVALUE expected 0 <= p <= 1';
+    &out='INVALID';
+  end;
   else if &value<0.0001 then &out='<0.0001';
   else do;
     %tfl_fmt_num(value=&value,dp=4,out=&out);
@@ -181,7 +186,7 @@
 
 /* FREQUENCY / PERCENTAGE
    DATA: ROWID GRP USUBJID; CELLS: ROWID GRP DN; OUT: ROWID GRP VALUE. */
-%macro tfl_freq(data=, cells=, out=, pctdp=1, zero=FULL);
+%macro tfl_freq(data=, cells=, out=);
   proc sort data=&data out=work._tf_fu nodupkey;
     by ROWID GRP USUBJID;
   run;

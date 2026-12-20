@@ -557,24 +557,15 @@ def parse_title(raw_title: str, table_number: str, tfl_type: str = "Table") -> t
 
 
 def extract_dataset_names(source_raw: str, known_datasets: Iterable[str] | None = None) -> list[str]:
-    names: list[str] = []
     upper = source_raw.upper()
-    if known_datasets:
-        known = sorted({d.upper() for d in known_datasets if d}, key=len, reverse=True)
-        for ds in known:
-            if re.search(rf"\b{re.escape(ds)}\b", upper) and ds not in names:
-                names.append(ds)
-        if names:
-            # Preserve order of appearance in source_raw
-            names.sort(key=lambda ds: upper.find(ds))
-            return names
-    for match in DATASET_RE.finditer(upper):
-        name = match.group(0)
-        if name in _NON_DATASET_WORDS:
-            continue
-        if name not in names:
-            names.append(name)
-    return names
+    known = {name.upper() for name in known_datasets or () if name}
+    hits = [(m.start(), m.group()) for m in DATASET_RE.finditer(upper)
+            if m.group() not in _NON_DATASET_WORDS]
+    for name in known:
+        match = re.search(rf"\b{re.escape(name)}\b", upper)
+        if match:
+            hits.append((match.start(), name))
+    return list(dict.fromkeys(name for _, name in sorted(hits)))
 
 
 def parse_shell_docx(

@@ -9,6 +9,7 @@ from pathlib import Path
 import yaml
 
 from ..project import HARNESS_ROOT
+from .tracker_reader import header_key, programming_note
 
 TEMPLATE_ROOT = HARNESS_ROOT / "references/sas"
 CATEGORY_ALIASES = {"demographic": "demography", "demography": "demography", "baseline": "demography",
@@ -80,9 +81,9 @@ def select_table_template(context: dict, catalog: dict | None = None) -> tuple[s
     """Use the Tracker category first, with table sources as a fallback."""
     catalog = catalog if catalog is not None else load_reference_catalog()[0]
     routes = catalog["routing"]
-    tracker = context.get("tracker") or {}
-    category = CATEGORY_ALIASES.get(str(tracker.get("category") or tracker.get("Category") or context.get("category")).strip().lower())
-    source = str(tracker.get("Source") or tracker.get("source") or "")
+    tracker = {header_key(k): v for k, v in (context.get("tracker") or {}).items()}
+    category = CATEGORY_ALIASES.get(str(tracker.get("category") or context.get("category")).strip().lower())
+    source = str(tracker.get("source") or tracker.get("source data") or tracker.get("datasets") or "")
     if not source:
         source = " ".join(str(dataset.get("path") or dataset.get("schema", {}).get("file") or "") for dataset in context.get("datasets", []))
     domains = set(re.findall(r"\bAD[A-Z0-9_]+\b", source.upper())) - {"ADAM"}
@@ -138,7 +139,7 @@ def load_table_reference(context: dict) -> tuple[str, dict]:
         sections.append(f"### {relative}\n" + (f"```sas\n{text}\n```" if Path(relative).suffix.lower() == ".sas" else text))
         files.append(metadata)
     text = "<sas_table_reference>\n" + "\n\n".join(sections) + "\n</sas_table_reference>"
-    note = str((context.get("tracker") or {}).get("Programming Note", ""))
+    note = programming_note(context.get("tracker"))
     for algorithm in catalog.get("algorithms", []):
         if re.search(algorithm["match_note"], note, re.I):
             source, metadata = _reference_file(algorithm["file"])

@@ -37,11 +37,19 @@ def _value(value: Any, number_format: str = "") -> str:
 
 
 def _header_row_index(rows_preview: list[list[str]], number_columns: tuple[str, ...]) -> int | None:
-    targets = {c.lower().replace("_", " ") for c in number_columns}
+    targets = {header_key(c) for c in number_columns}
     for idx, cells in enumerate(rows_preview):
-        if any(cell.lower().replace("_", " ") in targets for cell in cells):
+        if any(header_key(cell) in targets for cell in cells):
             return idx
     return None
+
+
+def header_key(name: str) -> str:
+    return " ".join(name.casefold().replace("_", " ").split())
+
+
+def programming_note(tracker):
+    return next((str(v or "") for k, v in (tracker or {}).items() if header_key(k) == "programming note"), "")
 
 
 def _records(
@@ -54,10 +62,10 @@ def _records(
     if len(headers) > MAX_COLUMNS or len(values) > MAX_ROWS:
         raise ValueError("Tracker 超过行列数量上限")
     populated = [h for h in headers if h]
-    if len(populated) != len(set(populated)):
+    if len(populated) != len(set(map(header_key, populated))):
         raise ValueError("Tracker 存在重复列名")
-    targets = {c.lower().replace("_", " ") for c in number_columns}
-    number_key = next((h for h in populated if h.lower().replace("_", " ") in targets), "Table Number")
+    targets = {header_key(c) for c in number_columns}
+    number_key = next((h for h in populated if header_key(h) in targets), "Table Number")
     rows = []
     seen = set()
     for index, items in enumerate(values, 2):

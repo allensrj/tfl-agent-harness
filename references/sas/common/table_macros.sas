@@ -9,15 +9,21 @@
   proc sql;
     create table work._tf_pop as
     select a.USUBJID, g.GRP
-    from &data as a inner join &groups as g on a.&trt=g.TRTCODE
+    from &data as a left join &groups as g on a.&trt=g.TRTCODE
     where a.&flag='Y' and not missing(a.USUBJID)
-      and not missing(a.&trt) and not missing(g.TRTCODE);
+      and not missing(a.&trt);
   quit;
   proc sort data=work._tf_pop nodupkey;
     by USUBJID GRP;
   run;
   data &out;
     set work._tf_pop;
+    retain _TF_WARNED 0;
+    if missing(GRP) then do;
+      if not _TF_WARNED then put 'WARNING: TFL_UNMAPPED_TREATMENT check GROUPS mapping';
+      _TF_WARNED=1;
+      delete;
+    end;
     output;
     GRP=&overall;
     output;
@@ -91,7 +97,12 @@
 
 /* DATA-step formatters. The output variable must be character. */
 %macro _tfl_pct(n=, dn=, out=);
-  if &dn<=0 then &out='(NE)';
+  if missing(&n) or &n<0 or &n ne int(&n)
+      or (not missing(&dn) and (&dn<&n or &dn ne int(&dn))) then do;
+    put 'ERROR: TFL_INVALID_COUNT expected integer 0 <= n <= N';
+    &out='INVALID';
+  end;
+  else if missing(&dn) or &dn=0 then &out='(NE)';
   else if &n=0 then &out='';
   else if &n=&dn then &out='(100)';
   else if 1000*&n<&dn then &out='(<0.1)';
@@ -104,6 +115,10 @@
 
 %macro _tfl_pval(value=, out=);
   if missing(&value) then &out='NE';
+  else if &value<0 or &value>1 then do;
+    put 'ERROR: TFL_INVALID_PVALUE expected 0 <= p <= 1';
+    &out='INVALID';
+  end;
   else if &value<0.0001 then &out='<0.0001';
   else do;
     %_tfl_num(value=&value,dp=4,out=&out);
@@ -119,9 +134,9 @@
    CELLS: ROWID GRP DN, a COMPLETE row-by-treatment grid (including zeros).
    DN is supplied explicitly: ADSL N by default, or a specified row-specific
    evaluable N1. This macro never substitutes an event count for a subject N.
-   OUT: ROWID GRP VALUE. Legacy PCTDP and ZERO arguments are accepted; ironclad precision always applies.
-   A zero denominator prints n (NE), never an invented 0.0 percent. */
-%macro tfl_freq(data=, cells=, out=, pctdp=1, zero=FULL);
+   OUT: ROWID GRP VALUE.
+   A zero denominator requires zero subjects and prints 0 (NE). */
+%macro tfl_freq(data=, cells=, out=);
   proc sort data=&data out=work._tf_fu nodupkey;
     by ROWID GRP USUBJID;
   run;

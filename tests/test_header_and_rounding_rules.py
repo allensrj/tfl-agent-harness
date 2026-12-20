@@ -323,7 +323,12 @@ def test_r_display_helpers():
     stopifnot(identical(tfl_fmt_pct(n, N), expected),
               identical(tfl_fmt_npct(n, N), trimws(paste(n, expected))),
               identical(tfl_fmt_npct(n, N, n), paste(trimws(paste(n, expected)), sprintf("[%d]", n))),
-              identical(tfl_fmt_npct(c(0,1), 0), c("0 (NE)","1 (NE)")),
+              identical(tfl_fmt_npct(0, 0), "0 (NE)"),
+              tfl_n_subjects(c("a", " a ", "A")) == 2,
+              inherits(try(tfl_fmt_npct(1, 0), silent=TRUE), "try-error"),
+              inherits(try(tfl_fmt_pct(1:3, c(10,20)), silent=TRUE), "try-error"),
+              inherits(try(tfl_fmt_npct(1:3, c(10,20)), silent=TRUE), "try-error"),
+              inherits(try(tfl_fmt_npct(1:3, 10, c(3,4)), silent=TRUE), "try-error"),
               identical(tfl_fmt_npct(0, c(10, 20)), c("0", "0")),
               identical(tfl_fmt_npct(numeric(0), numeric(0)), character(0)))
     stopifnot(identical(tfl_fmt_pvalue(c(0, .00008, .0001, .04225, 1, NA)),

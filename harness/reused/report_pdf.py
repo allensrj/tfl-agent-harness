@@ -179,7 +179,10 @@ def render_tfl_pdf(data: dict, spec, headers: list[str], pdf: Path, *, shell: di
     primary, fallback, font_file = _fonts(os.getenv("TFL_REPORT_FONT"))
     primary_chars = pdfmetrics.getFont(primary).face.charToGlyph
     fallback_chars = pdfmetrics.getFont(fallback).face.charToGlyph
+    missing_glyphs = set()
     def font_for(char):
+        if not char.isspace() and ord(char) not in primary_chars and ord(char) not in fallback_chars:
+            missing_glyphs.add(f"U+{ord(char):04X}")
         return primary if ord(char) in primary_chars else fallback if ord(char) in fallback_chars else primary
 
     names = [column.name for column in spec.columns]
@@ -478,4 +481,6 @@ def render_tfl_pdf(data: dict, spec, headers: list[str], pdf: Path, *, shell: di
     frame = Frame(margin, bottom, available, top-bottom, leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
     doc.addPageTemplates(PageTemplate(id="tfl", frames=frame))
     doc.build(story, canvasmaker=NumberedCanvas)
+    if missing_glyphs:
+        resolved["missing_glyphs"] = sorted(missing_glyphs)
     return {**resolved, "pages": doc.page}

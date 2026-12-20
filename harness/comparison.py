@@ -45,6 +45,7 @@ def _detailed_sections(task, report, expectations):
         part = data if len(specs) == 1 else {
             col: [v for v, key in zip(values, labels) if key == section] for col, values in data.items()
         }
+        footnotes_source = "report_spec" if spec else "annotation"
         if spec:
             spec = align_spec_columns(part, spec)
             col_names = [col.name for col in spec.columns]
@@ -62,7 +63,8 @@ def _detailed_sections(task, report, expectations):
                 "footnotes": fallback_notes,
             })
         rows = list(zip(*(part[col] for col in col_names)))
-        result.append({"section": section, "spec": spec, "headers": headers, "rows": rows})
+        result.append({"section": section, "spec": spec, "headers": headers, "rows": rows,
+                       "footnotes_source": footnotes_source})
     return result
 
 

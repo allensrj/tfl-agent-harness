@@ -40,10 +40,12 @@ const cancelResult = await submitBatch(entries, "r", async () => {
 }, aborted.signal);
 assert.deepEqual(cancelResult.tables.map(item => item.status), ["AUTO_VALIDATED", "NOT_RUN", "NOT_RUN"]);
 
-const changed = await submitBatch(entries, "r", async () => ({
-  ok: false, error: { code: "INPUT_CHANGED", message: "材料已变更" },
-}));
-assert.deepEqual(changed.tables.map(item => item.status), ["BLOCKED", "NOT_RUN", "NOT_RUN"]);
+for (const code of ["INPUT_CHANGED", "INPUT_REVISION_REQUIRED", "SANDBOX_UNAVAILABLE", "PREPROCESS_REQUIRED"]) {
+  const changed = await submitBatch(entries, "r", async () => ({
+    ok: false, error: { code, message: code },
+  }));
+  assert.deepEqual(changed.tables.map(item => item.status), ["BLOCKED", "NOT_RUN", "NOT_RUN"]);
+}
 
 await assert.rejects(
   submitBatch([draft("duplicate"), draft("duplicate")], "r", async () => assert.fail("Invalid batch started")),

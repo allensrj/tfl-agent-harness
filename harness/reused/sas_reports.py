@@ -18,6 +18,7 @@ from .program_header import validate_program_header
 from .rounding_rules import EVENT_PATTERN, decimal_places, normalize_count, validate_cell_by_rounding_rule
 from .row_labels import label_text, normalize_row_label as _normalize_row_label
 from .shell_parser import output_kind
+from .tracker_reader import programming_note
 from .statistical_checks import check_paired_counts, check_statistical_relationships, is_baseline_heading, summary_headings
 from .statistical_acceptance import ExpectedReport, StatisticalAcceptance, verify_expected_values
 
@@ -125,6 +126,10 @@ def extract_required_continuation_sections(programming_note: str | None) -> list
     return list(sections.values())
 
 
+def requires_oc_locf(note):
+    return bool(re.search(r"separate\s+Observed\s+Case", note, re.I) and "LOCF" in note.upper())
+
+
 def report_set(
     primary: dict, additional: list[dict] | None, tracker: dict | None = None,
     expectations: StatisticalAcceptance | None = None, *, shell: dict | None = None,
@@ -133,9 +138,8 @@ def report_set(
     display = display or {}
     shell = shell or {}
     main = _approved_report_display(ReportSpec.model_validate(primary), display, shell)
-    note = str((tracker or {}).get("Programming Note") or "")
-    dual = (len(title_methods(display.get("title") or "")) > 1
-            or bool(re.search(r"separate\s+Observed Case", note, re.I) and "LOCF" in note.upper()))
+    note = programming_note(tracker)
+    dual = len(title_methods(display.get("title") or "")) > 1 or requires_oc_locf(note)
     reports = [("primary", "final.xpt", main)]
     for extra in ADDITIONAL_REPORTS.validate_python([] if additional is None else additional, strict=True):
         if extra.report_spec is None:
@@ -1823,7 +1827,7 @@ def render_report(
 
     if not xpt.is_file() or xpt.is_symlink() or xpt.stat().st_size > 256 * 1024 * 1024:
         raise ValueError("缺少合法的本次输出 XPT，或文件超限")
-    data, meta = pyreadstat.read_xport(str(xpt), output_format="dict")
+    data, meta = pyreadstat.read_xport(str(xpt), output_format="dict", disable_datetime_conversion=True)
     spec = align_spec_columns(data, spec)
     names = [col.name for col in spec.columns]
     if len(names) != len(set(names)):
@@ -1836,14 +1840,17 @@ def render_report(
         for r_idx, raw_val in enumerate(data[col_name], 1):
             val_s = "" if raw_val is None else str(raw_val).strip()
             if re.search(r"\S {4,}\S", val_s):
+                if output_kind(shell) == "Listing":
+                    from ..diagnostics import ValidationIssue
+                    raise ValidationIssue("LISTING_CELL_SPACING", f"第 {r_idx} 行 {col_name} 有大段连续空白，请检查拼接。",
+                                          row=r_idx, column=col_name)
                 raise ValueError(
                     f"展示 XPT 数值单元格包含大段连续空白（第 {r_idx} 行 {col_name}={val_s[:80]!r}），"
                     "常见于 SAS 用 '||' 拼接定长字符变量时未对两侧套 strip()；"
                     "请改用 strip(a) || ' (' || strip(b) || ')' 或预加载宏 %tfl_fmt_meansd / %tfl_fmt_minmax / %tfl_stats（不要通过缩小列 LENGTH 来绕过）。"
                 )
-    hidden_ids = {name for name in data if name.upper() in {"USUBJID", "SUBJID", "STUDYID"} and name.casefold() not in {column.casefold() for column in names}}
-    if hidden_ids:
-        raise ValueError("最终展示 XPT 夹带未声明展示的原始标识列：" + ", ".join(sorted(hidden_ids)) + "；请只保留展示列、实算分母及必要排序字段")
+    from ..materials import check_hidden_columns
+    check_hidden_columns(data, names)
     if shell:
         validate_report_shell(spec, shell)
     headers = _report_headers(data, spec)
@@ -1892,6 +1899,8 @@ def render_report(
         raise ValueError("报告数据超过 50000 行")
     checked_statistics = verify_expected_values(data, dict(zip(names, headers)), expected) if expected else None
     resolved = render_tfl_pdf(data, spec, headers, pdf, shell=shell, layout=layout, study_id=study_id)
+    if resolved.get("missing_glyphs"):
+        warnings.append("PDF 字体缺少字形，请核对显示：" + ", ".join(resolved["missing_glyphs"][:20]))
     pdf.with_suffix(".layout.json").write_text(json.dumps(resolved, ensure_ascii=False, indent=2), encoding="utf-8")
     displayed_headers = ["\n".join(row[col] for row in resolved["headers"] if row[col]) for col in range(len(names))]
     stub_count = int((shell or {}).get("table", {}).get("row_label_columns") or 1)

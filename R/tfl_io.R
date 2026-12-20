@@ -44,6 +44,7 @@ tfl_n_subjects <- function(id, include = rep(TRUE, length(id))) {
   selected <- id[!is.na(include) & include]
   if (anyNA(selected) || any(trimws(as.character(selected)) == ""))
     stop("Selected records have missing subject keys")
+  if (is.character(selected) || is.factor(selected)) selected <- trimws(as.character(selected))
   length(unique(selected))
 }
 
@@ -78,12 +79,14 @@ tfl_fmt_num <- function(x, digits = 1L, na_str = "NE") {
 }
 
 tfl_fmt_pct <- function(n, N) {
-  len <- max(length(n), length(N))
+  sizes <- c(length(n), length(N))
+  len <- max(sizes)
+  stopifnot(all(sizes %in% c(1L, len)))
   if (len == 0L) return(character(0))
   n <- rep_len(as.double(n), len)
   N <- rep_len(as.double(N), len)
   stopifnot(all(is.finite(n) & n == trunc(n) & n >= 0),
-            all(is.na(N) | (is.finite(N) & N == trunc(N) & (N == 0 | N >= n))))
+            all(is.na(N) | (is.finite(N) & N == trunc(N) & N >= n)))
   out <- character(len)
   miss_den <- is.na(N) | N == 0
   out[miss_den] <- "(NE)"
@@ -107,7 +110,9 @@ tfl_fmt_pct <- function(n, N) {
 }
 
 tfl_fmt_npct <- function(n, N, events = NULL) {
-  len <- max(length(n), length(N), if (is.null(events)) 0L else length(events))
+  sizes <- c(length(n), length(N), if (!is.null(events)) length(events))
+  len <- max(sizes)
+  stopifnot(all(sizes %in% c(1L, len)))
   if (len == 0L) return(character(0))
   n <- rep_len(as.double(n), len)
   N <- rep_len(as.double(N), len)

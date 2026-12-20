@@ -7,7 +7,7 @@
 #   docker build -t tfl-r-sandbox sandbox/
 # 可复现性：
 #   P3M_SNAPSHOT 固定 CRAN 快照日期（Posit Package Manager，Linux 二进制包），
-#   锁定 R 版本（rocker/r-ver:<version>）+ 快照日期即锁定全部包版本。
+#   构建使用下方 R 版本和 P3M 日期。renv.lock 仅留作部分包的历史版本参考，构建不读取它。
 
 FROM rocker/r-ver:4.5.2
 

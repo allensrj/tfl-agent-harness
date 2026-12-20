@@ -27,7 +27,7 @@
 %tfl_precision(data=work.original,var=AVAL,out=work.prec,digits=AUTO);
 
 /* 行-组-受试者记录 + 完整分母网格 -> 每格 n (%)。 */
-%tfl_freq(data=work.incidence,cells=work.cells,out=work.long,pctdp=1);
+%tfl_freq(data=work.incidence,cells=work.cells,out=work.long);
 
 /* 参数/访视单元的原值 + 完整单元网格 -> 每格连续统计。 */
 %tfl_stats(data=work.analysis,cells=work.statcells,out=work.statlong);
