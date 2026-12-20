@@ -59,6 +59,7 @@ No Data 仅在材料规定的触发条件成立时显示。条件型提示记入
 - 所有 PDF 页面统一横版，新标注的 `display.orientation` 填 `landscape`，原 Shell 的方向仅供追溯。对材料中已明确且适用于所有报告变体的动态行，将其实际展示标签按顺序写入 `display.required_row_labels`，可包含外层参数、SOC、计划访视和组合标签。用 `display.required_row_blocks` 指定某个父行的有序直接子行，例如 `{"体温 / Baseline":["n","Mean (SD)"]}`。持续补全各变体特有要求需要使用独立验收清单。
 - 对连续统计，仅在每个统计块每人至多一条、治疗组互斥且覆盖 Overall 时设置 `display.check_subject_counts=true`。若计数行与人群划分也满足相同条件，可设置 `display.check_group_totals=true` 核对计数相加关系。重叠分组和不同人群计数按各自规则验收。
 - 将 `questions` 清空只能发生在问题已被材料或用户回答解决后。调用 `tfl_task(action="save_shell_annotation",tfl_id=...,shell_annotation=...)` 保存草案。
+- **仅补充来源证据**：若某表已批准，仅需补充额外 `sources` 条目而不改任何计算或展示规则，保留全部原 `sources` 并附加新条目再保存，系统将记入 `supplemental_evidence` 审计事件并**保留原批准哈希与尝试预算**。
 - 多表任务先保存本轮需要审阅的标注，再调用一次 `tfl_confirm_shell_annotation`，省略参数将待审阅的表集中到同一 localhost 页面。只审阅指定表时传 `tfl_id`。
 - 用户可展开「表壳截图对照」查看 PNG，也可打开结构化「表壳对照」。六组标注字段已预填，用户可在线修改并确认，或附上修改意见后退回给 Pi。通过审批后该表在左栏呈浅绿色。
 - 人工确认后，Harness 将当前版本归档为 `output/shell_annotation/` 中的离线 HTML。可从 `tfl_task(action="get")` 获取存档路径。
@@ -81,8 +82,8 @@ No Data 仅在材料规定的触发条件成立时显示。条件型提示记入
 
 - 将草稿保存到 `work/R/<tfl_id>.R` 或 `work/SAS/<tfl_id>.sas`，也可直接把完整代码交给提交工具。
 - 多列行标签表（`row_label_columns > 1`）按 `body_rows[].raw_row_labels` 保留每列原文、缩进与续行空白。组合标签用于标注和验收（同时覆盖跨列与列内缩进层级），PDF 和 XPT 按 Shell 分列展示，禁止把左列标题复制到右列、把右列访视/子标题复制回左侧分组列，或把多列拼进单列。
-- R Runner 已加载 I/O helper。使用 `tfl_read_adam()` 读数据，PDF 写到 `tfl_pdf_path()`，最终展示表通过 `tfl_export_xpt()` 导出。不要硬编码机器路径。多层表头或 8 列以上宽表（`has_multilevel_headers=true` / `recommended_pdf_mode="report_spec"`）优先在 `tfl_submit_r` 传入 `report_spec` 自动按 Shell 渲染跨列头；若直写 `reporter`，必须使用 `spanning_header(...)` 并填写每个叶子列的真实 `label`（严禁 `label = ""` 吞表头）。左侧行标签须按 `body_rows[].indent_level` / `raw_row_label` 保留前导空格缩进。
-- SAS 从 `/work/input_file/Dataset` 读取标注批准的数据。XPT 用明确的文件路径及 Schema 的 `sas_member`，SAS7BDAT 可用普通 LIBNAME。兼容性以 OpenSAS 0.9.1 参考为准。需要尚未支持的统计方法时，向用户说明限制并核实任何替代实现。
+- R Runner 已加载 `R/tfl_io.R` helper。使用 `tfl_read_adam()` 读数据；所有 R 表默认通过 `tfl_submit_r(..., report_spec=...)` 由统一确定性渲染器输出横版 PDF，R 程序用 `tfl_export_xpt(final_df)` 导出展示表。表内分节（如 AESI 分类）在 `additional_reports` 声明 `id`、`xpt`、`title`（或独立 `report_spec`），并用 `tfl_export_section_xpt(section_df, filename)` 写入同一目录。仅在直接用 `reporter` 时才写到 `tfl_pdf_path()`，且必须使用 `spanning_header(...)` 并填写每个叶子列的真实 `label`（严禁 `label = ""` 吞表头）。左侧行标签须按 `body_rows[].indent_level` / `raw_row_label` 保留前导空格缩进。
+- SAS（OpenSAS 0.9.1）Runner 自动预加载 `SAS/tfl_macros.sas`（与 `R/tfl_io.R` 对等，无需 `%include`）：DATA 步声明 `length ... $200;` 后可直接调用 `%tfl_fmt_meansd`、`%tfl_fmt_minmax`、`%tfl_fmt_num`、`%tfl_fmt_npct`、`%tfl_fmt_ratio_npct`、`%tfl_fmt_pval`、`%tfl_fmt_ratio` 及整表宏 `%tfl_population`、`%tfl_header`、`%tfl_precision`、`%tfl_stats`、`%tfl_freq`、`%tfl_final`、`%tfl_export`。从 `/work/input_file/Dataset` 读取标注批准的数据，XPT 用明确的文件路径及 Schema 的 `sas_member`，SAS7BDAT 可用普通 LIBNAME。兼容性以 OpenSAS 0.9.1 参考为准。需要尚未支持的统计方法时，向用户说明限制并核实任何替代实现。
 - SAS 把展示数据写入 `/work/output/data/final.xpt`。用 `report_spec` 声明标题、脚注及真实 XPT 展示列，页面固定横版。表头 `N = {N}` 通过 `header_n.column` 读取实算分母，可用 `where_column` 与 `where_value` 唯一定位一行。
 - Tracker 每行每种语言只能交付一份 PDF 和一份 XPT。OC、LOCF、参数等使用同一对文件的分节，保留每节的标题、访视、分母及统计口径。R 程序直接写出一对文件；SAS 可用 `additional_reports` 声明表内分节，每节有唯一 ID、XPT 文件名与 LIBREF。SAS 各节共享列名与类型，`RPTID` 由 Harness 写入最终 XPT。Shell 或既有标注出现“独立交付”时，按 Tracker 的文件数量规则发布，若分析范围本身仍不明确则提请研究方核实。
 - 程序只处理当前 TFL。按获批条件拆开总体、层级和访视分析；核实去重键、时间顺序、配对键与相应分母。范围不同的汇总独立取数，分母从符合评价资格的人群先算。确认关键边界、无可评价记录和显示舍入的处理。

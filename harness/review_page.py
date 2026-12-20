@@ -189,6 +189,10 @@ function startReview(bar) {
         showError("本次编辑内容过大，请分批提交。");
         return;
       }
+      if (!(response.headers.get("content-type") || "").includes("application/json")) {
+        showError("提交失败（HTTP " + response.status + "），请刷新审阅页核实状态后再重试。");
+        return;
+      }
       const result = await response.json();
       if (!result.ok) {
         const row = rows.find(row => row.card.id === result.task_id);
@@ -484,6 +488,8 @@ def edit_collection(form_id, name, rows, fields, values):
         indexed = [(index, {key: values.get(f"{prefix}{index}.{key}", "") for key in form_keys})
                    for index in sorted(indexes)]
 
+    fixed_row_ids = (name == "row_definitions" and any(isinstance(row, dict) and row.get("row_id") for _, row in indexed))
+
     def edit_row(index, entry):
         cells = []
         for key, label in fields:
@@ -498,8 +504,12 @@ def edit_collection(form_id, name, rows, fields, values):
                                    multiline=key in multiline_keys, role=key == "role", row_kind=key == "row_kind")
             cells.append(f"<td>{control}</td>")
         row_id = entry.get("row_id") if name == "row_definitions" else None
-        identity = (f'<input type="hidden" name="{prefix}{index}.row_id" form="{escape(form_id)}" value="{escape(row_id)}">'
+        identity = (f'<input type="hidden" name="{prefix}{index}.row_id" form="{form_id}" value="{escape(row_id)}">'
                     if row_id else "")
+        if fixed_row_ids:
+            if cells and identity:
+                cells[-1] = cells[-1][:-5] + identity + "</td>"
+            return "<tr>" + "".join(cells) + "</tr>"
         return ("<tr>" + "".join(cells) + f'<td>{identity}'
                 '<button type="button" data-remove-row aria-label="删除此行">删除</button></td></tr>')
 
@@ -510,8 +520,14 @@ def edit_collection(form_id, name, rows, fields, values):
         help_texts.append("条件支持自然语言或 JSON；复杂逻辑推荐直接填退回意见让 Agent 重写。")
     if "variables" in keys:
         help_texts.append("多个变量用逗号或换行分隔。")
+    if fixed_row_ids:
+        help_texts.append("冻结表壳行不可增删。")
     hint = f'<p class="field-help">{"".join(help_texts)}</p>' if help_texts else ""
     next_index = 1 + max((index for index, _ in indexed), default=-1)
+    if fixed_row_ids:
+        return (f'<div class="annotation-editor collection-editor" data-next-index="{next_index}">{hint}'
+                f'<div class="scroll"><table><thead><tr>{head}</tr></thead>'
+                f'<tbody>{body}</tbody></table></div></div>'), len(indexed)
     return (f'<div class="annotation-editor collection-editor" data-next-index="{next_index}">{hint}'
             f'<div class="scroll"><table><thead><tr>{head}<th class="remove-cell" scope="col">操作</th></tr></thead>'
             f'<tbody>{body}</tbody></table></div><button type="button" data-add-row>添加一行</button>'
@@ -955,7 +971,7 @@ def render_task(
     display = annotation.get("display", {})
     for field, label in [("exhaustive_row_blocks", "互斥且穷尽的父行"), ("required_listing_columns", "Listing 不可全空的展示列")]:
         if display.get(field):
-            parts.append(section(label, escape("、".join(map(str, display[field])))))
+            parts.append(section(label, f'<p class="muted" style="margin:0">{escape("、".join(map(str, display[field])))}</p>'))
 
     # Light-edit & Advanced edit drawers (collapsed by default; auto-opened on 422 validation retry)
     if form_id:

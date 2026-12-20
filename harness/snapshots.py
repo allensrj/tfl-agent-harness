@@ -70,7 +70,8 @@ def retention(project, *, keep=3, apply_token=None):
             # A retained approval can originate from a different snapshot.
             for row in store.db.execute("""
                 SELECT json_extract(event.payload, '$.snapshot') FROM event JOIN task ON task.id=event.task_id
-                WHERE event.kind='spec_confirmed_by_user' AND task.approved_at IS NOT NULL
+                WHERE event.kind='spec_confirmed_by_user' AND task.state != 'REMOVED'
+                AND task.approved_at IS NOT NULL
                 AND json_extract(event.payload, '$.spec_hash')=task.spec_hash"""):
                 if row[0]:
                     pinned.add(row[0])

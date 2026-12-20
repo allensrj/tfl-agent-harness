@@ -268,7 +268,7 @@ def _check_security_policy(code: str, masked_code: str) -> list[Issue]:
             )
 
     banned = "|".join(_SECURITY_BANNED_PACKAGES)
-    for match in re.finditer(rf"\b(?:{banned})::[A-Za-z.]+", masked_code):
+    for match in re.finditer(rf"\b(?:{banned}):{{2,3}}[A-Za-z.]+", masked_code):
         issues.append(
             _issue(
                 "error",
@@ -278,12 +278,15 @@ def _check_security_policy(code: str, masked_code: str) -> list[Issue]:
                 "删除该调用；所需能力应已在项目预装包与数据文件内。",
             )
         )
-    for match in re.finditer(rf"\b(?:library|require)\s*\(\s*({banned})\b", masked_code):
+    for match in re.finditer(
+        rf"\b(?:library|require)\s*\(\s*(?:package\s*=\s*)?[\"']?({banned})[\"']?(?:\s*[,)])",
+        code,
+    ):
         issues.append(
             _issue(
                 "error",
                 "security",
-                masked_code.count("\n", 0, match.start()) + 1,
+                code.count("\n", 0, match.start()) + 1,
                 f"加载被禁包 {match.group(1)}：进程派生/网络访问/运行时安装包均被禁止。",
                 "删除该 library/require 调用。",
             )
@@ -458,9 +461,8 @@ def _check_pdf_table_style(code: str, masked_code: str) -> list[Issue]:
 _PDF_NAME_PATTERN = re.compile(r"[\"']([^\"']*\.pdf)[\"']")
 _PDF_NAME_RULE = re.compile(r"^table\d{2}_[0-9]+(?:_[0-9]+)*\.pdf$")
 _WIDTH_ARG = re.compile(r"\bwidth\s*=\s*([0-9]+(?:\.[0-9]+)?)")
-_MARGINS_ARG = re.compile(
-    r"\bleft\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*,\s*right\s*=\s*([0-9]+(?:\.[0-9]+)?)"
-)
+_MARGIN_LEFT = re.compile(r"\bleft\s*=\s*([0-9]+(?:\.[0-9]+)?)")
+_MARGIN_RIGHT = re.compile(r"\bright\s*=\s*([0-9]+(?:\.[0-9]+)?)")
 
 # 列宽安全余量：实测 reporter 1.4.x 在合计正好等于可用宽度时仍可能把
 # 放不下的列（如 Overall）挪到续页（与列宽分配方式相关的浮点临界行为），
@@ -468,19 +470,27 @@ _MARGINS_ARG = re.compile(
 _WIDTH_SAFETY_MARGIN = 0.1
 
 
-def _usable_page_width(code_no_comments: str, masked_code: str) -> float:
-    """可用宽度 = 纸宽 − 左右边距。letter landscape 11in / portrait 8.5in。
+def _page_units_scale(code_no_comments: str) -> tuple[bool, float]:
+    is_cm = bool(re.search(r"\bunits\s*=\s*[\"']cm[\"']", code_no_comments, re.IGNORECASE))
+    return is_cm, (2.54 if is_cm else 1.0)
 
-    orientation 的取值是字符串字面量（masked 后不可见），须在去注释原文上判断；
-    set_margins 的数值不受 mask 影响。
+
+def _usable_page_width(code_no_comments: str, masked_code: str) -> float:
+    """可用宽度 = 纸宽 − 左右边距。letter landscape 11in / portrait 8.5in（cm 模式乘 2.54）。
+
+    orientation 与 units 的取值是字符串字面量（masked 后不可见），须在去注释原文上判断；
+    set_margins 的数值不受 mask 影响，且支持任意参数顺序（含 top/bottom）。
     """
-    page_width = 8.5 if re.search(r"\borientation\s*=\s*[\"']portrait", code_no_comments) else 11.0
-    margins_match = None
+    _is_cm, scale = _page_units_scale(code_no_comments)
+    page_width = (8.5 if re.search(r"\borientation\s*=\s*[\"']portrait", code_no_comments) else 11.0) * scale
+    left_margin = 1.0 * scale
+    right_margin = 1.0 * scale
     for _name, args, _line, _start, _end in _iter_call_spans(masked_code, ("set_margins",)):
-        margins_match = _MARGINS_ARG.search(args)
-    if margins_match:
-        return page_width - float(margins_match.group(1)) - float(margins_match.group(2))
-    return page_width - 2.0  # reporter 默认左右边距各 1 英寸
+        if left_match := _MARGIN_LEFT.search(args):
+            left_margin = float(left_match.group(1))
+        if right_match := _MARGIN_RIGHT.search(args):
+            right_margin = float(right_match.group(1))
+    return page_width - left_margin - right_margin
 
 
 _DYNAMIC_WIDTH_ARG = re.compile(r"\bwidth\s*=\s*(?!\d+(?:\.\d+)?\b)[^,)]+")
@@ -688,8 +698,11 @@ def _check_layout_rules(code_no_comments: str, masked_code: str) -> list[Issue]:
             )
     # 2) 宽度：按每个 create_table() 独立统计 Σdefine(width)，避免误杀多节/多块表；
     #    存在变量宽度或循环内 define() 时，仅检查字面量已超限，不误报“过窄”
+    is_cm, scale = _page_units_scale(code_no_comments)
+    unit_label = "厘米" if is_cm else "英寸"
+    margin_pad = _WIDTH_SAFETY_MARGIN * scale
     budget = _usable_page_width(code_no_comments, masked_code)
-    target = budget - _WIDTH_SAFETY_MARGIN
+    target = budget - margin_pad
     for table_line, total_width, has_dynamic in _table_width_groups(masked_code):
         if total_width >= budget:
             issues.append(
@@ -697,35 +710,35 @@ def _check_layout_rules(code_no_comments: str, masked_code: str) -> list[Issue]:
                     "error",
                     "layout",
                     table_line,
-                    f"define 列宽合计 {total_width:.2f} 英寸，达到/超过单页可用宽度 {budget:.2f} 英寸："
+                    f"define 列宽合计 {total_width:.2f} {unit_label}，达到/超过单页可用宽度 {budget:.2f} {unit_label}："
                     "reporter 在合计正好等于可用宽度时也可能把放不下的列（如 Overall）挪到续页"
                     "（column_split，实测复现），属于版面错误。",
-                    f"收窄列宽使合计 ≤ {target:.2f} 英寸（预算 − 0.1 安全余量）："
+                    f"收窄列宽使合计 ≤ {target:.2f} {unit_label}（预算 − {margin_pad:.2f} 安全余量）："
                     "rowlabel 1.6–2.2、统计列 1.0–1.2、长表头用 \\n 分行；"
-                    "不够时 set_margins(left = 0.5, right = 0.5) 扩大预算后仍须留 0.1 余量。",
+                    f"不够时 set_margins(left = 0.5, right = 0.5) 扩大预算后仍须留 {margin_pad:.2f} 余量。",
                 )
             )
-        elif total_width >= budget - 0.2:
+        elif total_width >= budget - 0.2 * scale:
             issues.append(
                 _issue(
                     "warning",
                     "layout",
                     table_line,
-                    f"define 列宽合计 {total_width:.2f} 英寸，贴近单页可用宽度 {budget:.2f} 英寸，"
+                    f"define 列宽合计 {total_width:.2f} {unit_label}，贴近单页可用宽度 {budget:.2f} {unit_label}，"
                     "临界值下 reporter 可能把放不下的列挪到续页。",
-                    f"建议合计 ≤ {target:.2f} 英寸（预算 − 0.1 安全余量）。",
+                    f"建议合计 ≤ {target:.2f} {unit_label}（预算 − {margin_pad:.2f} 安全余量）。",
                 )
             )
-        elif not has_dynamic and total_width < budget - 0.5:
+        elif not has_dynamic and total_width < budget - 0.5 * scale:
             issues.append(
                 _issue(
                     "warning",
                     "layout",
                     table_line,
-                    f"define 列宽合计 {total_width:.2f} 英寸，明显小于单页可用宽度 {budget:.2f} 英寸，"
+                    f"define 列宽合计 {total_width:.2f} {unit_label}，明显小于单页可用宽度 {budget:.2f} {unit_label}，"
                     "表格未占满页面，右侧留白过大、左右边距不一致。",
                     f"保持各列相对比例，把剩余宽度按比例分配到 rowlabel 列和各统计列，"
-                    f"使列宽合计约为 {target:.2f} 英寸（可用宽度 − 0.1 安全余量）。",
+                    f"使列宽合计约为 {target:.2f} {unit_label}（可用宽度 − {margin_pad:.2f} 安全余量）。",
                 )
             )
     return issues

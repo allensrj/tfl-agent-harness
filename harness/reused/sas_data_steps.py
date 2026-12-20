@@ -23,23 +23,21 @@ def data_step_errors(masked: str) -> list[str]:
 
 def _step_errors(statements, dedup):
     step, *body = statements
-    keys = [s[3:] for s in body if s.startswith("by ")]
-    if len(keys) != 1 or not re.fullmatch(r"[\w ]+", keys[0]):
-        return
     if any(re.match(r"%(?!tfl_fmt_)", s) for s in body):
         return
-    fields = set(keys[0].split()) - {"descending", "notsorted", "groupformat"}
-    if not fields:
-        return
-    for stmt in body:
-        if re.match(r"(?:set|merge|update|modify|by)\b", stmt):
-            continue
-        if re.search(r"\bthen\s+(?:set|merge|update|modify)\b", stmt):
-            continue
-        for ref, key in re.findall(r"(?<![.&\w])(first|last)\.(\w+)\b(?![.&])", stmt):
-            if key not in fields:
-                yield (f"{step.upper()} 引用了 {ref.upper()}.{key.upper()}，但本步 BY 仅包含 "
-                       f"{', '.join(sorted(fields)).upper()}。请统一排序键、BY 与 FIRST./LAST. 分组变量，否则可能整组漏计。")
+    keys = [s[3:] for s in body if s.startswith("by ")]
+    if len(keys) == 1 and re.fullmatch(r"[\w ]+", keys[0]):
+        fields = set(keys[0].split()) - {"descending", "notsorted", "groupformat"}
+        if fields:
+            for stmt in body:
+                if re.match(r"(?:set|merge|update|modify|by)\b", stmt):
+                    continue
+                if re.search(r"\bthen\s+(?:set|merge|update|modify)\b", stmt):
+                    continue
+                for ref, key in re.findall(r"(?<![.&\w])(first|last)\.(\w+)\b(?![.&])", stmt):
+                    if key not in fields:
+                        yield (f"{step.upper()} 引用了 {ref.upper()}.{key.upper()}，但本步 BY 仅包含 "
+                               f"{', '.join(sorted(fields)).upper()}。请统一排序键、BY 与 FIRST./LAST. 分组变量，否则可能整组漏计。")
 
     # Only the simple, unconditional reset/read/increment/key pattern. A group
     # reset, loop, conditional assignment or a retained counter is not proof.

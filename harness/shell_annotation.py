@@ -261,6 +261,15 @@ def review_revision(task, edits):
             _, row = replacement
             updated_rule = {**treatment, "dataset": row["dataset"], "variable": row["variable"]}
             if updated_rule != treatment:
+                if (updated_rule.get("dataset") != treatment.get("dataset")
+                        or updated_rule.get("variable") != treatment.get("variable")):
+                    selection = updated_rule.get("selection")
+                    if isinstance(selection, dict):
+                        cleaned_sel = {k: v for k, v in selection.items() if k not in {"basis", "period", "display_labels"}}
+                        if cleaned_sel:
+                            updated_rule["selection"] = cleaned_sel
+                        else:
+                            updated_rule.pop("selection", None)
                 analysis["treatment"] = updated_rule
                 source_fields.add("analysis.treatment")
     if "filter_variables" in changed:

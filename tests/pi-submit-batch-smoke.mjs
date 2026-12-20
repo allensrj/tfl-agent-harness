@@ -74,4 +74,8 @@ await assert.rejects(
     async () => assert.fail("Missing report_spec reached submission")),
   /report_spec/,
 );
+const twentyFive = Array.from({ length: 25 }, (_, i) => draft(`table_${i + 1}`));
+const largeResult = await submitBatch(twentyFive, "r", async () => validated);
+assert.equal(largeResult.table_count, 25);
+assert.equal(largeResult.validated_table_count, 25);
 console.log("Serial submission, cancellation, blocking conditions and compact results passed.");

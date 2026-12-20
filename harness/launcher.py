@@ -519,7 +519,7 @@ def _sync_kimi_config(config_path: Path, *, timeout_ms: int = DEFAULT_MCP_TIMEOU
     if isinstance(existing_timeout, int):
         if existing_timeout < timeout_ms:
             outside = re.sub(
-                r"(?m)^(\s*tool_call_timeout_ms\s*=\s*)\d+",
+                r"(?m)(^\[mcp\.client\][^\[]*?\n\s*tool_call_timeout_ms\s*=\s*)\d+",
                 rf"\g<1>{timeout_ms}",
                 outside,
                 count=1,
@@ -1072,7 +1072,7 @@ def prepare_for_agent(
             # (skipping project-level .mcp.json), and 5.13+ gates external entries via
             # McpTrustStore hash. Write a stable ${CODEBUDDY_PROJECT_DIR} template so
             # users approve tfl-harness ONCE and switching studies never invalidates trust.
-            if sync_workbuddy_mcp or install_global:
+            if sync_workbuddy_mcp:
                 global_entry = _workbuddy_global_mcp_entry(open_browser=open_browser)
                 global_mcp_path = (workbuddy_mcp_path or (Path.home() / ".workbuddy" / "mcp.json")).expanduser().resolve()
                 _merge_mcp_json(global_mcp_path, "tfl-harness", global_entry)

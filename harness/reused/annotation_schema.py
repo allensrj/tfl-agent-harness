@@ -93,6 +93,15 @@ def sanitize_annotation_payload(value: Any) -> Any:
                 spec[list_key] = []
             else:
                 spec[list_key] = coerce_json_value(spec[list_key], list)
+                if list_key == "filter_variables" and isinstance(spec[list_key], list):
+                    sanitized_filters = []
+                    for item in spec[list_key]:
+                        if isinstance(item, dict) and isinstance(item.get("condition"), str):
+                            cond_str = item["condition"].strip()
+                            if cond_str.startswith("{"):
+                                item = {**item, "condition": coerce_json_value(cond_str, dict)}
+                        sanitized_filters.append(item)
+                    spec[list_key] = sanitized_filters
 
     for list_key in ("column_variables", "source_datasets", "sources"):
         if list_key in spec and isinstance(spec[list_key], str):

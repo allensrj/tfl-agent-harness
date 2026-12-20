@@ -483,6 +483,7 @@ def preprocess(project: Project, *, on_invalidate=None, require_revision=False, 
     if manifest.get("shell_layout_version") != SHELL_LAYOUT_VERSION:
         # Same frozen documents and approval hashes. Only rederive the Shell contract.
         known_datasets = set(manifest.get("dataset_files", {}))
+        data_hashes = {i["name"]: i["sha256"] for i in manifest["inputs"] if i["kind"] == "data"}
         shells = parse_shell_sources(destination, manifest["inputs"], known_datasets=known_datasets)
         for task in manifest["tasks"]:
             if task["number"] not in shells:
@@ -491,6 +492,10 @@ def preprocess(project: Project, *, on_invalidate=None, require_revision=False, 
             if _shell_semantics(task["shell"]) != _shell_semantics(refreshed):
                 raise HarnessError("SHELL_SEMANTICS_CHANGED", "布局更新改变了来源或行内容，请升级 parser_version 后重新预处理。")
             task["shell"] = refreshed
+            task["table_fingerprint"] = _table_fingerprint(
+                refreshed, task["tracker"], task["datasets"], data_hashes, task["schemas"],
+                (task.get("define") or {}).get("datasets", []),
+            )
         manifest["shell_layout_version"] = SHELL_LAYOUT_VERSION
         artifacts = write_shell_artifacts(destination, manifest["tasks"])
         atomic_json(destination / "manifest.json", manifest)

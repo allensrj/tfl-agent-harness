@@ -199,11 +199,14 @@ def _safe_realpath(path: Path) -> Path:
         return Path(os.path.abspath(str(path)))
 
 
+def _norm_path(path: Path) -> Path:
+    resolved = _safe_realpath(path)
+    return Path(str(resolved).casefold()) if sys.platform == "darwin" else resolved
+
+
 def _is_inside(target: Path, parent: Path) -> bool:
-    t = _safe_realpath(target)
-    p = _safe_realpath(parent)
-    if sys.platform == "darwin":
-        t, p = Path(str(t).casefold()), Path(str(p).casefold())
+    t = _norm_path(target)
+    p = _norm_path(parent)
     return t == p or p in t.parents
 
 
@@ -280,15 +283,24 @@ def _has_symlink_or_hardlink(target: Path, study_root: Path) -> bool:
     root_abs = _safe_realpath(study_root)
     raw_target = Path(os.path.abspath(str(target)))
     # Normalize prefix if study_root sits under a symlinked OS path (e.g. /var -> /private/var)
-    try:
-        rel = raw_target.relative_to(Path(os.path.abspath(str(study_root))))
-    except ValueError:
+    rel_parts: tuple[str, ...] | None = None
+    for base in (Path(os.path.abspath(str(study_root))), root_abs):
         try:
-            rel = raw_target.relative_to(root_abs)
+            rel_parts = raw_target.relative_to(base).parts
+            break
         except ValueError:
-            return True
+            if sys.platform == "darwin":
+                base_parts = base.parts
+                target_parts = raw_target.parts
+                if (len(target_parts) >= len(base_parts)
+                        and [p.casefold() for p in target_parts[:len(base_parts)]]
+                        == [p.casefold() for p in base_parts]):
+                    rel_parts = target_parts[len(base_parts):]
+                    break
+    if rel_parts is None:
+        return True
     cur = root_abs
-    for part in rel.parts:
+    for part in rel_parts:
         cur = cur / part
         try:
             st = os.lstat(cur)
@@ -377,7 +389,7 @@ def _check_write_path(raw: str, base_dir: Path, study_root: Path) -> GuardDecisi
     target = _safe_realpath(raw_abs)
     draft_dirs = _allowed_draft_dirs(study_root)
     # Must be strictly inside work/R/ or work/SAS/ (not the directory itself)
-    in_draft = any(d in target.parents for d in draft_dirs)
+    in_draft = any(_is_inside(target, d) and _norm_path(target) != _norm_path(d) for d in draft_dirs)
     if not in_draft:
         return GuardDecision(
             False,

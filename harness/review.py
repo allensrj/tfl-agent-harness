@@ -94,6 +94,12 @@ def review_edits(form):
         display_rules["required_row_labels"] = [line.strip() for line in raw_labels.splitlines() if line.strip()]
 
     collections = {key: {} for key in EDIT_LISTS}
+    group_indices = {key: set() for key in EDIT_LISTS}
+    for name in inputs:
+        match = ROW_FIELD.fullmatch(name)
+        if match and match.group(1) in group_indices and match.group(3) in EDIT_LISTS.get(match.group(1), ()):
+            group_indices[match.group(1)].add(int(match.group(2)))
+    ordered_indices = {key: sorted(idxs) for key, idxs in group_indices.items()}
     for name, value in inputs.items():
         match = ROW_FIELD.fullmatch(name)
         if not match:
@@ -124,7 +130,7 @@ def review_edits(form):
             if key in {"variables", "condition"}:
                 canonical(value).encode("utf-8")
         except (ValueError, RecursionError) as error:
-            visible_row = sum(row_index <= int(index) for row_index in collections[group])
+            visible_row = ordered_indices[group].index(int(index)) + 1
             raise HarnessError("REVIEW_FORM_INVALID", "无法读取条件或变量，请检查表单。",
                                errors=[f"{group} 第 {visible_row} 行 {key}：{error}"]) from error
         row[key] = value
@@ -376,10 +382,12 @@ def handler_for(
             except (ValueError, RecursionError):
                 self.send_error(400)
                 return
+            current_task_id = None
             try:
                 reviews = []
                 for form in forms:
                     task_id = form["task_id"]
+                    current_task_id = task_id
                     spec_hash = allowed[task_id]
                     if (batch or "edit_fields" in form) and not hmac.compare_digest(
                         form.get("edit_version", "").encode(), edit_version(task_id, spec_hash).encode()
@@ -389,6 +397,7 @@ def handler_for(
                     reviews.append({"tfl_id": task_id, "spec_hash": spec_hash,
                                     "decision": form["decision"], "comment": form.get("comment", ""),
                                     **({"edits": edits} if edits is not None else {})})
+                current_task_id = None
                 result = dispatch(str(project.root), "review-spec", {"reviews": reviews} if batch else reviews[0])
             except HarnessError as error:
                 if error.code in {"COMMENT_REQUIRED", "COMMENT_INVALID", "REVIEW_FORM_INVALID",
@@ -401,11 +410,12 @@ def handler_for(
                 else:
                     status = 409
                 errors = error.details.get("errors", ())
+                error_task_id = error.details.get("tfl_id") or current_task_id
                 if batch:
-                    self.review_response(status, task_id=error.details.get("tfl_id", task_id),
+                    self.review_response(status, task_id=error_task_id,
                                          message=error.message, errors=errors)
                 else:
-                    self.page(status, error.message, form_task_id=task_id,
+                    self.page(status, error.message, form_task_id=error_task_id or task_id,
                               form_values=None if status == 409 else form, form_errors=errors)
                 return
             except OSError:

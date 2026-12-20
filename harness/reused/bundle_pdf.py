@@ -318,13 +318,17 @@ def build_bundle_pdf(
     """Assemble a merged PDF with a front-page clickable TOC and nested PDF bookmarks."""
     timestamp = datetime.now().astimezone().strftime("%Y-%m-%dT%H:%M:%S")
     excluded_list = list(excluded or ())
+    resolved_entries = [
+        {**item, "pages": len(PdfReader(str(item["pdf_path"])).pages)}
+        for item in entries
+    ]
 
     # Pass 1: measure TOC page count so every entry gets its exact 1-based page number.
     draft_toc_bytes, _ = _render_toc_pdf(
         study_id=study_id,
         title=title,
         subtitle=subtitle,
-        entries=entries,
+        entries=resolved_entries,
         start_pages=None,
         excluded=excluded_list,
         footer_note=footer_note,
@@ -335,7 +339,7 @@ def build_bundle_pdf(
     # Compute exact 1-based start pages in the merged PDF.
     entry_start_pages: list[int] = []
     running_page = toc_pages + 1
-    for item in entries:
+    for item in resolved_entries:
         entry_start_pages.append(running_page)
         running_page += int(item["pages"])
 
@@ -344,7 +348,7 @@ def build_bundle_pdf(
         study_id=study_id,
         title=title,
         subtitle=subtitle,
-        entries=entries,
+        entries=resolved_entries,
         start_pages=entry_start_pages,
         excluded=excluded_list,
         footer_note=footer_note,
@@ -357,14 +361,14 @@ def build_bundle_pdf(
         toc_pages = actual_toc_pages
         entry_start_pages = []
         running_page = toc_pages + 1
-        for item in entries:
+        for item in resolved_entries:
             entry_start_pages.append(running_page)
             running_page += int(item["pages"])
         final_toc_bytes, toc_links = _render_toc_pdf(
             study_id=study_id,
             title=title,
             subtitle=subtitle,
-            entries=entries,
+            entries=resolved_entries,
             start_pages=entry_start_pages,
             excluded=excluded_list,
             footer_note=footer_note,
@@ -377,7 +381,7 @@ def build_bundle_pdf(
     try:
         writer.append(final_toc_reader, outline_item="Table of Contents")
         target_page_indices: list[int] = []
-        for item in entries:
+        for item in resolved_entries:
             target_page_indices.append(len(writer.pages))
             writer.append(str(item["pdf_path"]), outline_item=item["bookmark_label"])
 
@@ -395,6 +399,7 @@ def build_bundle_pdf(
         writer.page_mode = "/UseOutlines"
         if metadata:
             writer.add_metadata(metadata)
+        target_path.parent.mkdir(parents=True, exist_ok=True)
         with target_path.open("wb") as handle:
             writer.write(handle)
         total_pages = len(writer.pages)

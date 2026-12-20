@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import datetime
-from io import BytesIO
 import os
 from pathlib import Path
 from typing import Any
@@ -262,7 +261,7 @@ def render_section_compare_pdf(
             parts.append(f"Header: {counts['header']}")
         if counts["row_label"] or counts["r_only_row"] or counts["sas_only_row"]:
             parts.append(f"Row/Label: {counts['row_label'] + counts['r_only_row'] + counts['sas_only_row']}")
-        for key in ("sections", "missing_section", "title", "analysis_method", "parameter", "denominator", "shape"):
+        for key in ("sections", "missing_section", "title", "analysis_method", "parameter", "denominator", "shape", "footnotes", "listing_keys"):
             if counts[key]:
                 parts.append(f"{key}: {counts[key]}")
         detail_str = ", ".join(parts)
@@ -475,6 +474,6 @@ def render_table_compare_pdf(
     return {
         "pages": total_pages,
         "counts": dict(total_counts),
-        "status": "different" if total_counts else "matched",
+        "status": "different" if sum(total_counts.values()) else "matched",
         "sections": section_results,
     }

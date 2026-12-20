@@ -12,6 +12,7 @@ from .materials import load_legacy_flag_profiles
 from .specs import flag_coding_errors
 from .publication import begin_file_change, output_paths, recover_file_change
 from .review_page import render_approval_archive
+from .row_definitions import clear_row_draft
 from .shell_artifacts import read_shell_picture, shell_artifacts
 from .treatment import validate_treatment_selection
 
@@ -185,6 +186,8 @@ def publish_reviews(project, store, reviews, actor):
     finally:
         if paths:
             recover_file_change(project, store)
+    for review in reviews:
+        clear_row_draft(project, review.task["id"])
     return results
 
 

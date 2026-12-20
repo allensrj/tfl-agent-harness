@@ -53,7 +53,7 @@ def _validate_execution(cfg: dict) -> None:
     sas_image = cfg.setdefault("sas_image", SAS_IMAGE)
     if not isinstance(sas_image, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./:@_-]*", sas_image):
         raise HarnessError("CONFIG_INVALID", "execution.sas_image 必须是有效镜像名称/ID。")
-    if not isinstance(cfg.get("timeout_seconds"), int) or not 1 <= cfg["timeout_seconds"] <= 600:
+    if type(cfg.get("timeout_seconds")) is not int or not 1 <= cfg["timeout_seconds"] <= 600:
         raise HarnessError("CONFIG_INVALID", "执行超时必须为 1–600 秒。")
     if type(cfg.get("max_attempts")) is not int or not 1 <= cfg["max_attempts"] <= 20:
         raise HarnessError("CONFIG_INVALID", "max_attempts 必须为 1–20。")
@@ -188,6 +188,11 @@ class Project:
         cache_dirty = False
         result = []
         for kind in EXTENSIONS:
+            directory = self.paths[kind]
+            if directory.exists():
+                for entry in sorted(directory.iterdir(), key=lambda p: p.name.lower()):
+                    if entry.is_symlink() and entry.suffix.lower() in EXTENSIONS[kind]:
+                        raise HarnessError("SYMLINK_INPUT", f"输入文件不能是符号链接：{entry}")
             for p in self.files(kind):
                 if p.is_symlink():
                     raise HarnessError("SYMLINK_INPUT", f"输入文件不能是符号链接：{p}")

@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,12 +25,12 @@ from uuid import uuid4
 from typing import Any
 
 from .cli import handle as cli_handle
-from .common import HarnessError, file_hash, safe_id
+from .common import HarnessError
 from .project import Project, discover
 from .reused.annotation_schema import coerce_json_value
 from .reused.program_header import resolve_author_model
 from .reused.sas_reports import ADDITIONAL_REPORTS, ReportSpec
-from .review import start_detached_review_server, start_review_server, stop_detached_review_server
+from .review import start_detached_review_server
 
 SERVER_NAME = "tfl-agent-harness"
 SERVER_VERSION = "1.0.0"
@@ -342,14 +343,35 @@ def _verified_shell_png(project_root: str, task_result: dict[str, Any]) -> bytes
     if not isinstance(raw_path, str) or not isinstance(expected_sha, str):
         return None
     root = Path(project_root).resolve()
-    pic_path = Path(raw_path).resolve()
-    if root not in pic_path.parents or pic_path.is_symlink() or not pic_path.is_file():
+    raw = Path(raw_path)
+    if raw.is_symlink():
+        return None
+    raw_abs = Path(os.path.abspath(str(raw)))
+    matched_base = None
+    for base in (root, Path(os.path.abspath(str(project_root)))):
+        try:
+            matched_base = (base, raw_abs.relative_to(base).parts)
+            break
+        except ValueError:
+            continue
+    if matched_base is None or not matched_base[1]:
+        return None
+    cur, rel_parts = matched_base
+    for part in rel_parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return None
+    pic_path = raw.resolve()
+    if root not in pic_path.parents or not pic_path.is_file():
         return None
     if pic_path.stat().st_size > 10 * 1024 * 1024:
         return None
-    if file_hash(pic_path) != expected_sha:
+    data = pic_path.read_bytes()
+    if (len(data) > 10 * 1024 * 1024
+            or not data.startswith(b"\x89PNG\r\n\x1a\n")
+            or hashlib.sha256(data).hexdigest() != expected_sha):
         return None
-    return pic_path.read_bytes()
+    return data
 
 
 _STUDY_PLACEHOLDER_RE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
@@ -451,8 +473,6 @@ class TflMcpServer:
         self.draft_only = draft_only
         self._cancel_lock = Lock()
         self._batches = {}
-        self._review_lock = Lock()
-        self._review_server = None
         self._tools = _annotated_tool_definitions(
             include_project_root=(self.locked_study is None and self._unresolved_study_placeholder is None)
         )
@@ -471,18 +491,7 @@ class TflMcpServer:
             return self._batches.setdefault(key, Event())
 
     def close(self) -> None:
-        self._stop_review_server()
-
-    def _stop_review_server(self) -> None:
-        with self._review_lock:
-            srv = self._review_server
-            self._review_server = None
-        if srv is not None:
-            try:
-                srv.shutdown()
-                srv.server_close()
-            except Exception:
-                pass
+        return None
 
     def _resolve_project_root(self, args: dict[str, Any]) -> str:
         if self._unresolved_study_placeholder is not None:
@@ -569,7 +578,7 @@ class TflMcpServer:
                     "message": "隔离期间不能修改项目配置，请由研究方在启动前准备好研究目录。"}})
             payload = {k: v for k, v in args.items() if k != "action"}
             resp = self._call_core(project_root, op, payload)
-            if resp.get("ok"):
+            if resp.get("ok") and isinstance(resp.get("result"), dict):
                 if self.locked_study is not None:
                     resp["result"]["locked_study"] = self.locked_study
                 else:
@@ -630,7 +639,6 @@ class TflMcpServer:
             if mode != "review":
                 return self._tool_result({"ok": False, "error": {"code": "INVALID_REQUEST", "message": "mode 必须为 review 或 approved。"}})
             try:
-                self._stop_review_server()
                 project = Project(project_root)
                 review_args = {
                     k: v for k, v in args.items()

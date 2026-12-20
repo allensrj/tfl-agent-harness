@@ -29,7 +29,6 @@ _CATALOG_VARIABLES = frozenset({
 _COMPANION_CATALOG_PAIRS = (
     ("BCLSIG", "ACLSIG"),
     ("BNRIND", "ANRIND"),
-    ("BASEC", "AVALC"),
 )
 _FLAG_CATALOG_VARIABLES = frozenset({
     "PREFL", "ONTRTFL", "TRTEMFL", "SAFFL", "ITTFL", "ABLFL",
@@ -115,8 +114,10 @@ _WRAPPERS = {
 
 
 _R_NORMALIZE_SELF = re.compile(
-    r"(?P<ref>(?:[\w.]+\s*\$\s*)?[\w.]+)\s*<-\s*(?P<fold>toupper|tolower)\s*\(\s*"
-    r"trimws\s*\(\s*(?P<cast>as\.character\s*\(\s*)?(?P=ref)\s*(?(cast)\))\s*\)\s*\)"
+    r"(?P<ref>(?:[\w.]+\s*\$\s*)?[\w.]+)\s*<-\s*(?:"
+    r"(?P<fold1>toupper|tolower)\s*\(\s*trimws\s*\(\s*(?P<cast1>as\.character\s*\(\s*)?(?P=ref)\s*(?(cast1)\))\s*\)\s*\)"
+    r"|trimws\s*\(\s*(?P<fold2>toupper|tolower)\s*\(\s*(?P<cast2>as\.character\s*\(\s*)?(?P=ref)\s*(?(cast2)\))\s*\)\s*\)"
+    r")"
 )
 
 
@@ -129,7 +130,8 @@ def _prior_r_normalization(code, start, ref):
     previous = next((s.strip() for s in reversed(parts[:-1]) if s.strip()), "")
     match = _R_NORMALIZE_SELF.fullmatch(previous)
     if match and ref == match["ref"]:
-        return [str.strip, _WRAPPERS["r"][match["fold"]]]
+        fold = match["fold1"] or match["fold2"]
+        return [str.strip, _WRAPPERS["r"][fold]]
     return []
 
 

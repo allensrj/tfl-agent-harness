@@ -172,14 +172,17 @@ def _dsl_to_where_clause(
 def _infer_method_profile(shell: dict, analysis: dict) -> dict[str, Any]:
     """Classify the primary statistical method and ARS Operations from Shell patterns & analysis rules."""
     rows = (shell.get("table") or {}).get("rows") or []
+    stub_count = max(1, int((shell.get("table") or {}).get("row_label_columns") or 1))
     body_cells = [
         re.sub(r"\s+", " ", str(c or "")).strip()
         for r in rows if not r.get("is_header")
-        for c in (r.get("cells") or [])[1:]
+        for c in (r.get("cells") or [])[stub_count:]
     ]
     body_stubs = [
-        _normalize_row_label((r.get("cells") or [""])[0])
+        _normalize_row_label(c)
         for r in rows if not r.get("is_header")
+        for c in (r.get("cells") or [])[:stub_count]
+        if str(c or "").strip()
     ]
     header_text = " ".join(
         str(c or "") for r in rows if r.get("is_header") for c in (r.get("cells") or [])

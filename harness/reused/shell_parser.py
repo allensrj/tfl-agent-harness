@@ -329,7 +329,7 @@ def _compute_row_indents(matrix: Sequence[Sequence[str]], header_rows: int, row_
     return [0 if lead <= 0 else max(1, round(lead / step)) for lead in raw_leads]
 
 
-def parse_table_grid(table: Table) -> tuple[list[list[str]], list[dict], set[int]]:
+def parse_table_grid(table: Table, *, indent_cols: int = 2) -> tuple[list[list[str]], list[dict], set[int]]:
     """Parse Word table XML preserving paragraph indentation, gridSpan, and vMerge structure.
 
     Returns ``(matrix, all_cell_spans, vmerge_continue_rows)`` where:
@@ -352,10 +352,10 @@ def parse_table_grid(table: Table) -> tuple[list[list[str]], list[dict], set[int
         if tr_pr is not None:
             gb = tr_pr.find(qn("w:gridBefore"))
             if gb is not None:
-                grid_before = int(gb.get(qn("w:val") or "0") or 0)
+                grid_before = int(gb.get(qn("w:val")) or 0)
             ga = tr_pr.find(qn("w:gridAfter"))
             if ga is not None:
-                grid_after = int(ga.get(qn("w:val") or "0") or 0)
+                grid_after = int(ga.get(qn("w:val")) or 0)
 
         row_cells: list[str] = [""] * grid_before
         for c in range(grid_before):
@@ -370,7 +370,7 @@ def parse_table_grid(table: Table) -> tuple[list[list[str]], list[dict], set[int
             if tc_pr is not None:
                 gs_el = tc_pr.find(qn("w:gridSpan"))
                 if gs_el is not None:
-                    colspan = max(1, int(gs_el.get(qn("w:val") or "1") or 1))
+                    colspan = max(1, int(gs_el.get(qn("w:val")) or 1))
                 vm_el = tc_pr.find(qn("w:vMerge"))
                 if vm_el is not None:
                     vmerge = vm_el.get(qn("w:val")) or "continue"
@@ -382,7 +382,7 @@ def parse_table_grid(table: Table) -> tuple[list[list[str]], list[dict], set[int
                     origin["rowspan"] = max(origin["rowspan"], row_idx - origin["row"] + 1)
                 row_cells.extend([""] * colspan)
             else:
-                text = _tc_text_with_indent(tc, apply_xml_indent=(col_idx < 2))
+                text = _tc_text_with_indent(tc, apply_xml_indent=(col_idx < indent_cols))
                 entry = {"row": row_idx, "col": col_idx, "colspan": colspan, "rowspan": 1, "text": text}
                 spans.append(entry)
                 row_cells.extend([text] * colspan)
@@ -646,6 +646,8 @@ def parse_shell_docx(
         matrix, all_spans, vmerge_rows = parse_table_grid(block)
         header_depth = infer_header_rows(matrix, marked_header_rows(block), vmerge_rows=vmerge_rows)
         row_label_cols = infer_row_label_columns(matrix, header_depth)
+        if row_label_cols > 2:
+            matrix, all_spans, vmerge_rows = parse_table_grid(block, indent_cols=row_label_cols)
         current = ShellTable(
             sequence=len(records) + 1,
             table_number=table_number,

@@ -22,8 +22,8 @@ export async function submitBatch(
   submitOne: (submission: RecordValue) => Promise<unknown>,
   signal?: AbortSignal,
 ) {
-  if (!Array.isArray(submissions) || submissions.length < 1 || submissions.length > 21) {
-    throw new TypeError("一次提交需要 1–21 张同语言的表。");
+  if (!Array.isArray(submissions) || submissions.length < 1 || submissions.length > 100) {
+    throw new TypeError("一次提交需要 1–100 张同语言的表。");
   }
 
   const ids = new Set<string>();

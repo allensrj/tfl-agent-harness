@@ -197,8 +197,9 @@ def table_plan(left, right, shell, stubs, limit=12):
     if output_kind(shell) == "Listing":
         result["alignment"] = {key: listing_alignment(r[key], sas[key]) for key in r if key in sas}
         unmatched = sum(v.get("r_only", 0) + v.get("sas_only", 0) for v in result["alignment"].values())
-        if not counts and unmatched:
-            result.update(status="different", counts={"listing_keys": unmatched})
+        if unmatched:
+            counts["listing_keys"] += unmatched
+            result.update(status="different", counts=dict(counts))
         for example in examples:
             if example.get("row") is not None:
                 example.pop("r", None)

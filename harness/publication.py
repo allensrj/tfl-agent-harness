@@ -31,7 +31,8 @@ def comparison_paths(project, task_id=None):
         except (KeyError, TypeError, ValueError, HarnessError, OSError):
             ids = set()
         if task_id and ids and task_id not in ids:
-            return set()
+            orphan = folder / f"{safe_id(task_id)}_compare.pdf"
+            return {orphan} if (orphan.exists() or orphan.is_symlink()) else set()
         paths.update(folder / f"{tid}_compare.pdf" for tid in ids)
     if task_id:
         paths.add(folder / f"{safe_id(task_id)}_compare.pdf")

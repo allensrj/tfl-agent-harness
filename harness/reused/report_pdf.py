@@ -334,7 +334,8 @@ def render_tfl_pdf(data: dict, spec, headers: list[str], pdf: Path, *, shell: di
         indent = len(lines[0]) - len(lines[0].lstrip(" ")) if not centered else 0
         style = center if centered else left
         if indent:
-            style = ParagraphStyle("tfl-indent", parent=left, leftIndent=width(" " * indent))
+            max_indent = widths[0] * 0.45 if widths else 0.0
+            style = ParagraphStyle("tfl-indent", parent=left, leftIndent=min(width(" " * indent), max_indent))
         return Paragraph("<br/>".join(markup(line.lstrip(" ") if indent else line, numeric) for line in lines), style)
 
     titles_p = [paragraph(value, centered=True) for value in titles]

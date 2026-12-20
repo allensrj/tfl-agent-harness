@@ -247,8 +247,11 @@ def execute(project: Project, directory: Path, environment: dict, data_dir: Path
                     pass
     finally:
         if process is not None and process.poll() is None:
-            process.kill()
-            process.wait(timeout=10)
+            try:
+                process.kill()
+                process.wait(timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
         try:
             removal = subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=15)
             cleanup_failed = removal.returncode != 0

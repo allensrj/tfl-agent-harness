@@ -289,6 +289,7 @@ def compute(rules, subject, paths):
         insensitive = set(rule.case_insensitive_filters)
         filters = {k: {_filter_key(v, k in insensitive) for v in values}
                    for k, values in rule.filters.items()}
+        treatment_values = {_scalar(v) for v in rule.treatment_values}
         for i, value in enumerate(data[subject]):
             key = _scalar(value)
             if rule.within and key not in subjects[rule.within]:
@@ -297,7 +298,7 @@ def compute(rules, subject, paths):
                 continue
             if any(_scalar(data[k][i]) in (None, "") for k in rule.nonmissing):
                 continue
-            if rule.treatment_variables and not any(_scalar(data[k][i]) in rule.treatment_values
+            if rule.treatment_variables and not any(_scalar(data[k][i]) in treatment_values
                                                     for k in rule.treatment_variables):
                 continue
             if key in (None, ""):

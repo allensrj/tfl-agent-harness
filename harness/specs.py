@@ -144,12 +144,20 @@ def flag_coding_errors(spec, schemas):
                     for f in schemas.get(ds, {}).get("variables", [])
                     if f.get("name") == var
                 ]
-                if len(fields) != 1:
-                    continue
-                ds, field = fields[0]
                 values = condition.get("values", []) if op in ("in", "not_in") else [condition.get("value")]
-                if isinstance(values, list):
+                if not isinstance(values, list) or not fields:
+                    continue
+                if len(fields) == 1:
+                    ds, field = fields[0]
                     _check_value_against_profile(ds, var, values, field, errors)
+                else:
+                    per_field = []
+                    for ds, field in fields:
+                        field_errors: list[str] = []
+                        _check_value_against_profile(ds, var, values, field, field_errors)
+                        per_field.append(field_errors)
+                    if all(per_field):
+                        errors.extend(per_field[0])
     return errors
 
 

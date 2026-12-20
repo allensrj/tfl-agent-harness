@@ -298,7 +298,7 @@ def parse_define(xml_path: str | Path) -> dict[str, Any]:
                 "label": _translated_text(group, odm_ns),
                 "purpose": group.get("Purpose", ""),
                 "structure": group.get(D("Structure"), ""),
-                "class": class_node.get("Name", "") if class_node is not None else "",
+                "class": class_node.get("Name", "") if class_node is not None else group.get(D("Class"), ""),
                 "comment": comments.get(comment_oid, "") if comment_oid else "",
                 "variables": variables,
             }

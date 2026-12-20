@@ -33,6 +33,7 @@ def _compact_define_variable(variable: dict[str, Any]) -> dict[str, Any]:
 def _shell_layout_cues(table: dict[str, Any]) -> dict[str, Any]:
     header_rows = int(table.get("header_rows") or 1)
     col_count = int(table.get("column_count") or 0)
+    stub_count = max(1, int(table.get("row_label_columns") or 1))
     header_spans = [
         s for s in (table.get("header_spans") or [])
         if int(s.get("colspan") or 1) > 1 or int(s.get("rowspan") or 1) > 1
@@ -40,7 +41,6 @@ def _shell_layout_cues(table: dict[str, Any]) -> dict[str, Any]:
     has_multilevel = bool(header_rows >= 2 and (header_spans or col_count >= 8))
     if not has_multilevel and header_rows >= 2:
         hdr_cells = [r.get("cells") or [] for r in (table.get("rows") or []) if r.get("is_header")]
-        stub_count = max(1, int(table.get("row_label_columns") or 1))
         for hr in hdr_cells[:-1]:
             non_empty = [" ".join(str(c).split()) for c in hr[stub_count:] if str(c).strip()]
             if len(non_empty) >= 2 and len(set(non_empty)) < len(non_empty):
@@ -50,8 +50,7 @@ def _shell_layout_cues(table: dict[str, Any]) -> dict[str, Any]:
         int(r.get("indent_level") or 0) > 0
         or (
             not r.get("is_header")
-            and bool((r.get("cells") or [""])[0])
-            and str((r.get("cells") or [""])[0]).startswith(" ")
+            and any(bool(c) and str(c).startswith(" ") for c in (r.get("cells") or [])[:stub_count])
         )
         for r in (table.get("rows") or [])
         if not r.get("is_header")

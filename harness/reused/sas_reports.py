@@ -175,11 +175,11 @@ def report_set(
             raise ValueError(f"报告变体与验收清单不符：缺少 {sorted(expectations.reports.keys() - actual.keys())}，多余 {sorted(actual.keys() - expectations.reports.keys())}")
         for name, expected in expectations.reports.items():
             spec = actual[name]
-            if any(getattr(spec, field) != getattr(expected, field)
+            if any((getattr(spec, field) or "").upper() != (getattr(expected, field) or "").upper()
                    for field in expected.model_fields_set & {"analysis_method", "parameter"}):
                 raise ValueError(f"报告 {name} 的分析方法或参数与验收清单不符")
     if dual:
-        methods = {spec.analysis_method for _, _, spec in reports}
+        methods = {spec.analysis_method.upper() if spec.analysis_method else None for _, _, spec in reports}
         if not {"OC", "LOCF"} <= methods:
             raise ValueError("Tracker 或获批标题要求 OC 和 LOCF 两节：用 additional_reports 声明分节并填写 analysis_method，Harness 将验收后发布一份 PDF/XPT")
         parameters = set()
@@ -192,7 +192,11 @@ def report_set(
             main = re.search(r"\bPARAMCD\s*=\s*(\w+)\s*;", note, re.I)
             if main:
                 parameters.add(main[1].upper())
-            actual = {(spec.parameter.upper() if spec.parameter else None, spec.analysis_method) for _, _, spec in reports}
+            actual = {
+                (spec.parameter.upper() if spec.parameter else None,
+                 spec.analysis_method.upper() if spec.analysis_method else None)
+                for _, _, spec in reports
+            }
             missing = {(p, m) for p in parameters for m in ("OC", "LOCF")} - actual
             if missing:
                 raise ValueError("Tracker 所列参数缺少 OC 或 LOCF 表内分节，核对 report_spec.parameter/analysis_method：" + str(sorted(missing)))
@@ -1290,7 +1294,7 @@ def _validate_required_row_labels(
                         return False
                 return True
             if not any(_is_subseq(blk) for blk in matching_blocks):
-                raise ValueError(f"展示 XPT 缺少获批行标签，或行序有误：{seq_failed_label}")
+                raise ValueError(f"展示 XPT 缺少获批行标签，或行序有误：{seq_failed_label or items[0][0]}")
 
 
 def validate_row_blocks(raw, blocks, *, multi_stub=None):

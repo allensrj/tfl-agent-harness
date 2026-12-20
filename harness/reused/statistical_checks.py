@@ -419,6 +419,8 @@ def check_paired_counts(data, columns, stubs, *, source=None, coverage=None):
             elif re.match(r"(day|week|visit|month|cycle|hour)\s*\d", label):
                 kind, visit, observed = "observed", label, {}
                 day = re.match(r"\w+\s*\d+", label)[0]
+            elif re.match(r"(?:follow[- ]?up|end of (?:study|treatment)|early term(?:ination)?|unscheduled|screening|final visit|eos|eot|et)\b", label):
+                kind, visit, observed, day = "observed", label, {}, ""
             elif label == "observed":
                 kind = "observed"
             elif label != parameter:

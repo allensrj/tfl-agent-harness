@@ -109,9 +109,20 @@ def language_status(project, store, attempts, task, *, check_files=False):
     return result
 
 
-def failed_revalidation(history, report):
-    return any(item.get("source_run_id") == report["attempt_id"] and
-               item["status"] == "AUTO_CHECK_FAILED" for item in history)
+_UNSET = object()
+
+
+def failed_revalidation(history, report, *, validator_version=None, acceptance_sha256=_UNSET):
+    for item in history:
+        if item.get("source_run_id") != report["attempt_id"] or item["status"] != "AUTO_CHECK_FAILED":
+            continue
+        if validator_version is not None and item.get("validator_version") not in (None, validator_version):
+            continue
+        if (acceptance_sha256 is not _UNSET and "acceptance_sha256" in item
+                and item.get("acceptance_sha256") != acceptance_sha256):
+            continue
+        return True
+    return False
 
 
 def validation_state(project, task_id, language, history):
@@ -135,7 +146,7 @@ def validation_state(project, task_id, language, history):
         return report, None, "VALIDATOR_CHANGED"
     if current != report.get("acceptance_sha256"):
         return report, None, "ACCEPTANCE_CHANGED"
-    if failed_revalidation(history, report):
+    if failed_revalidation(history, report, validator_version=VALIDATOR_VERSION, acceptance_sha256=current):
         return report, None, "REVALIDATION_FAILED"
     return report, expectations, None
 
@@ -644,7 +655,9 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
             if previous["status"] in {"RUNNING", "INTERRUPTED", "CANCELLED"} or previous.get("failure_stage") in {"infrastructure", "approved_rules"}:
                 continue
             if previous["status"] == "AUTO_VALIDATED":
-                if (previous != last_pass or failed_revalidation(reports, previous)
+                if (previous != last_pass
+                        or failed_revalidation(reports, previous, validator_version=VALIDATOR_VERSION,
+                                               acceptance_sha256=acceptance_hash)
                         or not all(unchanged(a) for a in previous["artifacts"].values())):
                     continue
             return {**previous, "deduplicated": True, "remaining_attempts": max(0, limit - used),
@@ -654,7 +667,8 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
                             environment, project.config["execution"]])
     reuse, paths = None, []
     if (use_report_spec and not source_run_id and not static["counts"]["error"]
-            and not (last_pass and failed_revalidation(reports, last_pass))):
+            and not (last_pass and failed_revalidation(reports, last_pass, validator_version=VALIDATOR_VERSION,
+                                                       acceptance_sha256=acceptance_hash))):
         reuse, paths = _previous_execution(reports, execution_key, project.state / "attempts" / task_id,
                                            language, sas_reports)
     if not (source_run_id or reuse or config_only) and used >= limit:
