@@ -383,3 +383,140 @@ def test_statistical_checks_bounded_unassigned_arm_vs_overall():
     # Crossover context disables bounded-unassigned enforcement.
     crossover_shell = {**shell, "title": {"text": "Crossover Period 1 Summary"}}
     check_statistical_relationships(broken_data, list(broken_data), crossover_shell, display, group_limits=group_limits)
+
+
+def test_sas_note_diagnostics_surfaces_invalid_argument_without_leaking_values():
+    from harness.runner import sas_note_diagnostics
+
+    log = (
+        "NOTE: Invalid argument to function INPUT.\n"
+        "NOTE: COL0=01-701-1023 COL3=ERYTHEMA _ERROR_=1 _N_=1\n"
+    )
+    notes = sas_note_diagnostics(log)
+    by_code = {n["code"]: n for n in notes}
+    assert "SAS_INVALID_ARGUMENT" in by_code
+    assert by_code["SAS_INVALID_ARGUMENT"]["severity"] == "error"
+    assert "Invalid argument to function INPUT" in by_code["SAS_INVALID_ARGUMENT"]["message"]
+    assert "SAS_DATA_STEP_ERROR" in by_code
+    assert "Invalid argument to function INPUT" in by_code["SAS_DATA_STEP_ERROR"]["message"]
+    rendered = str(notes)
+    assert "01-701-1023" not in rendered
+    assert "ERYTHEMA" not in rendered
+
+
+def test_sas_static_guards_dead_post_output_assign_and_set_point():
+    bad_post_out = """
+    data work.popg;
+      set adam.adsl;
+      if TRT01A = 'Pembrolizumab' then GRPC = 1;
+      else GRPC = 2;
+      output;
+      GRPC = 3;
+      output;
+      ONE = 1;
+      keep USUBJID GRPC ONE;
+    run;
+    """
+    errs = static_sas(bad_post_out)
+    assert any("ONE" in e and "OUTPUT" in e for e in errs), errs
+
+    good_pre_out = """
+    data work.popg;
+      set adam.adsl;
+      ONE = 1;
+      if TRT01A = 'Pembrolizumab' then GRPC = 1;
+      else GRPC = 2;
+      output;
+      GRPC = 3;
+      output;
+      keep USUBJID GRPC ONE;
+    run;
+    """
+    assert not any("OUTPUT" in e for e in static_sas(good_pre_out))
+
+    retained_after_out = """
+    data work.acc;
+      set adam.adsl;
+      retain cnt;
+      output;
+      cnt = 1;
+    run;
+    """
+    assert not any("OUTPUT" in e for e in static_sas(retained_after_out))
+
+    bad_point = """
+    data work.final;
+      set work.dnwide;
+      do i = 1 to 10;
+        set work.wide point=i;
+        output;
+      end;
+      stop;
+    run;
+    """
+    p_errs = static_sas(bad_point)
+    assert any("POINT=" in e for e in p_errs), p_errs
+
+    good_merge = """
+    data work.final;
+      merge work.shell_rows work.wide;
+      by ROWID;
+    run;
+    """
+    assert not any("POINT=" in e for e in static_sas(good_merge))
+
+
+def test_validate_programming_note_parameters_rejects_dummy_empty_headers():
+    from harness.reused.sas_reports import validate_programming_note_parameters
+
+    schemas = {
+        "ADLB": {
+            "analysis_catalog": {
+                "parameters": {
+                    "values": [
+                        {"PARAMCD": "HGB", "PARAM": "Hemoglobin"},
+                        {"PARAMCD": "WBC", "PARAM": "Leukocytes"},
+                        {"PARAMCD": "ANC", "PARAM": "Neutrophils"},
+                        {"PARAMCD": "LYMPH", "PARAM": "Lymphocytes"},
+                        {"PARAMCD": "PLT", "PARAM": "Platelets"},
+                    ]
+                }
+            }
+        }
+    }
+    shell = {
+        "programming_note": "Select ADLB PARAMCD in this order (HGB, WBC, ANC, LYMPH, PLT).",
+        "table": {
+            "row_label_columns": 1,
+            "rows": [
+                {"is_header": True, "cells": ["Parameter", "Arm"]},
+                {"cells": ["Hemoglobin at baseline", "xx"]},
+                {"cells": ["  n", "xx"]},
+            ],
+        },
+    }
+    dummy_data = {
+        "col0": [
+            "Hemoglobin at baseline",
+            "  n",
+            "Leukocytes at baseline",
+            "Neutrophils at baseline",
+            "Lymphocytes at baseline",
+            "Platelets at baseline",
+        ],
+        "col1": ["", "421", "", "", "", ""],
+    }
+    with pytest.raises(ValueError, match="空标题行"):
+        validate_programming_note_parameters(dummy_data, ["col0", "col1"], shell, schemas)
+
+    complete_zero_ok = {
+        "col0": [
+            "Hemoglobin at baseline", "  n",
+            "Leukocytes at baseline", "  n",
+            "Neutrophils at baseline", "  n",
+            "Lymphocytes at baseline", "  n",
+            "Platelets at baseline", "  n",
+        ],
+        "col1": ["", "421", "", "0", "", "0", "", "0", "", "0"],
+    }
+    assert validate_programming_note_parameters(complete_zero_ok, ["col0", "col1"], shell, schemas) == 5

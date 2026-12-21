@@ -352,6 +352,11 @@ def static_sas(code: str, *, require_header: bool = False, task_id: str | None =
         errors.append("SAS RETAIN 语句不能写字符长度说明（如 $200）；请先用 LENGTH 变量 $200; 声明字符长度，再使用 RETAIN。")
     if re.search(r"\bnotmissing\s*\(", masked_strings, re.I):
         errors.append("OpenSAS 不支持 notmissing() 函数；请改用 not missing(...)。")
+    if re.search(r"(?:^|;)\s*set\b[^;]*\bpoint\s*=", masked_strings, re.I):
+        errors.append(
+            "OpenSAS 对 SET ... POINT= 支持受限（不支持嵌套/多 SET 或 BY），且对稀疏汇总表按物理行号取数极易错位；"
+            "请改用显式键 MERGE（先 PROC SORT BY 键）或 PROC SQL LEFT JOIN，不要使用 POINT=。"
+        )
     for block in re.findall(r"\bproc\s+transpose\b[^;]*;(.*?)\brun\s*;", masked_strings, re.I | re.S):
         if re.search(r"(?:^|;)\s*prefix\s+[A-Za-z_]\w*\s*;", block, re.I):
             errors.append("PROC TRANSPOSE 中 PREFIX 是 PROC 语句选项而非独立语句：请写为 PROC TRANSPOSE DATA=... OUT=... PREFIX=V; ... RUN;。")
@@ -1653,6 +1658,29 @@ def validate_programming_note_parameters(
             f"Shell programming_note 明确列出的 {len(pn_params)} 个参数未全部出现在展示 XPT 中"
             f"（缺失 {len(missing)}/{len(pn_params)} 项：{sample}）；请完整输出全部指定参数，不要只输出 Shell 示例行。"
         )
+    data_cols = names[stub_count:]
+    n_rows = len(data.get(names[0], ()))
+    if data_cols and n_rows > 0:
+        active_params: set[str] = set()
+        params_with_data: set[str] = set()
+        for i in range(n_rows):
+            row_stub = " ".join(label_text(data[col][i]) for col in stub_cols)
+            row_has_data = any(label_text(data[col][i]).strip() for col in data_cols)
+            row_hits = {code for code, lbl in pn_params if match_programming_note_parameter(code, lbl, row_stub)}
+            if row_hits:
+                active_params = set(row_hits)
+                if row_has_data:
+                    params_with_data.update(row_hits)
+            elif row_has_data and active_params:
+                params_with_data.update(active_params)
+        if params_with_data:
+            empty_params = [code for code in matched if code not in params_with_data]
+            if empty_params:
+                sample = "、".join(empty_params[:8]) + (" 等" if len(empty_params) > 8 else "")
+                raise ValueError(
+                    f"Shell programming_note 明确列出的参数在展示 XPT 中仅出现空标题行、缺少任何统计数据行"
+                    f"（空参数 {len(empty_params)}/{len(pn_params)}：{sample}）；请为每个参数完整计算并输出真实统计块，严禁只追加占位标题行。"
+                )
     if not _is_listing_shell(shell):
         from .display_diagnostics import check_parameter_digits
         check_parameter_digits(data, names, stub_count, shell["programming_note"], pn_params, _STAT_BLOCK_FOLLOWERS)

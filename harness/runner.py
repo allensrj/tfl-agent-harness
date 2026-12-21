@@ -183,10 +183,41 @@ def _extract_r_errors(log: str, returncode: int) -> list[str]:
     return errors
 
 
+def _safe_engine_note_causes(notes: list[str]) -> list[str]:
+    """Extract only strictly whitelisted, value-free ASCII engine NOTE cause phrases."""
+    patterns = (
+        (r"^invalid (?:\w+\s+)?argument to function\s+[A-Za-z_]\w*", None),
+        (r"^division by zero detected\b", "Division by zero detected"),
+        (r"^mathematical operations could not be performed\b", "Mathematical operations could not be performed"),
+        (r"^array subscript out of range\b", "Array subscript out of range"),
+        (r"^invalid numeric data\b", "Invalid numeric data"),
+        (r"^invalid data\b", "Invalid data"),
+    )
+    found: list[str] = []
+    seen: set[str] = set()
+    for note in notes:
+        stripped = note.strip()
+        for pattern, fixed in patterns:
+            match = re.match(pattern, stripped, re.I)
+            if not match:
+                continue
+            phrase = fixed if fixed is not None else " ".join(match.group(0).split())
+            key = phrase.casefold()
+            if key not in seen:
+                seen.add(key)
+                found.append(phrase)
+            break
+        if len(found) >= 3:
+            break
+    return found
+
+
 def sas_note_diagnostics(log, program=""):
     """Only inspect engine NOTE records, never echo source values or PDV dumps."""
     signals = [
         (r"invalid (?:numeric )?data\b", "SAS_INVALID_DATA", True, "检查输入格式、变量类型与隐式转换"),
+        (r"invalid (?:\w+\s+)?argument to function\b", "SAS_INVALID_ARGUMENT", True,
+         "函数参数无效（如 INPUT/SUBSTR/PUT 传入了含尾随空格的定长字符未用 strip()，或对已是数值的日期变量误用 INPUT/anydtdte.），请核对函数入参与变量类型"),
         (r".*\b_ERROR_\s*=\s*1\b", "SAS_DATA_STEP_ERROR", True, "检查 DATA step 的赋值、LENGTH 与 RETAIN"),
         (r"missing values were generated", "SAS_MISSING_GENERATED", False, "检查缺失值传播和分母"),
         (r"merge statement .*repeats of by values", "SAS_REPEATED_BY", False, "检查多对多连接和 BY 键"),
@@ -196,10 +227,22 @@ def sas_note_diagnostics(log, program=""):
     notes = re.findall(r"(?im)^[ \t]*NOTE:[ \t]*([^\r\n]+)", log)
     # Some engines emit the PDV as a separate unprefixed record.
     notes.extend(re.findall(r"(?im)^(?![ \t]*NOTE:)(?=[^\n]*\b_N_\s*=\s*\d+)[^\n]*\b_ERROR_\s*=\s*1\b", log))
-    result = [{"code": code, "severity": "error" if block else "warning", "message": hint,
-               "repair_target": "program", "occurrences": hits}
-              for pattern, code, block, hint in signals
-              if (hits := sum(bool(re.match(pattern, note, re.I)) for note in notes))]
+    safe_causes = _safe_engine_note_causes(notes)
+    func_causes = [c for c in safe_causes if "argument to function" in c.casefold()]
+    result = []
+    for pattern, code, block, hint in signals:
+        hits = sum(bool(re.match(pattern, note, re.I)) for note in notes)
+        if not hits:
+            continue
+        item = {"code": code, "severity": "error" if block else "warning", "message": hint,
+                "repair_target": "program", "occurrences": hits}
+        if code == "SAS_INVALID_ARGUMENT" and func_causes:
+            item["causes"] = func_causes
+            item["message"] = f"{hint}（引擎 NOTE：{'；'.join(func_causes)}）"
+        elif code == "SAS_DATA_STEP_ERROR" and safe_causes:
+            item["causes"] = safe_causes
+            item["message"] = f"{hint}（引擎 NOTE 原因：{'；'.join(safe_causes)}）"
+        result.append(item)
     uninitialized = [m[1] for note in notes if (m := re.match(r"variable (\w+) is uninitialized\b", note, re.I))]
     if uninitialized:
         from .reused.sas_data_steps import unused_note_inputs

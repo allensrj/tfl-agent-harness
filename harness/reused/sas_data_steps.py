@@ -314,10 +314,87 @@ def data_step_errors(masked: str, *, raw_text: str | None = None) -> list[str]:
     return errors
 
 
+def _dead_post_output_assign_errors(step: str, body: list[str]) -> list[str]:
+    """Catch unconditional constant assignments written after all explicit OUTPUT statements."""
+    if any(re.match(r"%(?!tfl_fmt_)", s) for s in body):
+        return []
+    out_indices = [
+        idx for idx, s in enumerate(body)
+        if re.search(r"(?:^|\bthen\s+|\belse\s+)output(?:\s+[a-z_]\w*)?\s*$", s)
+    ]
+    if not out_indices:
+        return []
+    last_out_idx = max(out_indices)
+    retain_vars: set[str] = set()
+    pre_assigned_vars: set[str] = set()
+    keep_vars: set[str] = set()
+    drop_vars: set[str] = set()
+    for idx, stmt in enumerate(body):
+        m_keep = re.match(r"^keep\s+(.+)$", stmt)
+        if m_keep:
+            keep_vars.update(tok for tok in re.findall(r"\b[a-z_]\w*\b", m_keep[1]) if tok not in _SAS_KEYWORDS)
+            continue
+        m_drop = re.match(r"^drop\s+(.+)$", stmt)
+        if m_drop:
+            drop_vars.update(tok for tok in re.findall(r"\b[a-z_]\w*\b", m_drop[1]) if tok not in _SAS_KEYWORDS)
+            continue
+        m_ret = re.match(r"^retain\s+(.+)$", stmt)
+        if m_ret:
+            for tok in re.findall(r"(?<![a-z0-9_.])\b([a-z_]\w*)\b(?!\s*\()", m_ret[1]):
+                if tok not in _SAS_KEYWORDS and not tok.startswith("_"):
+                    retain_vars.add(tok)
+            continue
+        if idx < last_out_idx:
+            assign_part = re.sub(r"^(?:else\s+)?(?:if\b.+?\bthen\s+)?", "", stmt)
+            assign_part = re.sub(r"^(?:do\s*;\s*)+", "", assign_part)
+            m_asg = re.match(r"^([a-z_]\w*)\s*=", assign_part)
+            if m_asg and m_asg[1] not in _SAS_KEYWORDS:
+                pre_assigned_vars.add(m_asg[1])
+    has_uncond_output = any(re.fullmatch(r"output(?:\s+[a-z_]\w*)?", body[i]) for i in out_indices)
+    decl_re = re.compile(r"^(?:keep|drop|label|format|length|attrib|rename)\b")
+    errors: list[str] = []
+    do_depth = 0
+    for idx, stmt in enumerate(body):
+        if re.match(r"^end\b", stmt):
+            do_depth = max(0, do_depth - 1)
+            continue
+        opens_do = bool(
+            re.search(r"\bdo$", stmt)
+            or re.match(r"^(?:(?:if\b.+\bthen|else)\s+)?do\b", stmt)
+        )
+        if idx > last_out_idx and do_depth == 0:
+            m_const = re.fullmatch(r"([a-z_]\w*)\s*=\s*(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)|' ')", stmt)
+            if m_const:
+                var = m_const[1]
+                explicitly_kept = var in keep_vars
+                if (
+                    var not in _SAS_KEYWORDS
+                    and not var.startswith("_")
+                    and var not in retain_vars
+                    and var not in pre_assigned_vars
+                    and var not in drop_vars
+                    and (explicitly_kept or (not keep_vars and has_uncond_output))
+                ):
+                    used_later = any(
+                        not decl_re.match(later) and re.search(rf"\b{re.escape(var)}\b", later)
+                        for later in body[idx + 1:]
+                    )
+                    if not used_later:
+                        errors.append(
+                            f"{step.upper()} 将常量赋值 {var.upper()}=... 写在了所有 OUTPUT 语句之后，"
+                            f"导致每条写出记录的 {var.upper()} 恒为缺失（并可能使下游 PROC SUMMARY N({var.upper()}) 全为 0）；"
+                            "请将该赋值移到 OUTPUT 之前。"
+                        )
+        if opens_do:
+            do_depth += 1
+    return errors
+
+
 def _step_errors(statements, dedup):
     step, *body = statements
     if any(re.match(r"%(?!tfl_fmt_)", s) for s in body):
         return
+    yield from _dead_post_output_assign_errors(step, body)
     keys = [s[3:] for s in body if s.startswith("by ")]
     if len(keys) == 1 and re.fullmatch(r"[\w ]+", keys[0]):
         fields = set(keys[0].split()) - {"descending", "notsorted", "groupformat"}
