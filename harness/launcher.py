@@ -846,10 +846,24 @@ def prepare_for_agent(
             bash_perms = {}
         # Use native file tools for drafts and MCP for execution. Scope searches to avoid raw input scans.
         perm_section["bash"] = {**bash_perms, **_OPENCODE_BASH_DENY_RULES, "*": "deny"}
-        for tool in ("grep", "glob", "external_directory"):
+        for tool in ("grep", "glob", "websearch", "webfetch"):
             perm_section[tool] = "deny"
+        tool_output_dirs: list[str] = [str(Path.home() / ".local" / "share" / "opencode" / "tool-output")]
+        xdg_data = os.environ.get("XDG_DATA_HOME")
+        if xdg_data:
+            candidate = str(Path(xdg_data).expanduser() / "opencode" / "tool-output")
+            if candidate not in tool_output_dirs:
+                tool_output_dirs.append(candidate)
+        ext_dir = perm_section.get("external_directory")
+        ext_rules = dict(ext_dir) if isinstance(ext_dir, dict) else {"*": "deny"}
+        ext_rules["*"] = "deny"
+        for out_dir in tool_output_dirs:
+            ext_rules[out_dir + "/**"] = "allow"
+        perm_section["external_directory"] = ext_rules
         reads = perm_section.get("read", {})
         reads = dict(reads) if isinstance(reads, dict) else {"*": reads}
+        for out_dir in tool_output_dirs:
+            reads[out_dir + "/**"] = "allow"
         for folder in {study / "data", project.paths["data"], project.state}:
             for prefix in [str(folder), *([str(folder.relative_to(study))] if folder.is_relative_to(study) else [])]:
                 reads[prefix + "/**"] = "deny"

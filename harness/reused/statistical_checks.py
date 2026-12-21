@@ -277,9 +277,30 @@ def check_statistical_relationships(data, columns, shell, display, *, group_limi
             _check_zero_overall(data, columns, arm_indices, blocks[-1][2], stubs)
         elif group_indices:
             _check_zero_overall(data, columns, group_indices[:-1], group_indices[-1:], stubs)
+    unassigned_bound = None
     if group_limits is not None and group_indices is not None:
         ordered = [group_limits.get(columns[idx]) for idx in group_indices]
         partition = len(ordered) >= 3 and all(n is not None for n in ordered) and sum(ordered[:-1]) == ordered[-1]
+        if not partition and len(ordered) >= 3 and all(n is not None for n in ordered):
+            arm_names = [_arm_header(headers[idx]).casefold() for idx in group_indices[:-1]]
+            context_text = " ".join(str(x or "") for x in (
+                (shell.get("title") or {}).get("text") if isinstance(shell.get("title"), dict) else shell.get("title"),
+                shell.get("raw_title"),
+                shell.get("programming_note"),
+                display.get("title"),
+            ))
+            crossover_ctx = bool(re.search(
+                r"\b(?:crossover|cross-over|sequence|period\s+\d|titration|dose[- ]?level|overlapping|not mutually exclusive)\b",
+                context_text, re.I,
+            ))
+            unassigned = ordered[-1] - sum(ordered[:-1])
+            if (
+                not crossover_ctx
+                and len(set(arm_names)) == len(arm_names)
+                and not any(SUBTOTAL_HEADER.search(name) for name in arm_names)
+                and 0 < unassigned <= max(10, int(0.10 * ordered[-1]))
+            ):
+                unassigned_bound = unassigned
     else:
         partition = group_indices is not None and len(group_indices) >= 3
     checked = 0
@@ -362,19 +383,32 @@ def check_statistical_relationships(data, columns, shell, display, *, group_limi
             (display.get("check_group_totals") and not is_non_additive)
             or (is_n and display.get("check_subject_counts"))
         )
-        if partition and group_indices is not None and check_additivity:
+        if (partition or unassigned_bound is not None) and group_indices is not None and check_additivity:
             counts = [as_count(row[idx]) for idx in group_indices]
             if any(count is None for count in counts):
                 continue
+            arm_sum = sum(counts[:-1])
+            overall_val = counts[-1]
             checked += 1
-            if counts[-1] != sum(counts[:-1]):
+            if partition:
+                if overall_val != arm_sum:
+                    raise ValidationIssue(
+                        "GROUP_TOTAL_MISMATCH",
+                        f"第 {line} 行 Overall 人数 {overall_val} 与互斥治疗组之和 {arm_sum} 不同。"
+                        "检查汇总组构造、连接键和去重粒度。",
+                        row=line, column=columns[group_indices[-1]], actual=overall_val,
+                        expected=arm_sum, components=counts[:-1],
+                        causes=("Overall 分组未生成", "连接键不完整", "去重删除汇总记录"))
+            elif overall_val - arm_sum > unassigned_bound or arm_sum > overall_val:
                 raise ValidationIssue(
                     "GROUP_TOTAL_MISMATCH",
-                    f"第 {line} 行 Overall 人数 {counts[-1]} 与互斥治疗组之和 {sum(counts[:-1])} 不同。"
-                    "检查汇总组构造、连接键和去重粒度。",
-                    row=line, column=columns[group_indices[-1]], actual=counts[-1],
-                    expected=sum(counts[:-1]), components=counts[:-1],
-                    causes=("Overall 分组未生成", "连接键不完整", "去重删除汇总记录"))
+                    f"第 {line} 行 Overall 人数 {overall_val} 与各治疗组之和 {arm_sum} 的差值 ({overall_val - arm_sum}) "
+                    f"超出表头未分配受试者上限 {unassigned_bound}。"
+                    "检查多对多 MERGE 漏行、汇总组构造或去重粒度。",
+                    row=line, column=columns[group_indices[-1]], actual=overall_val,
+                    expected=f"[{arm_sum}, {arm_sum + unassigned_bound}]",
+                    components=counts[:-1],
+                    causes=("多对多 MERGE 漏行", "Overall 分组口径不一致", "去重删除记录"))
     return checked
 
 

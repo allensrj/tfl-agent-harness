@@ -1,4 +1,5 @@
 """Small, non-executable statistical contract. No input rows or keys are returned."""
+import re
 from collections import Counter, defaultdict
 from decimal import Decimal
 from graphlib import CycleError, TopologicalSorter
@@ -77,6 +78,8 @@ class Category(StrictModel):
     # Match a composite heading such as "Analyte / unit" from declared columns.
     label_variables: list[str] = Field(default_factory=list, max_length=5)
     separator: str = " / "
+    # Optional mapping from raw source code -> displayed stub label (e.g. {"F": "Female"}).
+    label_map: dict[str, str] = Field(default_factory=dict, max_length=256)
 
 
 class Records(StrictModel):
@@ -177,6 +180,61 @@ def _validate_population(rules, population):
         bound.add(name)
 
 
+def _define_codelist_pairs(payload, dataset, variable):
+    """Return (code, decode) pairs where decode differs from code from Define or schema metadata."""
+    pairs: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    define = payload.get("define") or {}
+    for ds in define.get("datasets", ()) if isinstance(define, dict) else ():
+        if str(ds.get("name") or "").upper() != dataset.upper():
+            continue
+        for var in ds.get("variables", ()):
+            if str(var.get("name") or "").upper() != variable.upper():
+                continue
+            for item in var.get("codelist_items", ()):
+                code = str(item.get("code") or "").strip()
+                decode = str(item.get("decode") or "").strip()
+                if code and decode and normalize_row_label(code) != normalize_row_label(decode):
+                    pair = (code, decode)
+                    if pair not in seen:
+                        seen.add(pair)
+                        pairs.append(pair)
+    schema = (payload.get("schemas") or {}).get(dataset) or {}
+    for var in schema.get("variables", ()):
+        if str(var.get("name") or "").upper() != variable.upper():
+            continue
+        for item in var.get("codelist_items", ()):
+            code = str(item.get("code") or "").strip()
+            decode = str(item.get("decode") or "").strip()
+            if code and decode and normalize_row_label(code) != normalize_row_label(decode):
+                pair = (code, decode)
+                if pair not in seen:
+                    seen.add(pair)
+                    pairs.append(pair)
+    return pairs
+
+
+def _header_n_span_keys(table, stubs, width):
+    """Map 1-based data column index -> spanning N= header key when colspan > 1."""
+    spans = table.get("header_spans") or []
+    mapping: dict[int, tuple[int, int, int]] = {}
+    for col in range(1, width + 1):
+        abs_col = stubs + col - 1
+        candidates = []
+        for span in spans:
+            sc = int(span.get("col", 0))
+            cs = int(span.get("colspan", 1))
+            if cs <= 1 or not (sc <= abs_col < sc + cs):
+                continue
+            sr = int(span.get("row", 0))
+            text = str(span.get("text") or "")
+            if re.search(r"\bN\s*=", text, re.I):
+                candidates.append((sr, sc, cs))
+        if candidates:
+            mapping[col] = max(candidates, key=lambda item: (item[0], -item[2]))
+    return mapping
+
+
 def rules_for(spec, payload):
     raw = spec["analysis"].get("qc_rules")
     if raw is None:
@@ -211,24 +269,97 @@ def rules_for(spec, payload):
                     or variables[key].get("type") not in (None, "string", "character", "char", "str", "text")):
                 raise HarnessError("QC_RULE_INVALID", f"{name} 的 {key} 必须是非键字符型筛选字段。")
     table = payload["shell"]["table"]
-    width = table["column_count"] - int(table.get("row_label_columns") or 1)
-    rows = {r["row_id"] for r in shell_rows_with_ids(payload["shell"])}
+    stubs = int(table.get("row_label_columns") or 1)
+    width = table["column_count"] - stubs
+    shell_rows = shell_rows_with_ids(payload["shell"])
+    rows = {r["row_id"] for r in shell_rows}
+    template_preceding = [
+        " / ".join(filter(None, (normalize_row_label(x) for x in r["raw_row_labels"])))
+        for r in shell_rows
+    ]
+    n_span_keys = _header_n_span_keys(table, stubs, width)
     seen = set()
+    row_numerators: dict[tuple[str, str, tuple[str, ...], str], int] = {}
+    header_denoms: dict[tuple[str, str], tuple[int, tuple[int, int, int] | None]] = {}
     for cell in rules.cells:
-        key = cell.section, cell.row_id, cell.column, tuple(map(normalize_row_label, cell.preceding_labels))
+        norm_prefix = tuple(map(normalize_row_label, cell.preceding_labels))
+        key = cell.section, cell.row_id, cell.column, norm_prefix
         refs = {cell.numerator, cell.denominator_ref} - {None}
         if (key in seen or cell.column > width or refs - known or
                 cell.row_id is not None and cell.row_id not in rows):
             raise HarnessError("QC_RULE_INVALID", f"无效或重复的独立核验位置或人群 {key}。")
         seen.add(key)
+        if cell.format == "header_n":
+            denom_key = (cell.section, cell.denominator_ref)
+            span_key = n_span_keys.get(cell.column)
+            prev = header_denoms.get(denom_key)
+            if prev is not None:
+                prev_col, prev_span = prev
+                if prev_col != cell.column and (span_key is None or span_key != prev_span):
+                    raise HarnessError(
+                        "QC_RULE_INVALID",
+                        f"独立核验 {cell.section} 表头第 {prev_col} 与 {cell.column} 列是非跨列分母，"
+                        f"不能共用 denominator_ref='{cell.denominator_ref}'；请为各治疗列分别声明人群。",
+                    )
+            else:
+                header_denoms[denom_key] = (cell.column, span_key)
+        elif cell.format != "blank" and cell.row_id is not None and cell.numerator:
+            num_key = (cell.section, cell.row_id, norm_prefix, cell.numerator)
+            prev_col = row_numerators.get(num_key)
+            if prev_col is not None and prev_col != cell.column:
+                raise HarnessError(
+                    "QC_RULE_INVALID",
+                    f"独立核验 {cell.section} {cell.row_id} 第 {prev_col} 与 {cell.column} 列不能共用同一 numerator='{cell.numerator}'；"
+                    "qc_rules 不会自动按列切片，请为不同治疗列分别声明对应人群。",
+                )
+            row_numerators[num_key] = cell.column
+        if norm_prefix:
+            prefix_list = list(norm_prefix)
+            matches = sum(
+                1 for i in range(len(prefix_list), len(template_preceding) + 1)
+                if template_preceding[i - len(prefix_list):i] == prefix_list
+            )
+            if matches > 1:
+                raise HarnessError(
+                    "QC_RULE_INVALID",
+                    f"独立核验 {cell.section} {cell.row_id or '表头'} 的 preceding_labels={list(cell.preceding_labels)} "
+                    f"在 Shell 模板中重复出现 {matches} 次，无法唯一定位；请提供更长且唯一的前置标签链。",
+                )
     for category in rules.categories:
         dataset = rules.cohorts[category.cohort].dataset
-        variables = {v["name"] for v in payload["schemas"][dataset]["variables"]}
+        var_map = {v["name"]: v for v in payload["schemas"][dataset]["variables"]}
+        variables = set(var_map)
         if (category.variable not in variables or category.variable == analysis["subject_key"]
                 or set(category.label_variables) - variables or analysis["subject_key"] in category.label_variables
-                or category.stub > int(table.get("row_label_columns") or 1)
+                or category.stub > stubs
                 or (category.column or 0) > width):
             raise HarnessError("QC_RULE_INVALID", f"{dataset} 动态分类变量或列位置无效，请核对 variable、stub 和 column。")
+        if not category.label_map and not category.label_variables:
+            pairs = _define_codelist_pairs(payload, dataset, category.variable)
+            if pairs:
+                paired_non_cd = None
+                if category.variable.upper().endswith("CD"):
+                    base_upper = category.variable[:-2].upper()
+                    paired_non_cd = next((name for name in variables if name.upper() == base_upper), None)
+                if paired_non_cd:
+                    raise HarnessError(
+                        "QC_RULE_INVALID",
+                        f"{dataset}.{category.variable} 是编码变量且存在对应描述变量 {paired_non_cd}，但未配置 label_map；"
+                        f"请改用 {paired_non_cd}、填写 label_map（源编码 -> 展示标签），或改用 cells 核验。",
+                    )
+                stub_labels = {
+                    normalize_row_label(r["raw_row_labels"][category.stub - 1])
+                    for r in shell_rows
+                    if category.stub - 1 < len(r["raw_row_labels"]) and normalize_row_label(r["raw_row_labels"][category.stub - 1])
+                }
+                decode_hits = sum(1 for _, dec in pairs if normalize_row_label(dec) in stub_labels)
+                code_hits = sum(1 for code, _ in pairs if normalize_row_label(code) in stub_labels)
+                if decode_hits >= 2 and code_hits == 0:
+                    raise HarnessError(
+                        "QC_RULE_INVALID",
+                        f"{dataset}.{category.variable} 的取值是编码，但 Shell 标签列使用展示文本（命中 {decode_hits} 个译文、0 个原始编码）；"
+                        "请为 categories 配置 label_map（源编码 -> 展示标签），改用描述变量，或改用 cells 核验。",
+                    )
     for record in rules.records:
         dataset = rules.cohorts[record.cohort].dataset
         variables = {v["name"] for v in payload["schemas"][dataset]["variables"]}
@@ -308,6 +439,10 @@ def compute(rules, subject, paths):
                 counter[projection] = 1 if record.distinct else counter[projection] + 1
             for category, levels in categories:
                 values = [_text(data[v][i]) for v in [category.variable, *category.label_variables]]
+                if values[0] and category.label_map:
+                    mapped = category.label_map.get(values[0])
+                    if mapped is not None:
+                        values[0] = mapped
                 label = clean_label(category.separator.join(values)) if values[0] else ""
                 if label:
                     levels[label].add(key)
@@ -365,8 +500,21 @@ def _positions(rules, section, data, columns, shell):
                     raise ValueError(f"{location} 前置标签与冻结行位置不符。")
             else:
                 hits = [i for i in candidates if prefix and i >= len(prefix) and preceding[i-len(prefix):i] == prefix]
-                if len(hits) != 1:
-                    raise ValueError(f"{location} 无法唯一定位展开行，请核对前置标签。")
+                if not prefix:
+                    raise ValueError(
+                        f"{location} 无法唯一定位展开行：当前展开行出现 {len(candidates)} 次，"
+                        "但未提供 preceding_labels 前置标签链。"
+                    )
+                if len(hits) == 0:
+                    raise ValueError(
+                        f"{location} 无法唯一定位展开行：前置标签链 {list(rule.preceding_labels)} "
+                        f"在 {len(candidates)} 个同名候选行前未匹配到（0 命中），请核对前置标签。"
+                    )
+                if len(hits) > 1:
+                    raise ValueError(
+                        f"{location} 无法唯一定位展开行：前置标签链 {list(rule.preceding_labels)} "
+                        f"命中了 {len(hits)} 处（行号 {[h + 1 for h in hits[:5]]}），请加长 preceding_labels 直到唯一。"
+                    )
                 row = hits[0]
         if (row, column) in resolved:
             raise ValueError(f"{location} 重复指向同一展示位置。")
@@ -424,8 +572,12 @@ def verify(rules, counts, section, data, columns, limits, shell, *, progress=Non
         missing = len(expected.keys() - positions.keys())
         location = f"{section} {category.variable} 标签列 {category.stub}"
         if missing:
+            extra = (
+                " 全部预期分类均未匹配到展示标签，疑似使用了编码变量（如 SEX/PARAMCD）而未配置 label_map 或改用描述变量。"
+                if missing == len(expected) > 0 else ""
+            )
             raise ValueError(f"{location} 应覆盖 {len(expected)} 个非空分类，缺少 {missing} 个。"
-                             "核对筛选、未舍入阈值及完整分组，不要截取 Shell 示例数或合并到末项。")
+                             f"核对筛选、未舍入阈值及完整分组，不要截取 Shell 示例数或合并到末项。{extra}")
         if category.column:
             col = columns[int(shell["table"].get("row_label_columns") or 1)+category.column-1]
             for label, n in expected.items():

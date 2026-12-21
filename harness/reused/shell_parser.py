@@ -54,7 +54,7 @@ PROGRAMMING_RE = re.compile(r"^\s*(?:Note\s+to\s+Programming|Programming\s+Notes
 N_PLACEHOLDER_RE = re.compile(r"(?:\(\s*)?\bN\s*=\s*(?:x+|n+|#+|\{N\})(?:\s*\))?", re.IGNORECASE)
 STAT_HEADER_RE = re.compile(r"\bn(?:\s*/\s*N\d*)?\s*\(\s*%\s*\)(?:\s*\[[^\]]+\])?\s*$", re.IGNORECASE)
 BODY_PLACEHOLDER_RE = re.compile(r"^[<>≤≥=±+\-\s]*x{2,}(?![A-Za-z0-9_])", re.IGNORECASE)
-SHELL_LAYOUT_VERSION = 5
+SHELL_LAYOUT_VERSION = 6
 DATASET_RE = re.compile(r"\bAD[A-Z0-9_]*\b")
 _NON_DATASET_WORDS = frozenset({
     "ADAM", "ADVERSE", "ADDITIONAL", "ADJUSTED", "ADMINISTRATION", "ADMINISTERED",
@@ -156,8 +156,10 @@ class ShellTable:
     @property
     def treatment_groups(self) -> list[str]:
         groups: list[str] = []
-        for parts in column_header_parts(self.matrix, self.header_rows)[self.row_label_columns:]:
-            identity, _ = column_identity(parts)
+        header_parts = column_header_parts(self.matrix, self.header_rows)
+        row_groups = column_header_row_groups(self.matrix, self.header_rows)
+        for idx in range(self.row_label_columns, len(header_parts)):
+            identity, _ = column_identity(header_parts[idx], row_groups=row_groups[idx])
             if identity and identity not in groups:
                 groups.append(identity)
         return groups
@@ -491,19 +493,129 @@ def column_header_parts(matrix: Sequence[Sequence[str]], header_rows: int) -> li
     return headers
 
 
+_HEADER_CONTINUATION_END_RE = re.compile(r"[+/&,\-–—]\s*$")
+_HEADER_CONTINUATION_START_RE = re.compile(r"^\s*[+/&,\-–—]")
+
+
+def column_header_row_groups(matrix: Sequence[Sequence[str]], header_rows: int) -> list[list[list[str]]]:
+    """Return per-column header lines grouped by source header row."""
+    if not matrix:
+        return []
+    column_count = max(len(row) for row in matrix)
+    all_groups: list[list[list[str]]] = []
+    for col_idx in range(column_count):
+        groups: list[list[str]] = []
+        for row_idx in range(min(header_rows, len(matrix))):
+            value = matrix[row_idx][col_idx] if col_idx < len(matrix[row_idx]) else ""
+            lines = [cleaned for line in value.splitlines() if (cleaned := clean_inline(line))]
+            groups.append(lines)
+        all_groups.append(groups)
+    return all_groups
+
+
 def build_column_headers(matrix: Sequence[Sequence[str]], header_rows: int) -> list[str]:
     return [" ".join(parts) for parts in column_header_parts(matrix, header_rows)]
 
 
-def column_identity(parts: Sequence[str]) -> tuple[str, str]:
-    """Report the nearest group before N and any distinct category below N."""
+def _join_continuation_groups(group_chunks: list[list[str]], start_idx: int) -> list[str]:
+    """Walk backwards from start_idx joining only explicit continuation lines."""
+    collected = list(group_chunks[start_idx])
+    scan = start_idx - 1
+    while scan >= 0:
+        prev = group_chunks[scan]
+        if not prev:
+            scan -= 1
+            continue
+        if _HEADER_CONTINUATION_END_RE.search(prev[-1]) or _HEADER_CONTINUATION_START_RE.search(collected[0]):
+            collected = [*prev, *collected]
+            scan -= 1
+        else:
+            break
+    return collected
+
+
+def column_identity(
+    parts: Sequence[str],
+    *,
+    row_groups: Sequence[Sequence[str]] | None = None,
+) -> tuple[str, str]:
+    """Report the nearest group before N (joining same-cell lines/continuations) and categories below N."""
+    if row_groups is not None:
+        cleaned_groups = [
+            [cleaned for line in row_lines if (cleaned := clean_inline(line))]
+            for row_lines in row_groups
+        ]
+        flat: list[str] = []
+        for r_idx, lines in enumerate(cleaned_groups):
+            for l_idx, line in enumerate(lines):
+                marker = N_PLACEHOLDER_RE.search(line)
+                if marker:
+                    same_cell_prefix = list(lines[:l_idx])
+                    inline_before = line[:marker.start()].strip()
+                    if same_cell_prefix or inline_before:
+                        group_lines = [*same_cell_prefix, *([inline_before] if inline_before else [])]
+                        # If the first line in this cell continues an earlier row, walk back.
+                        if r_idx > 0 and group_lines:
+                            scan = r_idx - 1
+                            while scan >= 0:
+                                prev = cleaned_groups[scan]
+                                if not prev:
+                                    scan -= 1
+                                    continue
+                                if (
+                                    _HEADER_CONTINUATION_END_RE.search(prev[-1])
+                                    or _HEADER_CONTINUATION_START_RE.search(group_lines[0])
+                                ):
+                                    group_lines = [*prev, *group_lines]
+                                    scan -= 1
+                                else:
+                                    break
+                        group = " ".join(group_lines).strip()
+                    else:
+                        prev_idx = next((p for p in range(r_idx - 1, -1, -1) if cleaned_groups[p]), None)
+                        group = " ".join(_join_continuation_groups(cleaned_groups, prev_idx)).strip() if prev_idx is not None else ""
+                    suffix = STAT_HEADER_RE.sub("", line[marker.end():]).strip()
+                    tail: list[str] = list(lines[l_idx + 1:])
+                    for nr_idx in range(r_idx + 1, len(cleaned_groups)):
+                        tail.extend(cleaned_groups[nr_idx])
+                    categories: list[str] = []
+                    for item in [suffix, *tail]:
+                        if item and item != group and not STAT_HEADER_RE.fullmatch(item):
+                            if not categories or categories[-1] != item:
+                                categories.append(item)
+                    return group, " ".join([group, *categories]).strip()
+                flat.append(line)
+        return "", " ".join(flat)
+
     for idx, part in enumerate(parts):
         marker = N_PLACEHOLDER_RE.search(part)
         if marker:
-            group = part[:marker.start()].strip() or (parts[idx - 1] if idx else "")
+            prefix = part[:marker.start()].strip()
+            if prefix:
+                group_parts = [prefix]
+                scan = idx - 1
+                while scan >= 0 and (
+                    _HEADER_CONTINUATION_END_RE.search(parts[scan])
+                    or _HEADER_CONTINUATION_START_RE.search(group_parts[0])
+                ):
+                    group_parts.insert(0, parts[scan])
+                    scan -= 1
+                group = " ".join(group_parts).strip()
+            elif idx:
+                group_parts = [parts[idx - 1]]
+                scan = idx - 2
+                while scan >= 0 and (
+                    _HEADER_CONTINUATION_END_RE.search(parts[scan])
+                    or _HEADER_CONTINUATION_START_RE.search(group_parts[0])
+                ):
+                    group_parts.insert(0, parts[scan])
+                    scan -= 1
+                group = " ".join(group_parts).strip()
+            else:
+                group = ""
             suffix = STAT_HEADER_RE.sub("", part[marker.end():]).strip()
-            categories = [part for part in [suffix, *parts[idx + 1:]]
-                          if part and part != group and not STAT_HEADER_RE.fullmatch(part)]
+            categories = [p for p in [suffix, *parts[idx + 1:]]
+                          if p and p != group and not STAT_HEADER_RE.fullmatch(p)]
             return group, " ".join([group, *categories]).strip()
     return "", " ".join(parts)
 
@@ -673,6 +785,7 @@ def parse_shell_docx(
 
 def record_to_dict(record: ShellTable, max_examples: int = 12) -> dict:
     header_parts = column_header_parts(record.matrix, record.header_rows)
+    header_row_groups = column_header_row_groups(record.matrix, record.header_rows)
     headers = [" ".join(parts) for parts in header_parts]
     row_indents = (
         record.row_indents
@@ -747,7 +860,7 @@ def record_to_dict(record: ShellTable, max_examples: int = 12) -> dict:
                 {
                     "index": idx,
                     "header": header,
-                    **({"validation_label": column_identity(header_parts[idx])[1]} if N_PLACEHOLDER_RE.search(header) else {}),
+                    **({"validation_label": column_identity(header_parts[idx], row_groups=header_row_groups[idx])[1]} if N_PLACEHOLDER_RE.search(header) else {}),
                     "is_row_label": idx < record.row_label_columns,
                     "is_treatment_group": bool(N_PLACEHOLDER_RE.search(header)),
                 }

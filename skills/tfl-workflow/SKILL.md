@@ -96,6 +96,7 @@ description: 从 ADaM、Tracker、Define-XML 和 TFL Shell 生成经过自动化
 - 动态类别按实际符合筛选条件的数据展开，禁止按 Shell 示例行数截断或把其余类别并入最后一个具名类别。能确定类别来源和范围时，送审前使用 `analysis.qc_rules.categories` 指定 `cohort`、`variable`、标签列 `stub` 和可选数据列 `column`。发生率阈值用 `min_percent` 与 `denominator_ref` 配对声明。详见 README。
 - 新标注按 `body_rows[].row_id` 覆盖冻结行，保留各列 `cell_patterns` 中的空白、纯人数和百分比区别。若获批依据能够确定分母、去重人数和事件计数，可在送审前填写 `analysis.qc_rules`。核验人群默认按表级人群条件筛选或通过 `within` 继承。若有不同口径，送审前声明 `population_scope` 或 `treatment_scope`，见 README。不要把程序算出的结果反填为期望值，也不要给已批准标注静默添加规则。
 - `cohorts` 按名称声明 `dataset`、`filters`（字段到允许值数组）、`nonmissing`、`within`（用受试者键限定到另一人群）。跨期治疗并集用 `treatment_variables` 和 `treatment_values`。`cells` 每项含 `section`（默认 primary）、`column`（去掉行标签后从 1 计）、`format` 和正文的 `row_id`。展开同名行可用紧邻的 `preceding_labels` 数组定位。`header_n` 需要 `denominator_ref`，`count_only` 需要 `numerator`，`n_pct` 与 `n_pct_events` 需要两者，`blank` 要求留空。引用均为人群名。事件按命中记录计，人数按受试者去重。
+- **常见 `qc_rules` 避坑**：不同治疗列必须在 `cohorts` 中分别限定对应组别，禁止同一行的多列共用同一个 `numerator` 或非跨列 `header_n` 的 `denominator_ref`；`categories` 遇到编码变量（如 `SEX`、`PARAMCD`）时，优先改用描述变量（如 `PARAM`）、填写 `label_map`（源编码 → 展示标签），或改用 `cells`；展开同名行的 `preceding_labels` 应提供在 Shell 模板中唯一的前置标签链。
 
 ### 3.3 打开本机 ARS 审阅页与导出 ARS JSON
 - 保存本轮待审表的标注后，调用一次 `tfl_confirm_shell_annotation()`（省略 `tfl_id` 可把全部待审表集中到同一页面；传 `mode="approved"` 可查询既有离线批准 HTML 存档）。

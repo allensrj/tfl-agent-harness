@@ -324,7 +324,7 @@ def static_sas(code: str, *, require_header: bool = False, task_id: str | None =
             errors.append("OpenSAS XPORT 库引用重绑定会指向最后一个文件：多次调用的宏请为每个输出使用唯一 LIBREF，如 LIBNAME &mem XPORT \"/work/output/data/&xpt\"; DATA &mem..final;，不要重复绑定同一个 dout/outx")
     # Mask string literals when scanning for statement-level dangerous commands so strings/PUT args don't false-positive.
     masked_strings = re.sub(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"", "' '", text)
-    errors.extend(data_step_errors(masked_strings))
+    errors.extend(data_step_errors(masked_strings, raw_text=text))
     if re.search(r"(?:^|;)\s*(?:x|systask)\s+['\"]|%sysexec\b|(?:^|;)\s*filename\b[^;]*\b(?:pipe|url|socket)\b|%include\b", masked_strings, re.I):
         errors.append("程序包含不允许的系统命令、网络或 include")
     if re.search(r"\bif\s+missing\s*\(\s*(\w+)\s*\)\s+then\s+\1\s*=\s*(['\"])\s*\2", text, re.I):
@@ -1414,10 +1414,13 @@ def validate_display_row_labels(data, names, shell, *, required_labels=(), annot
                 reason = ("仅在前面第 " + str(hits[-1]) + " 行出现，检查前一分组是否漏了同名子行，导致匹配跨组。"
                           if hits else "整列未找到此标签，请检查分组标题、筛选和标签拼写。")
                 previous = f"上一个要求的标签 {expected[index-1]} 匹配到第 {start} 行。" if index else ""
+                nearby = [actual[k] for k in range(start, min(len(actual), start + 6)) if actual[k]]
+                nearby_msg = f"该位置附近实际标签：{nearby}。" if nearby else ""
                 raise ValidationIssue("ROW_ORDER" if hits else "ROW_MISSING",
                                       f"XPT 缺少 Shell 要求的行或行序错误：{label}。{previous}"
-                                      f"从第 {start+1} 行起查找，{reason}",
-                                      column=names[stub], search_from=start+1, earlier_rows=hits[-5:])
+                                      f"从第 {start+1} 行起查找，{reason}{nearby_msg}",
+                                      column=names[stub], search_from=start+1, earlier_rows=hits[-5:],
+                                      nearby_labels=nearby)
             position += 1
         if stub == 0 and expected and not first_nonempty_dynamic and next((label for label in actual if label), None) != expected[0]:
             raise ValueError(f"报告首个非空行必须为 Shell 要求的 {expected[0]}，不能把明细排在汇总行前")

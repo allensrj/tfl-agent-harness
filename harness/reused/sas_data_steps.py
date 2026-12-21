@@ -2,7 +2,297 @@
 import re
 
 
-def data_step_errors(masked: str) -> list[str]:
+_EVENT_SOURCE_DS = frozenset({
+    "adae", "adcm", "adlb", "advs", "adex", "adrs", "adtr", "adeg",
+    "admh", "adpr", "adqs", "admb", "adpc", "adpp", "admh", "adsurv",
+})
+_SUBJ_KEYS = frozenset({"studyid", "usubjid"})
+_SAS_KEYWORDS = frozenset({
+    "retain", "length", "attrib", "array", "if", "then", "else", "do", "end",
+    "output", "delete", "keep", "drop", "rename", "set", "merge", "by", "where",
+    "call", "missing", "put", "input", "all", "_all_", "_numeric_", "_character_",
+})
+
+
+def _ds_name(token: str) -> str:
+    """Normalize a SAS dataset reference (strip libref and dataset options)."""
+    token = re.sub(r"\([^)]*\)", "", token).strip().lower()
+    if "." in token:
+        token = token.split(".")[-1]
+    return token
+
+
+def _expand_length_vars(stmt: str) -> set[str]:
+    """Extract variable names declared in LENGTH/ATTRIB/ARRAY statements."""
+    found: set[str] = set()
+    m = re.match(r"^length\s+(.+)$", stmt)
+    if m:
+        tokens = re.findall(r"\$?\d+|[a-z_]\w*(?:-[a-z_]\w*)?", m[1])
+        for tok in tokens:
+            if tok.startswith("$") or tok.isdigit():
+                continue
+            if "-" in tok:
+                left, right = tok.split("-", 1)
+                ml = re.fullmatch(r"([a-z_]+)(\d+)", left)
+                mr = re.fullmatch(r"([a-z_]+)(\d+)", right)
+                if ml and mr and ml[1] == mr[1] and int(ml[2]) <= int(mr[2]):
+                    prefix = ml[1]
+                    for n in range(int(ml[2]), int(mr[2]) + 1):
+                        found.add(f"{prefix}{n}")
+                    continue
+                found.add(left)
+                found.add(right)
+            else:
+                found.add(tok)
+        return found
+    m = re.match(r"^attrib\s+([a-z_]\w*(?:\s+[a-z_]\w*)*)\s+.*\blength\s*=", stmt)
+    if m:
+        found.update(m[1].split())
+    m = re.match(r"^array\s+\w+\s*\{[^}]*\}\s*\$\s*\d+\s+(.+)$", stmt)
+    if m:
+        for tok in re.findall(r"[a-z_]\w*(?:-[a-z_]\w*)?", m[1]):
+            if "-" in tok:
+                left, right = tok.split("-", 1)
+                ml = re.fullmatch(r"([a-z_]+)(\d+)", left)
+                mr = re.fullmatch(r"([a-z_]+)(\d+)", right)
+                if ml and mr and ml[1] == mr[1] and int(ml[2]) <= int(mr[2]):
+                    prefix = ml[1]
+                    for n in range(int(ml[2]), int(mr[2]) + 1):
+                        found.add(f"{prefix}{n}")
+                    continue
+            found.add(tok)
+    return found
+
+
+def _has_unconditional_multi_output(body: list[str]) -> bool:
+    """Detect >=2 output statements in a DATA step that are not mutually exclusive if/else branches."""
+    outputs = [s for s in body if re.search(r"\boutput\b(?:\s+[a-z_]\w*)?\s*$", s)]
+    if len(outputs) < 2:
+        return False
+    # Mutually exclusive single-output chain: every output after the first starts with "else"
+    # and there are no bare unconditional "output" statements.
+    bare_outputs = [s for s in outputs if re.fullmatch(r"output(?:\s+[a-z_]\w*)?", s)]
+    if len(bare_outputs) >= 2:
+        return True
+    non_else_outputs = [s for s in outputs if not re.match(r"^else\b", s)]
+    if len(non_else_outputs) >= 2:
+        return True
+    return False
+
+
+def _is_subj_only_by(by_clause: str) -> bool:
+    fields = set(by_clause.split()) - {"descending", "notsorted", "groupformat"}
+    return bool(fields) and "usubjid" in fields and fields <= _SUBJ_KEYS
+
+
+def _split_top_level_statements(text: str) -> list[str]:
+    """Split SAS text on semicolons outside string literals."""
+    out: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                if i + 1 < n and text[i + 1] == quote:
+                    buf.append(text[i + 1])
+                    i += 2
+                    continue
+                quote = None
+        else:
+            if ch in ("'", '"'):
+                quote = ch
+                buf.append(ch)
+            elif ch == ";":
+                out.append("".join(buf))
+                buf = []
+            else:
+                buf.append(ch)
+        i += 1
+    if buf:
+        out.append("".join(buf))
+    return out
+
+
+def _retain_truncation_errors(raw_text: str) -> list[str]:
+    """Catch RETAIN vars initialized to '' without explicit LENGTH (truncated to $1 in SAS)."""
+    cleaned = re.sub(r"(?ims)(?<=;)\s*(?:datalines|cards)(4)?\s*;.*?^\s*;(?(1);;;)", ";", raw_text)
+    errors: list[str] = []
+    step_stmts: list[str] = []
+    for raw_stmt in _split_top_level_statements(cleaned) + ["run"]:
+        stmt = " ".join(raw_stmt.split())
+        low = stmt.lower()
+        if re.match(r"^(?:data|proc|run|quit|%mend)\b", low):
+            if step_stmts:
+                errors.extend(_check_step_retain_truncation(step_stmts))
+            step_stmts = [stmt] if low.startswith("data ") else []
+        elif step_stmts and stmt:
+            step_stmts.append(stmt)
+    return errors
+
+
+def _check_step_retain_truncation(step_stmts: list[str]) -> list[str]:
+    step, *body = step_stmts
+    if any(re.match(r"%(?!tfl_fmt_)", s.lower()) for s in body):
+        return []
+    length_vars: set[str] = set()
+    retain_vars: set[str] = set()
+    empty_init_vars: set[str] = set()
+    assigned_nonempty_vars: set[str] = set()
+    for stmt in body:
+        low = stmt.lower()
+        if re.match(r"^(?:length|attrib|array)\b", low):
+            length_vars.update(_expand_length_vars(low))
+            continue
+        m_ret = re.match(r"^retain\s+(.+)$", stmt, re.I)
+        if m_ret:
+            # Strip string literals before extracting bare variable names.
+            ret_body = re.sub(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"", " '' ", m_ret[1])
+            for m_pair in re.finditer(r"\b([a-z_]\w*)\s+''", ret_body, re.I):
+                empty_init_vars.add(m_pair[1].lower())
+            for tok in re.findall(r"(?<![a-z0-9_.])\b([a-z_]\w*)\b(?!\s*\()", ret_body, re.I):
+                tl = tok.lower()
+                if tl not in _SAS_KEYWORDS and not tl.startswith("_"):
+                    retain_vars.add(tl)
+            continue
+        # Match direct assignment (or after `if ... then ` / `else ` / `do; `)
+        assign_part = re.sub(r"^(?:else\s+)?(?:if\b.+?\bthen\s+)?", "", stmt, flags=re.I)
+        assign_part = re.sub(r"^(?:do\s*;\s*)+", "", assign_part, flags=re.I)
+        m_asg = re.match(r"^([a-z_]\w*)\s*=\s*(.+)$", assign_part, re.I)
+        if not m_asg:
+            continue
+        var = m_asg[1].lower()
+        if var in _SAS_KEYWORDS:
+            continue
+        rhs = m_asg[2].strip()
+        if re.fullmatch(r"''|\"\"", rhs):
+            empty_init_vars.add(var)
+        elif not re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d*|\.)", rhs):
+            # Any non-empty, non-numeric RHS (including copying a char var like `G1=CELL`)
+            # would be silently truncated to $1 if the retained variable was initialized to ''.
+            assigned_nonempty_vars.add(var)
+    flagged = sorted((retain_vars & empty_init_vars & assigned_nonempty_vars) - length_vars)
+    if not flagged:
+        return []
+    names = ", ".join(v.upper() for v in flagged)
+    return [
+        f"{step.upper()} 中变量 {names} 在 RETAIN 后被赋空字符串 '' 且未显式声明 LENGTH，"
+        f"SAS/OpenSAS 会将其截断为长度 $1（仅保留首字符）。请在 RETAIN/空串赋值前添加 LENGTH {names} $200;。"
+    ]
+
+
+def _many_to_many_merge_errors(masked: str) -> list[str]:
+    """Detect SAS many-to-many MERGE by [STUDYID] USUBJID involving duplicated/event datasets."""
+    errors: list[str] = []
+    dedup_subj: set[str] = set()
+    multi_out: set[str] = set()
+    event_ds: set[str] = set(_EVENT_SOURCE_DS)
+    statements: list[str] = []
+    step_kind: str | None = None
+    step_header = ""
+
+    def flush():
+        nonlocal statements, step_kind, step_header
+        if not step_header:
+            return
+        if step_kind == "sort":
+            low_h = step_header.lower()
+            m_out = re.search(r"\bout\s*=\s*([^\s;(]+)", low_h)
+            m_in = re.search(r"\bdata\s*=\s*([^\s;(]+)", low_h)
+            in_name = _ds_name(m_in[1]) if m_in else ""
+            out_name = _ds_name(m_out[1]) if m_out else in_name
+            if "nodupkey" in low_h:
+                by_stmt = next((s[3:] for s in statements if s.startswith("by ")), "")
+                if out_name and _is_subj_only_by(by_stmt):
+                    dedup_subj.add(out_name)
+                    multi_out.discard(out_name)
+                    event_ds.discard(out_name)
+            elif in_name and out_name and out_name != in_name:
+                if in_name in event_ds:
+                    event_ds.add(out_name)
+                    dedup_subj.discard(out_name)
+                if in_name in multi_out:
+                    multi_out.add(out_name)
+                    dedup_subj.discard(out_name)
+        elif step_kind == "transpose":
+            low_h = step_header.lower()
+            m_out = re.search(r"\bout\s*=\s*([^\s;(]+)", low_h)
+            by_stmt = next((s[3:] for s in statements if s.startswith("by ")), "")
+            if m_out and _is_subj_only_by(by_stmt):
+                out_name = _ds_name(m_out[1])
+                dedup_subj.add(out_name)
+                multi_out.discard(out_name)
+                event_ds.discard(out_name)
+        elif step_kind == "data":
+            m_targets = re.match(r"^data\s+(.+)$", step_header.lower())
+            targets = [_ds_name(tok) for tok in (m_targets[1].split() if m_targets else []) if tok and not tok.startswith("(")]
+            targets = [t for t in targets if t and t != "_null_"]
+            by_stmts = [s[3:] for s in statements if s.startswith("by ")]
+            subj_by = len(by_stmts) == 1 and _is_subj_only_by(by_stmts[0])
+            set_ds: list[str] = []
+            merge_ds: list[str] = []
+            for s in statements:
+                m_set = re.match(r"^set\s+(.+)$", s)
+                if m_set:
+                    cleaned = re.sub(r"\([^)]*\)", " ", m_set[1])
+                    set_ds.extend(_ds_name(tok) for tok in cleaned.split() if tok and tok not in {"end", "nobs"})
+                m_mrg = re.match(r"^merge\s+(.+)$", s)
+                if m_mrg:
+                    cleaned = re.sub(r"\([^)]*\)", " ", m_mrg[1])
+                    merge_ds.extend(_ds_name(tok) for tok in cleaned.split() if tok and tok not in {"end", "nobs"})
+            # Check many-to-many MERGE before updating target lineage.
+            if merge_ds and subj_by:
+                left_dup = [d for d in merge_ds if d in multi_out and d not in dedup_subj]
+                non_dedup_event_or_dup = [
+                    d for d in merge_ds if (d in event_ds or d in multi_out) and d not in dedup_subj
+                ]
+                if left_dup and len(set(non_dedup_event_or_dup)) >= 2:
+                    joined = ", ".join(d.upper() for d in dict.fromkeys(merge_ds))
+                    errors.append(
+                        f"{step_header.upper()} 按 BY {by_stmts[0].upper()} 执行多对多 MERGE（{joined}），"
+                        "其中包含经多次 OUTPUT 复制行的数据集与事件/多行数据集。SAS 多对多 MERGE 会静默错配或丢失记录；"
+                        "请改为对各治疗组分别汇总、先按受试者去重，或使用 PROC SQL JOIN。"
+                    )
+            has_first_last_filter = subj_by and any(
+                re.fullmatch(r"if\s+(?:first|last)\.usubjid", s) for s in statements
+            )
+            has_multi_out = _has_unconditional_multi_output(statements)
+            all_inputs = set(set_ds) | set(merge_ds)
+            for tgt in targets:
+                if has_first_last_filter and not has_multi_out:
+                    dedup_subj.add(tgt)
+                    multi_out.discard(tgt)
+                    event_ds.discard(tgt)
+                else:
+                    if has_multi_out or any(d in multi_out for d in all_inputs):
+                        multi_out.add(tgt)
+                        dedup_subj.discard(tgt)
+                    if any(d in event_ds for d in all_inputs):
+                        event_ds.add(tgt)
+                        dedup_subj.discard(tgt)
+        statements = []
+        step_kind = None
+        step_header = ""
+
+    for text in masked.lower().split(";") + ["run"]:
+        stmt = " ".join(text.split())
+        if re.match(r"^(?:data|proc|run|quit|%mend)\b", stmt):
+            flush()
+            if stmt.startswith("data "):
+                step_kind, step_header = "data", stmt
+            elif re.match(r"^proc\s+sort\b", stmt):
+                step_kind, step_header = "sort", stmt
+            elif re.match(r"^proc\s+transpose\b", stmt):
+                step_kind, step_header = "transpose", stmt
+        elif step_kind and stmt:
+            statements.append(stmt)
+    return errors
+
+
+def data_step_errors(masked: str, *, raw_text: str | None = None) -> list[str]:
     errors = []
     statements = []
     # Cards may contain arbitrary text including semicolons and SAS statements.
@@ -18,6 +308,9 @@ def data_step_errors(masked: str) -> list[str]:
             statements = [stmt] if stmt.startswith("data ") else []
         elif statements and stmt:
             statements.append(stmt)
+    if raw_text is not None:
+        errors.extend(_retain_truncation_errors(raw_text))
+    errors.extend(_many_to_many_merge_errors(masked))
     return errors
 
 

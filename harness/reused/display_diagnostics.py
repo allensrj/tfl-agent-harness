@@ -208,13 +208,20 @@ def check_parameter_digits(data, columns, stubs, note, parameters, stat_labels):
             continue
         d = digits[active]
         for col, val in zip(columns[stubs:], row[stubs:]):
-            places = decimal_places(label_text(val))
+            rendered = label_text(val)
+            places = decimal_places(rendered)
             for j, actual in enumerate(places):
                 raw = stat.startswith(("min", "max")) or (stat == "median (min, max)" and j > 0)
                 expected = d if raw else d + 1
                 if actual != expected:
+                    hint = ""
+                    if len(rendered.strip()) <= 2 and stat in {
+                        "mean (sd)", "median (q1, q3)", "median (min, max)", "min, max", "q1, q3"
+                    }:
+                        hint = "疑似 SAS 未显式声明 LENGTH 导致 RETAIN/空串初始化被截断为 $1。"
                     raise ValueError(f"{active} 第 {i} 行 {col} {stat} 精度不符，编程说明 d={d}，"
-                                     f"按 rounding_rule 应为 {expected} 位小数，实际 {actual} 位。请逐参数设置精度并保留尾零。")
+                                     f"按 rounding_rule 应为 {expected} 位小数，实际 {actual} 位（实际值={rendered!r}）。"
+                                     f"{hint}请逐参数设置精度并保留尾零。")
 
 
 def check_child_counts(data, columns, stubs, display):

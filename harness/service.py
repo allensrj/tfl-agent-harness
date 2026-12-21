@@ -542,8 +542,14 @@ def submit(project, store, task_id, spec_hash, code=None, program_path=None, hos
     require_language(language)
     manifest = current_manifest(project)
     task = _manifest_task(project, store, task_id, manifest)
-    if not task["approved_at"] or task["spec_hash"] != spec_hash:
-        raise HarnessError("SPEC_NOT_CONFIRMED", "当前 Spec 未经用户确认或 Hash 不匹配；请读取并确认当前规格。")
+    if not task["approved_at"]:
+        raise HarnessError("SPEC_NOT_CONFIRMED", "当前 Spec 尚未经用户确认；请先保存并完成人工审阅批准后再提交。")
+    if task["spec_hash"] != spec_hash:
+        raise HarnessError(
+            "SPEC_NOT_CONFIRMED",
+            f"当前 Spec 已获批，但传入的 spec_hash ({spec_hash}) 与已批准哈希 ({task['spec_hash']}) 不匹配；"
+            "请调用 tfl_task(action='get') 复制完整的最新 spec_hash 后重试。",
+        )
     check_approved_flags(task)
     use_report_spec = language == "sas" or report_spec is not None
     additional_reports = [] if additional_reports is ... else additional_reports
