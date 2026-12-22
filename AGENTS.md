@@ -1,5 +1,7 @@
 # TFL Agent Harness（统一多 Agent 临床试验 TFL 底座）
 
+> Agent 操作手册见 [AGENT_README.md](AGENT_README.md)；精简文档索引见 [llms.txt](llms.txt)。
+
 这是宿主解耦的临床试验 TFL 生成与验收工作流。任何接入本底座的 Coding Agent（Pi、Codex Desktop/CLI、DeepSeek Harness、WorkBuddy、Claude Code、Antigravity 等）都承担推理、材料澄清、标注提案、R/SAS 编程、自审和修复；Python 核心（`harness/`）负责确定性材料解析、CDISC ARS v1.0 元数据投影与审阅页、持久任务状态、Docker 沙箱执行和 PDF/XPT 自动验收。
 
 开始前读 `skills/tfl-workflow/SKILL.md`（Pi 读 `.pi/skills/tfl-workflow/SKILL.md`）并调用 `tfl_project(action="status")` 与 `tfl_status()`。默认材料目录为 `data/`、`tracker/`、`define/` 和 `shell/`；R 草稿放 `work/R/`，SAS 草稿放 `work/SAS/`。

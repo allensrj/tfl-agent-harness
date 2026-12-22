@@ -2,7 +2,23 @@
 name = "tfl-agent-harness"
 version = "1.0.0"
 description = "Universal multi-agent clinical TFL harness (Core + MCP + CLI + thin host adapters)."
+readme = "README.md"
+license = "Apache-2.0"
 requires-python = ">=3.11"
+authors = [
+  { name = "tfl-agent-harness contributors" },
+]
+keywords = ["clinical-trials", "tfl", "adam", "cdisc", "ars", "mcp", "ai-agent", "r", "sas"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Science/Research",
+  "Intended Audience :: Healthcare Industry",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Medical Science Apps.",
+]
 dependencies = [
   "python-docx>=1.1,<2",
   "pypdf>=6,<7",
@@ -14,6 +30,16 @@ dependencies = [
   "pydantic>=2,<3",
   "pyyaml>=6,<7",
 ]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8,<10",
+]
+
+[project.urls]
+Homepage = "https://github.com/<your-org>/tfl-agent-harness"
+Repository = "https://github.com/<your-org>/tfl-agent-harness"
+Issues = "https://github.com/<your-org>/tfl-agent-harness/issues"
 
 [project.scripts]
 tfl-harness = "harness.cli:main"

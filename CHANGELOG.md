@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to `tfl-agent-harness` are documented in this file.
+
+## Unreleased (post-`v1.0.0` hardening)
+
+- **Release & Documentation**
+  - Added Apache-2.0 `LICENSE`, `NOTICE`, `SECURITY.md`, `CONTRIBUTING.md`, and GitHub Actions CI (`.github/workflows/ci.yml`).
+  - Added bilingual flagship READMEs (`README.md` English + `README.zh-CN.md` Chinese), agent-facing guides (`AGENT_README.md` + `llms.txt`), CDISC Pilot 01 showcase screenshots (`docs/assets/`), and modularized validation docs (`docs/VALIDATION_CONTRACT.md`, `docs/MIGRATION.md`).
+  - Enhanced `scripts/setup.sh` with automatic `pip` fallback when `uv` is absent.
+- **SAS Diagnostics & Static Guards (`d6ef59e`, `c7377c4`, `31e17ab`)**
+  - Categorized `TFL_INVALID_COUNT` and `TFL_INVALID_EVENT_COUNT` diagnostics in `SAS/tfl_macros.sas` with `out=<col>` and value-free `reason=...` tags.
+  - Surfaced strictly whitelisted value-free engine `NOTE:` causes (`SAS_INVALID_ARGUMENT`, `SAS_DATA_STEP_ERROR`).
+  - Added static SAS guards for `$1` `RETAIN` empty-string truncation, many-to-many `MERGE` by `[STUDYID] USUBJID`, dead constant assignments after explicit `OUTPUT` statements, and `SET ... POINT=`.
+  - Hardened `validate_programming_note_parameters()` to reject dummy empty parameter header rows.
+  - Added `nearby_labels` to `ROW_MISSING` / `ROW_ORDER` diagnostics and actual-value/$1-truncation hints to `check_parameter_digits()`.
+- **Shell Parsing, QC Rules, OpenCode & Total Checks (`31e17ab`, `4523f02`)**
+  - Bumped `SHELL_LAYOUT_VERSION` to `6`; fixed multi-line same-cell treatment group header parsing (`column_header_row_groups()`).
+  - Updated OpenCode permission config to allow reading spilled `tool-output/**` while denying `websearch`/`webfetch`, `data/**`, and `.tfl/**`.
+  - Added `Category.label_map` and strengthened `rules_for()` validation (shared numerators, non-spanning header denominators, repeating template `preceding_labels`, unmapped coded variables).
+  - Enabled bounded-unassigned arm-vs-Overall `GROUP_TOTAL_MISMATCH` checks when a small number of subjects lack treatment assignment in non-crossover studies.
+  - Clarified `SPEC_NOT_CONFIRMED` error messages to distinguish unapproved specs from hash mismatches.
+
+## `v1.0.0` (2026-12-06)
+
+- Unified multi-agent clinical TFL Core (`harness/`) with in-process zero-dependency stdio MCP Server (`harness/mcp_server.py`, 15 tools) and unified `./start.sh <agent> <study_dir>` launcher.
+- Full-level support for 12+ Coding Agent hosts: Pi 1.4+, Codex Desktop/CLI, DeepSeek Harness (`dsh`), OpenCode, Claude Code, Kimi Code, Antigravity, WorkBuddy, CodeBuddy, Cursor, VS Code Copilot, Gemini CLI, and Generic MCP.
+- CDISC ARS v1.0 metadata projection, local browser Annotated Shell review UI with offline HTML archives, stable `row_id` incremental row drafts (`update_rows`), multi-candidate treatment variable discovery, and task-focused context views (`detail="annotation"|"repair"`).
+- Isolated `--network=none` Docker execution sandboxes for R (`tfl-r-sandbox`, `rocker/r-ver:4.5.2`) and OpenSAS (`tfl-sas-sandbox:0.9.1`), preloaded helper libraries (`R/tfl_io.R`, `SAS/tfl_macros.sas`), deterministic landscape PDF rendering, input quality auditing, SHA-256 snapshot freezing, dual-language comparison, and bookmarked PDF bundling (`tfl_finalize`).

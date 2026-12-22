@@ -5,6 +5,14 @@ __pycache__/
 *.egg-info/
 .tfl/
 node_modules/
+.env
+.env.*
+dist/
+build/
+*.log
+.coverage
+htmlcov/
+.ruff_cache/
 /data/*
 /tracker/*
 /define/*

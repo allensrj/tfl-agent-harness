@@ -1,0 +1,35 @@
+tfl-agent-harness
+Copyright 2026 tfl-agent-harness contributors
+
+This product includes software developed by the tfl-agent-harness project,
+licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-Party Components and Public Datasets
+------------------------------------------
+
+1. CDISC Pilot 01 Example Data & Define-XML Stylesheet (examples/demo1/)
+   - `examples/demo1/` contains open sample ADaM datasets derived from the
+     public CDISC Pilot 01 study (`CDISCPILOT01`), the accompanying table shell
+     and tracker, and the standard CDISC Define-XML stylesheet
+     `define2-1-0.xsl`.
+   - CDISC is a registered trademark of Clinical Data Interchange Standards
+     Consortium, Inc. Use of sample data and stylesheets remains subject to
+     their respective upstream terms.
+
+2. OpenSAS Execution Sandbox (sandbox/sas/Dockerfile)
+   - The Dockerfile downloads and SHA-256 verifies the upstream OpenSAS v0.9.1
+     release binary (`https://github.com/kirha-ai/opensas/releases/tag/v0.9.1`)
+     at container build time. OpenSAS is not vendored in this repository and is
+     governed by its upstream license.
+
+3. R Execution Sandbox (sandbox/Dockerfile)
+   - Based on `rocker/r-ver:4.5.2` and packages installed at build time from a
+     pinned Posit Package Manager (P3M) CRAN snapshot (`2026-01-26`), including:
+     `reporter`, `haven`, `dplyr`, `tidyr`, `tibble`, `stringr`, `purrr`,
+     `forcats`, `lubridate`, `survival`, `emmeans`, `broom`, and `ggplot2`.
+   - Each R package is governed by its own upstream license on CRAN.
+
+4. Python Runtime Dependencies (pyproject.toml / uv.lock)
+   - `python-docx`, `pypdf`, `pyreadstat`, `pandas`, `openpyxl`, `pillow`,
+     `reportlab`, `pydantic`, and `pyyaml` (plus `pytest` for development).
+   - Each Python package is governed by its own upstream license.

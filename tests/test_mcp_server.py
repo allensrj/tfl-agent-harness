@@ -115,10 +115,14 @@ def test_mcp_end_to_end_locked_study_review_ars_and_batch(tmp_path):
         tools_list = tools_resp["result"]["tools"]
         tool_names = [t["name"] for t in tools_list]
         assert len(tool_names) == 15
-        readme = (HARNESS_ROOT / "README.md").read_text()
-        tools_table = readme.split("## 统一 MCP 工具集", 1)[1].split("## ", 1)[0]
-        documented = [row.split("`")[1] for row in tools_table.splitlines() if row.startswith("| `tfl_")]
-        assert sorted(documented) == sorted(tool_names)
+        readme = (HARNESS_ROOT / "README.md").read_text(encoding="utf-8")
+        en_tools_table = readme.split("## Unified MCP Toolset", 1)[1].split("## ", 1)[0]
+        en_documented = [row.split("`")[1] for row in en_tools_table.splitlines() if row.startswith("| `tfl_")]
+        assert sorted(en_documented) == sorted(tool_names)
+        readme_zh = (HARNESS_ROOT / "README.zh-CN.md").read_text(encoding="utf-8")
+        zh_tools_table = readme_zh.split("## 统一 MCP 工具集", 1)[1].split("## ", 1)[0]
+        zh_documented = [row.split("`")[1] for row in zh_tools_table.splitlines() if row.startswith("| `tfl_")]
+        assert sorted(zh_documented) == sorted(tool_names)
         for tool in tools_list:
             ann = tool.get("annotations") or {}
             assert ann.get("destructiveHint") is False

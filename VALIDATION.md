@@ -1,73 +1,31 @@
-# 验证记录
+# Verification Record
 
-## 2026-12-20 · 验收器 2.9
+> English summary & latest automated test results for `tfl-agent-harness` (`v1.0.0` + post-release hardening).  
+> Back to [README](README.md) | [简体中文](README.zh-CN.md) | [Validation Contract](docs/VALIDATION_CONTRACT.md)
 
-仅用合成研究和本地镜像。Python 3.13.11，OpenSAS 0.9.1。
+## Latest Automated Verification (`d6ef59e`)
 
-| 范围 | 本次结果 |
-|---|---|
-| `TFL_TEST_DOCKER=1 .venv/bin/python -m pytest -q --tb=short` | 574 项通过，59.70 秒，包含下列 4 项 Docker 测试 |
-| `tests/test_qc_docker.py` | 普通及多行头双语 QC、14.1.1 混合大小写、SAS 诊断与统计宏均通过 |
-| `tests/pi-*-smoke.mjs` | 4 组通过，覆盖扩展、草稿、修复回归、批量提交与中止 |
+Environment: macOS, Python 3.13, Docker Desktop, OpenSAS `0.9.1`, Node.js `22`.
 
-同一份合成 XPORT 在 OpenSAS 中以 `.xport` 文件名绑定会报成员不存在。SAS 临时副本改用 `.xpt` 后，双语提交、独立核验和比较通过。R 使用原 `.xport` 文件名。非法计数及 p 值即使进程退出码为零，也会由日志中的错误触发失败。
-
-以下保留历史版本验证结果。本轮未验证真实研究交付物或外部模型生成表现。
-
-## 首版验证记录
-
-日期：2026-10-28。开发机：macOS，已安装 Pi `@earendil-works/pi-coding-agent` 1.4.0，Python 3.14.4。仅使用合成研究材料，未调用模型 API。
-
-| 验证 | 结果 | 证据 |
+| Scope | Command | Result |
 |---|---|---|
-| Python 业务与协议测试 | 24 passed | `tests/test_workflow.py`，最终运行 2.45 秒 |
-| Pi 实际扩展加载器 | 通过 | 注册 8 个 TFL 工具及 `/tfl` 命令 |
-| 项目资源自动发现与启动脚本显式加载 | 通过 | 同一扩展与 Skill 正确去重 |
-| 启动路径注入 | 通过 | 绝对项目路径、材料/输出目录进入每次 Agent 启动上下文 |
-| 宿主 Session 中的项目选择 | 通过 | 从 Pi 自定义 Session entry 恢复外部研究目录 |
-| 确认分支 | 通过 | 用户接受、拒绝、无 UI 三条路径分别处理 |
-| 实际 Docker/R 运行 | 通过 | 故意失败提交返回错误，修复程序再次提交成功 |
-| 真实 PDF、展示 XPT 与已知数值 | 通过 | 人数、均值、标准差、中位数与范围核对一致 |
-| 审阅稿合并 | 通过 | 单表 Hash/Spec 校验，合并后页数与书签路径通过 |
-| 启动脚本语法 | 通过 | `bash -n start-pi.sh scripts/setup.sh` |
+| Python unit, Core, MCP, adapters & guards | `.venv/bin/python -m pytest -q` | **620 passed, 4 skipped** (~47s) |
+| Live OpenSAS 0.9.1 Docker diagnostics & macros | `TFL_TEST_DOCKER=1 .venv/bin/python -m pytest -q tests/test_qc_docker.py -k test_sas_diagnostics_and_helpers` | **1 passed** (4.4s) |
+| Node.js Pi batch submission smoke test | `node tests/pi-submit-batch-smoke.mjs` | **Passed** |
+| Shell script syntax | `bash -n start.sh scripts/setup.sh` | **Passed** |
 
-Python 测试覆盖真实材料解析（CSV/XLSX、DOCX、Define、XPT）、受试者取值不进入任务包、规格来源/变量/疑义门禁、确认 Hash、静态失败不执行 Docker、后端不重试、提交去重、持久尝试预算、项目锁、取消与崩溃恢复、旧任务失效、产物修改阻断合并、路径重叠和材料覆盖保护。
+### Key Verified Invariants
 
-Docker 最终测试项目：`/private/tmp/pi-tfl-r-smoke-20261028-final`。
+- **XPORT Handling for OpenSAS**: OpenSAS 0.9.1 rejects `.xport` filenames directly; temporary SAS copies use `.xpt` automatically while R retains original `.xport` filenames.
+- **Categorized Value-Free Diagnostics**: `TFL_INVALID_COUNT` and `TFL_INVALID_EVENT_COUNT` report `out=<col>` and categorized `reason=...` tags without printing numeric or patient values; `_ERROR_=1` surfaces only whitelisted ASCII engine `NOTE:` causes (e.g. `Invalid argument to function INPUT`).
+- **SAS Static Guards**: Catches `$1` `RETAIN` empty-string truncation, many-to-many `MERGE` by `[STUDYID] USUBJID`, dead constant assignments after explicit `OUTPUT`, and unsupported `SET ... POINT=`. Tested against 112 passing SAS outputs with **0 false positives**.
+- **Anti-Truncation & Header Parsing**: Multi-line same-cell treatment group headers stay intact (`SHELL_LAYOUT_VERSION = 6`). `validate_programming_note_parameters()` rejects dummy empty parameter headers (tested against 94 passing R/SAS XPTs with **0 false positives**).
 
-- 实际镜像 ID：`sha256:57086bec607badc8dfe69e30b8365f24ec4bfcecd804911eee9171aa59f8bb1a`
-- 失败 Attempt：`a_8b05ecfc32ec4706`
-- 通过 Attempt：`a_c0dbe628a117428c`
-- 规范产物：`output/R/01_14_1_1.R`、`output/pdf/01_14_1_1.pdf`、`output/xpt/01_14_1_1.xpt`
-- 合并文件：`output/pdf/tfl_draft_bundle.pdf`，1 页
+## End-to-End Public Benchmark Sample (`CDISCPILOT01`)
 
-合成数据中 Placebo/Active 各 4 人，AGE 展示结果分别为：
+- Study: Public **CDISC Pilot 01** (`21` TFL outputs: tables & listings) executed via OpenCode (`opencode-go/deepseek-v4.1-flash#high`) with browser-approved `shell_annotation`.
+- Result: **R 21/21 `AUTO_VALIDATED`**, **SAS 21/21 `AUTO_VALIDATED`**, **`tfl_finalization.json`: `DRAFT_COMPLETE`**, **Dual-Language Compare: `21 / 21 MATCHED` (0 differences)**.
+- Representative renders are included in [`docs/assets/`](docs/assets/).
 
-| 统计量 | Placebo | Active |
-|---|---|---|
-| n | 4 | 4 |
-| Mean (SD) | 55.0 (12.9) | 45.0 (12.9) |
-| Median | 55.0 | 45.0 |
-| Min, Max | 40, 70 | 30, 60 |
-
-真实 R smoke 中的修复由测试脚本替换为已知正确的参考程序，用于验证反馈与重新提交链路。Pi 模型的材料理解、代码生成和自主修复效果仍应通过用户接下来的实际 Pi 会话测试；本记录没有将工具加载测试等同于模型端到端成功。
-
-自动验证不等于独立统计 QC。此版本没有进行真实临床研究验证，也没有实现完整 Plan 中的全部统计与发布治理模块。
-
-## 2026-11-18 Annotation 审阅更新
-
-Python 测试 24 项通过。Pi 扩展测试覆盖同一页打开两张表、提交修改意见、拒绝旧版页面的确认、确认新版以及从工具读取审阅结果。另用浏览器打开合成研究，核对统计口径和 Shell 对照布局，点击确认后页面显示「已确认」。
-
-
-## 0.2 版升级验证
-
-| 验证 | 结果 |
-|---|---|
-| Python | 28 项通过，新增覆盖 XLSM、上次验收保留、复验和发布中断恢复 |
-| Pi | 实际扩展加载器通过，覆盖 10 个工具、SAS 模板匹配、Annotation 审阅和会话恢复 |
-| R Docker | 故意失败后重新提交，通过 PDF/XPT、合成统计值与合并检查 |
-| OpenSAS 0.7.2 Docker | 两份报告共核对 16 个数据格和 4 个分母，验证成员名读取、PDF 文本与方向、缺少变体拦截、复验成功及失败后保留上一版 |
-| 既有样例副本 | demo1 解析出 4 张表，demo2–7 分别返回缺 Tracker、Define、Shell、数据、指定数据集或指定 Shell 表 |
-| 既有研究状态 | demo-study 可查询已批准的快照和现有 R 验收版本 |
-
-容器验证使用已安装镜像与新建的合成研究。Pi 验证覆盖工具调用与用户审阅交互。
+> [!NOTE]
+> `AUTO_VALIDATED` and R/SAS agreement verify deterministic structure, formatting, and declared statistical relationships only. They do **not** constitute independent statistical QC, 21 CFR Part 11 validation, or formal regulatory approval.

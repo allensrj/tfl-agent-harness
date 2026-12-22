@@ -1,0 +1,26 @@
+# tfl-agent-harness
+
+> Deterministic multi-agent harness for clinical trial TFL (Tables, Figures, and Listings) generation and dual-language R/SAS verification. Licensed under Apache-2.0.
+
+## Key Entry Points
+
+- [AGENT_README.md](AGENT_README.md): Step-by-step operating manual for Coding Agents (environment bootstrap, study binding, 5-stage workflow, all 15 MCP tools, safety rules, error recovery matrix).
+- [skills/tfl-workflow/SKILL.md](skills/tfl-workflow/SKILL.md): Host-agnostic clinical TFL workflow SOP loaded into supported Coding Agents.
+- [README.md](README.md): English overview, prerequisites, one-command Docker/Python setup, visual showcase, and supported hosts.
+- [README.zh-CN.md](README.zh-CN.md): Chinese mirror of the main README.
+
+## Core Reference Docs
+
+- [docs/VALIDATION_CONTRACT.md](docs/VALIDATION_CONTRACT.md): Detailed validation, `qc_rules`, rounding, character filtering, finalization, comparison, and snapshot cleanup contract.
+- [VALIDATION.md](VALIDATION.md): Automated test and public CDISC Pilot 01 end-to-end verification record.
+- [references/README.md](references/README.md): R and OpenSAS 0.9.1 programming reference and template index.
+- [SECURITY.md](SECURITY.md): Privacy boundaries, Docker sandbox isolation, and single-study lock model.
+- [CHANGELOG.md](CHANGELOG.md): Release and hardening history.
+
+## Host Adapters
+
+- [adapters/codex/README.md](adapters/codex/README.md): Codex Desktop / CLI adapter.
+- [adapters/pi/README.md](adapters/pi/README.md): Pi 1.4+ native extension adapter.
+- [adapters/dsh/README.md](adapters/dsh/README.md): DeepSeek Harness (`dsh`) adapter.
+- [adapters/workbuddy/README.md](adapters/workbuddy/README.md): WorkBuddy & CodeBuddy adapters.
+- [adapters/universal-mcp/README.md](adapters/universal-mcp/README.md): OpenCode, Claude Code, Kimi Code, Antigravity, Cursor, VS Code Copilot, Gemini CLI, and Generic MCP.
