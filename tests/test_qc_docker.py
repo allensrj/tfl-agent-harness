@@ -337,15 +337,27 @@ def test_sas_diagnostics_and_helpers(tmp_path):
     assert any(n["code"] == "SAS_FILE_NOT_FOUND" and n["occurrences"] >= 1 for n in missing["diagnostics"])
     bad = run("invalid", """
 data _null_;
-  length a b c d e $200;
+  length a b c d e f g $200;
   %tfl_fmt_pct(n=1,dn=0,out=a);
   %tfl_fmt_npct(n=3,dn=2,out=b);
   %tfl_fmt_npct_e(n=1,dn=4,e=0,out=c);
   %tfl_fmt_ratio_npct(n=2,dn=1,out=d);
   %tfl_fmt_pval(value=-0.1,out=e);
+  %tfl_fmt_npct(n=.,dn=2,out=f);
+  %tfl_fmt_npct(n=-1,dn=2,out=g);
 run;""")
     assert bad["status"] == "failed"
-    assert sum("TFL_INVALID_COUNT" in msg for msg in bad["errors"]) == 3
+    assert sum("TFL_INVALID_COUNT" in msg for msg in bad["errors"]) == 5
+    joined = "\n".join(bad["errors"])
+    for expected in (
+        "out=a reason=n_exceeds_dn",
+        "out=b reason=n_exceeds_dn",
+        "out=c reason=e_lt_n",
+        "out=d reason=n_exceeds_dn",
+        "out=f reason=missing_n",
+        "out=g reason=negative_or_nonint_n",
+    ):
+        assert expected in joined, (expected, bad["errors"])
     assert "TFL_INVALID_EVENT_COUNT" in str(bad["errors"]) and "TFL_INVALID_PVALUE" in str(bad["errors"])
     good = run("valid", """
 data _null_;

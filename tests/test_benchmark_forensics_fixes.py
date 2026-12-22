@@ -520,3 +520,24 @@ def test_validate_programming_note_parameters_rejects_dummy_empty_headers():
         "col1": ["", "421", "", "0", "", "0", "", "0", "", "0"],
     }
     assert validate_programming_note_parameters(complete_zero_ok, ["col0", "col1"], shell, schemas) == 5
+
+
+def test_sas_macros_invalid_count_categories():
+    text = Path("SAS/tfl_macros.sas").read_text(encoding="utf-8")
+    for reason in (
+        "missing_n",
+        "negative_or_nonint_n",
+        "nonint_dn",
+        "n_exceeds_dn",
+    ):
+        assert f"TFL_INVALID_COUNT out=&out reason={reason}" in text
+    for reason in (
+        "missing_e",
+        "nonint_e",
+        "nonzero_e_when_n_zero",
+        "e_lt_n",
+    ):
+        assert f"TFL_INVALID_EVENT_COUNT out=&out reason={reason}" in text
+    for line in text.splitlines():
+        if "TFL_INVALID_COUNT" in line or "TFL_INVALID_EVENT_COUNT" in line:
+            assert "&n" not in line and "&dn" not in line and "&e" not in line, line

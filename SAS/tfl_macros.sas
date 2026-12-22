@@ -96,7 +96,14 @@
 %macro tfl_fmt_pct(n=, dn=, out=);
   if missing(&n) or &n<0 or &n ne int(&n)
       or (not missing(&dn) and (&dn<&n or &dn ne int(&dn))) then do;
-    put 'ERROR: TFL_INVALID_COUNT expected integer 0 <= n <= N';
+    if missing(&n) then
+      put "ERROR: TFL_INVALID_COUNT out=&out reason=missing_n (expected integer 0 <= n <= N)";
+    else if &n<0 or &n ne int(&n) then
+      put "ERROR: TFL_INVALID_COUNT out=&out reason=negative_or_nonint_n (expected integer 0 <= n <= N)";
+    else if not missing(&dn) and &dn ne int(&dn) then
+      put "ERROR: TFL_INVALID_COUNT out=&out reason=nonint_dn (expected integer 0 <= n <= N)";
+    else
+      put "ERROR: TFL_INVALID_COUNT out=&out reason=n_exceeds_dn (expected integer 0 <= n <= N)";
     &out='INVALID';
   end;
   else if missing(&dn) or &dn=0 then &out='(NE)';
@@ -120,7 +127,14 @@
 %macro tfl_fmt_npct_e(n=, dn=, e=, out=);
   %tfl_fmt_npct(n=&n,dn=&dn,out=&out);
   if missing(&e) or &e ne int(&e) or &e<&n or (&n=0 and &e ne 0) then do;
-    put 'ERROR: TFL_INVALID_EVENT_COUNT check events and subjects';
+    if missing(&e) then
+      put "ERROR: TFL_INVALID_EVENT_COUNT out=&out reason=missing_e (check events and subjects)";
+    else if &e ne int(&e) then
+      put "ERROR: TFL_INVALID_EVENT_COUNT out=&out reason=nonint_e (check events and subjects)";
+    else if &n=0 and &e ne 0 then
+      put "ERROR: TFL_INVALID_EVENT_COUNT out=&out reason=nonzero_e_when_n_zero (check events and subjects)";
+    else
+      put "ERROR: TFL_INVALID_EVENT_COUNT out=&out reason=e_lt_n (check events and subjects)";
     &out='INVALID';
   end;
   else &out=strip(&out)||' ['||strip(put(&e,best32.))||']';
