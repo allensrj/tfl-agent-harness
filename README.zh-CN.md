@@ -54,8 +54,8 @@
 | 组件 | 是否必需 | 官方下载 / 文档链接 | 用途说明 |
 | :--- | :---: | :--- | :--- |
 | **Python 3.11+** | **必需** | [python.org/downloads](https://www.python.org/downloads/) | 运行确定性核心引擎、MCP 服务与 CLI |
-| **`uv`**（推荐） | 推荐 | [docs.astral.sh/uv](https://docs.astral.sh/uv/getting-started/installation/) | 根据 `uv.lock` 一键锁定安装 `.venv`（未安装时 `setup.sh` 自动回退到 `pip`） |
-| **Docker Desktop / Engine** | **必需**（执行阶段） | [docs.docker.com/get-docker](https://docs.docker.com/get-docker/) | 在 `--network=none` 只读沙箱中安全运行 R/SAS 代码 |
+| **`uv`**（推荐） | 推荐 | [docs.astral.sh/uv](https://docs.astral.sh/uv/getting-started/installation/) | 根据 `uv.lock` 一键锁定安装 `.venv`（未安装时 `setup.sh` / `setup.bat` 自动回退到 `pip`） |
+| **Docker Desktop / Engine** | **必需**（执行阶段） | [docs.docker.com/get-docker](https://docs.docker.com/get-docker/) | 在 `--network=none` 只读沙箱中安全运行 R/SAS 代码（Windows 请启用 Docker Desktop 的 WSL 2 后端） |
 | **R 沙箱镜像**（`tfl-r-sandbox`） | 跑 R 必需 | `docker build -t tfl-r-sandbox sandbox/` | 自动拉取 `rocker/r-ver:4.5.2` + 固定 P3M CRAN 快照（`2026-01-26`） |
 | **OpenSAS 沙箱镜像**（`tfl-sas-sandbox:0.9.1`） | 跑 SAS 必需 | `docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/` | 自动下载并 SHA-256 校验 [`kirha-ai/opensas v0.9.1`](https://github.com/kirha-ai/opensas/releases/tag/v0.9.1)（支持 `amd64`/`arm64`） |
 | **Node.js 20+** | 可选 | [nodejs.org](https://nodejs.org/) | 仅 Pi 1.4+ 原生扩展与 JS 冒烟测试需要 |
@@ -80,6 +80,10 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/
 <details>
 <summary><b>Windows（CMD / PowerShell）</b></summary>
 
+请先确保已安装 **Python 3.11+**（`py -3` 或 `python` 在 `PATH` 中）并启动 **Docker Desktop**（WSL 2 后端）。Git Bash 用户也可直接运行 `./scripts/setup.sh` 和 `./start.sh`。
+
+**命令提示符（CMD）**
+
 ```bat
 :: 1. 克隆仓库并创建 .venv（已装 uv 时自动使用，否则回退到 pip）
 git clone https://github.com/allensrj/tfl-agent-harness.git
@@ -90,11 +94,33 @@ scripts\setup.bat
 docker build -t tfl-r-sandbox sandbox/
 docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/
 
-:: 3. 准备样例研究（PowerShell 中请改为 .\start.bat ...）
+:: 3. 准备样例研究
 start.bat opencode examples\demo1 --prepare-only
 
 :: 4. 运行测试
 .venv\Scripts\python.exe -m pytest -q
+```
+
+**PowerShell**
+
+```powershell
+# 1. （可选）安装 uv，保证依赖与 uv.lock 完全一致
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+
+# 2. 克隆仓库并创建 .venv（已装 uv 时自动使用，否则回退到 pip）
+git clone https://github.com/allensrj/tfl-agent-harness.git
+cd tfl-agent-harness
+.\scripts\setup.bat
+
+# 3. 构建 R 与 OpenSAS 沙箱镜像（需提前启动 Docker Desktop）
+docker build -t tfl-r-sandbox sandbox/
+docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/
+
+# 4. 准备样例研究
+.\start.bat opencode examples\demo1 --prepare-only
+
+# 5. 运行测试
+.\.venv\Scripts\python.exe -m pytest -q
 ```
 
 </details>
@@ -102,7 +128,9 @@ start.bat opencode examples\demo1 --prepare-only
 <details>
 <summary><b>不使用 <code>uv</code>，直接用原生 <code>pip</code> 安装</b></summary>
 
-当未安装 `uv` 时，`./scripts/setup.sh` 会自动回退到 `pip`；也可以手动执行：
+当未安装 `uv` 时，`./scripts/setup.sh`（以及 Windows 下的 `scripts\setup.bat`）会自动回退到 `pip`；也可以手动执行：
+
+**macOS / Linux**
 
 ```bash
 python3 -m venv .venv
@@ -110,11 +138,19 @@ python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 ```
 
+**Windows（CMD / PowerShell）**
+
+```bat
+py -3 -m venv .venv
+.venv\Scripts\python.exe -m pip install --upgrade pip
+.venv\Scripts\python.exe -m pip install -e ".[dev]"
+```
+
 </details>
 
 ### `.venv` 内置 Python 包清单
 
-所有 Python 依赖均已在 [`pyproject.toml`](pyproject.toml) 声明并在 [`uv.lock`](uv.lock) 锁定（执行 `./scripts/setup.sh` 即可一次装齐，无需逐个安装）：
+所有 Python 依赖均已在 [`pyproject.toml`](pyproject.toml) 声明并在 [`uv.lock`](uv.lock) 锁定（执行 `./scripts/setup.sh` 或 Windows 下的 `scripts\setup.bat` 即可一次装齐，无需逐个安装）：
 
 | 包名 | 版本约束 | 用途说明 |
 | :--- | :--- | :--- |
@@ -145,6 +181,7 @@ python3 -m venv .venv
 ./start.sh opencode examples/demo1 --prepare-only
 
 # 运行测试确认环境正常
+# Windows (CMD / PowerShell): .venv\Scripts\python.exe -m pytest -q
 .venv/bin/python -m pytest -q
 ```
 
@@ -163,7 +200,7 @@ python3 -m venv .venv
 
 ## 支持的 Coding Agent 宿主
 
-所有宿主共用完全一致的启动命令 `./start.sh <agent> <研究目录> [选项]`：
+所有宿主共用完全一致的启动参数与确定性核心——macOS/Linux/Git Bash 使用 `./start.sh <agent> <研究目录> [选项]`，Windows CMD 使用 `start.bat <agent> <研究目录> [选项]`，Windows PowerShell 使用 `.\start.bat <agent> <研究目录> [选项]`：
 
 | Coding Agent | 统一启动命令 | MCP 配置与硬护栏亮点 |
 | :--- | :--- | :--- |
@@ -180,6 +217,8 @@ python3 -m venv .venv
 | **VS Code Copilot** | `./start.sh vscode-copilot <研究目录> [--prepare-only]` | `.vscode/mcp.json` + `.github/hooks/tfl-study-guard.json` |
 | **Gemini CLI** | `./start.sh gemini-cli <研究目录> [--prepare-only]` | `.gemini/settings.json` + `BeforeTool` 硬护栏 + `GEMINI.md` |
 | **Generic MCP** | `./start.sh generic <研究目录> [--prepare-only]` | `.mcp.json`（锁定 `--study` stdio）+ `.agents/skills/` + `AGENTS.md` |
+
+> **Windows 说明**：将上表中的 `./start.sh` 替换为 `start.bat`（CMD）或 `.\start.bat`（PowerShell），或在 Git Bash 中直接使用 `./start.sh`。`--isolate-host` 依赖 macOS `sandbox-exec` 或 Linux `bubblewrap`，Windows 上不可用；在 Windows 上仍由 MCP `--study` 锁定、宿主 `PreToolUse` 硬护栏与 `--network=none` Docker 沙箱提供隔离保障。
 
 详细说明：[Pi](adapters/pi/README.md) · [Codex](adapters/codex/README.md) · [DSH](adapters/dsh/README.md) · [WorkBuddy & CodeBuddy](adapters/workbuddy/README.md) · [通用 MCP](adapters/universal-mcp/README.md)
 
@@ -219,7 +258,8 @@ python3 -m venv .venv
 | `R/` & `SAS/` | 自动预加载的沙箱辅助库（`R/tfl_io.R`、`SAS/tfl_macros.sas`、`SAS/bootstrap.sas`） |
 | `sandbox/` | 可复现 R（`tfl-r-sandbox`）与 OpenSAS（`tfl-sas-sandbox:0.9.1`）Dockerfile |
 | `references/` | R 与 OpenSAS 0.9.1 编程规范与表型模板 |
-| `scripts/` | `setup.sh`、`create_demo.py`、`manage_snapshots.py`、`extend_attempts.py`、`smoke_*.py` |
+| `start.sh` & `start.bat` | 跨平台统一研究启动器（macOS / Linux / Windows CMD、PowerShell、Git Bash） |
+| `scripts/` | `setup.sh`、`setup.bat`、`create_demo.py`、`manage_snapshots.py`、`extend_attempts.py`、`smoke_*.py` |
 | `examples/demo1/` | 公开 CDISC Pilot 01 样例研究 |
 | `docs/` | 详细验收契约（`VALIDATION_CONTRACT.md`）、迁移说明（`MIGRATION.md`）与展示截图（`assets/`） |
 | `tests/` | Python 单元/MCP/适配器/Docker 测试（`620 passed`）与 Node.js Pi 冒烟测试 |
@@ -242,6 +282,49 @@ TFL_TEST_DOCKER=1 .venv/bin/python -m pytest -q tests/test_qc_docker.py
 .venv/bin/python scripts/smoke_test.py /tmp/tfl-r-smoke
 .venv/bin/python scripts/smoke_sas.py /tmp/tfl-sas-smoke
 ```
+
+<details>
+<summary><b>Windows（CMD / PowerShell）</b></summary>
+
+**命令提示符（CMD）**
+
+```bat
+:: 完整 Python 测试集
+.venv\Scripts\python.exe -m pytest -q
+
+:: Node.js Pi 扩展冒烟测试
+node tests\pi-submit-batch-smoke.mjs
+
+:: 真实 Docker R + OpenSAS 集成测试（需先构建镜像）
+set TFL_TEST_DOCKER=1
+.venv\Scripts\python.exe -m pytest -q tests\test_qc_docker.py
+set TFL_TEST_DOCKER=
+
+:: 可选 Docker 端到端冒烟脚本
+.venv\Scripts\python.exe scripts\smoke_test.py %TEMP%\tfl-r-smoke
+.venv\Scripts\python.exe scripts\smoke_sas.py %TEMP%\tfl-sas-smoke
+```
+
+**PowerShell**
+
+```powershell
+# 完整 Python 测试集
+.\.venv\Scripts\python.exe -m pytest -q
+
+# Node.js Pi 扩展冒烟测试
+node tests\pi-submit-batch-smoke.mjs
+
+# 真实 Docker R + OpenSAS 集成测试（需先构建镜像）
+$env:TFL_TEST_DOCKER = "1"
+.\.venv\Scripts\python.exe -m pytest -q tests\test_qc_docker.py
+Remove-Item Env:TFL_TEST_DOCKER
+
+# 可选 Docker 端到端冒烟脚本
+.\.venv\Scripts\python.exe scripts\smoke_test.py "$env:TEMP\tfl-r-smoke"
+.\.venv\Scripts\python.exe scripts\smoke_sas.py "$env:TEMP\tfl-sas-smoke"
+```
+
+</details>
 
 完整验收规则、`analysis.qc_rules` 独立复算、字符筛选、舍入标准、快照清理与对比细则见 [docs/VALIDATION_CONTRACT.md](docs/VALIDATION_CONTRACT.md)；最新实测记录见 [VALIDATION.md](VALIDATION.md)。
 

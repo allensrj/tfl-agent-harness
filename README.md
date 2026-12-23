@@ -54,8 +54,8 @@ Install the required host tools before setting up the repository. **You do not n
 | Component | Required? | Download / Official Guide | Role |
 | :--- | :---: | :--- | :--- |
 | **Python 3.11+** | **Yes** | [python.org/downloads](https://www.python.org/downloads/) | Runs the deterministic Core, MCP server, and CLI |
-| **`uv`** (recommended) | Recommended | [docs.astral.sh/uv](https://docs.astral.sh/uv/getting-started/installation/) | Fast, lockfile-pinned `.venv` setup via `uv.lock` (`setup.sh` falls back to `pip` if absent) |
-| **Docker Desktop / Engine** | **Yes** (for execution) | [docs.docker.com/get-docker](https://docs.docker.com/get-docker/) | Runs untrusted R & SAS code in `--network=none` sandboxes |
+| **`uv`** (recommended) | Recommended | [docs.astral.sh/uv](https://docs.astral.sh/uv/getting-started/installation/) | Fast, lockfile-pinned `.venv` setup via `uv.lock` (`setup.sh` / `setup.bat` fall back to `pip` if absent) |
+| **Docker Desktop / Engine** | **Yes** (for execution) | [docs.docker.com/get-docker](https://docs.docker.com/get-docker/) | Runs untrusted R & SAS code in `--network=none` sandboxes (on Windows, use Docker Desktop with the WSL 2 backend) |
 | **R Sandbox Image** (`tfl-r-sandbox`) | For R | Built locally via `docker build -t tfl-r-sandbox sandbox/` | `rocker/r-ver:4.5.2` + pinned P3M CRAN snapshot (`2026-01-26`) |
 | **OpenSAS Sandbox Image** (`tfl-sas-sandbox:0.9.1`) | For SAS | Built locally via `docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/` | Downloads & SHA-256 verifies [`kirha-ai/opensas v0.9.1`](https://github.com/kirha-ai/opensas/releases/tag/v0.9.1) (`amd64`/`arm64`) |
 | **Node.js 20+** | Optional | [nodejs.org](https://nodejs.org/) | Only needed for Pi 1.4+ extension & JS smoke tests |
@@ -80,6 +80,10 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/
 <details>
 <summary><b>Windows (CMD / PowerShell)</b></summary>
 
+Ensure **Python 3.11+** (`py -3` or `python` on `PATH`) and **Docker Desktop** (with the WSL 2 backend) are installed and running. Git Bash users can also run `./scripts/setup.sh` and `./start.sh` directly.
+
+**Command Prompt (CMD)**
+
 ```bat
 :: 1. Clone and create .venv (uses uv if installed, otherwise falls back to pip)
 git clone https://github.com/allensrj/tfl-agent-harness.git
@@ -90,11 +94,33 @@ scripts\setup.bat
 docker build -t tfl-r-sandbox sandbox/
 docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/
 
-:: 3. Prepare the example study (in PowerShell use .\start.bat ...)
+:: 3. Prepare the example study
 start.bat opencode examples\demo1 --prepare-only
 
 :: 4. Run tests
 .venv\Scripts\python.exe -m pytest -q
+```
+
+**PowerShell**
+
+```powershell
+# 1. (Optional) Install uv for exact lockfile reproducibility
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+
+# 2. Clone and create .venv (uses uv if installed, otherwise falls back to pip)
+git clone https://github.com/allensrj/tfl-agent-harness.git
+cd tfl-agent-harness
+.\scripts\setup.bat
+
+# 3. Build the R and OpenSAS Docker sandboxes (requires Docker Desktop running)
+docker build -t tfl-r-sandbox sandbox/
+docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/
+
+# 4. Prepare the example study
+.\start.bat opencode examples\demo1 --prepare-only
+
+# 5. Run tests
+.\.venv\Scripts\python.exe -m pytest -q
 ```
 
 </details>
@@ -102,12 +128,22 @@ start.bat opencode examples\demo1 --prepare-only
 <details>
 <summary><b>Plain <code>pip</code> installation (without <code>uv</code>)</b></summary>
 
-`./scripts/setup.sh` automatically falls back to `pip` when `uv` is not installed. You can also run it directly:
+`./scripts/setup.sh` (and `scripts\setup.bat` on Windows) automatically fall back to `pip` when `uv` is not installed. You can also run it directly:
+
+**macOS / Linux**
 
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install --upgrade pip
 .venv/bin/pip install -e ".[dev]"
+```
+
+**Windows (CMD / PowerShell)**
+
+```bat
+py -3 -m venv .venv
+.venv\Scripts\python.exe -m pip install --upgrade pip
+.venv\Scripts\python.exe -m pip install -e ".[dev]"
 ```
 
 </details>
@@ -146,6 +182,7 @@ All Python dependencies are declared in [`pyproject.toml`](pyproject.toml) and p
 ./start.sh opencode examples/demo1 --prepare-only
 
 # Verify the test suite passes
+# On Windows (CMD / PowerShell): .venv\Scripts\python.exe -m pytest -q
 .venv/bin/python -m pytest -q
 ```
 
@@ -164,7 +201,7 @@ A typical study follows 5 deterministic stages:
 
 ## Supported Coding Agents
 
-All hosts share the exact same `./start.sh <agent> <study_dir> [options]` launcher and deterministic Core:
+All hosts share the exact same launcher options and deterministic Core — use `./start.sh <agent> <study_dir> [options]` on macOS/Linux/Git Bash, `start.bat <agent> <study_dir> [options]` in Windows CMD, or `.\start.bat <agent> <study_dir> [options]` in Windows PowerShell:
 
 | Coding Agent | Launch Command | MCP Config & Guard Highlights |
 | :--- | :--- | :--- |
@@ -181,6 +218,8 @@ All hosts share the exact same `./start.sh <agent> <study_dir> [options]` launch
 | **VS Code Copilot** | `./start.sh vscode-copilot <study_dir> [--prepare-only]` | `.vscode/mcp.json` + `.github/hooks/tfl-study-guard.json` |
 | **Gemini CLI** | `./start.sh gemini-cli <study_dir> [--prepare-only]` | `.gemini/settings.json` + `BeforeTool` guard + `GEMINI.md` |
 | **Generic MCP** | `./start.sh generic <study_dir> [--prepare-only]` | `.mcp.json` (locked `--study` stdio) + `.agents/skills/` + `AGENTS.md` |
+
+> **Windows note**: Replace `./start.sh` in the table above with `start.bat` (CMD) or `.\start.bat` (PowerShell), or run `./start.sh` inside Git Bash. `--isolate-host` relies on macOS `sandbox-exec` or Linux `bubblewrap` and is not available on Windows; on Windows, study isolation still relies on the locked MCP `--study` server, host `PreToolUse` guards, and `--network=none` Docker sandboxes.
 
 Detailed adapter guides: [Pi](adapters/pi/README.md) · [Codex](adapters/codex/README.md) · [DSH](adapters/dsh/README.md) · [WorkBuddy & CodeBuddy](adapters/workbuddy/README.md) · [Universal MCP](adapters/universal-mcp/README.md)
 
@@ -220,7 +259,8 @@ The in-process zero-dependency MCP server (`harness/mcp_server.py` / `tfl-mcp`) 
 | `R/` & `SAS/` | Auto-preloaded sandbox helper libraries (`R/tfl_io.R`, `SAS/tfl_macros.sas`, `SAS/bootstrap.sas`) |
 | `sandbox/` | Reproducible Dockerfiles for R (`tfl-r-sandbox`) and OpenSAS (`tfl-sas-sandbox:0.9.1`) |
 | `references/` | R and OpenSAS 0.9.1 programming guides and table templates |
-| `scripts/` | `setup.sh`, `create_demo.py`, `manage_snapshots.py`, `extend_attempts.py`, `smoke_*.py` |
+| `start.sh` & `start.bat` | Unified cross-platform study launcher (macOS / Linux / Windows CMD, PowerShell, and Git Bash) |
+| `scripts/` | `setup.sh`, `setup.bat`, `create_demo.py`, `manage_snapshots.py`, `extend_attempts.py`, `smoke_*.py` |
 | `examples/demo1/` | Public CDISC Pilot 01 starter study |
 | `docs/` | Detailed validation contract (`VALIDATION_CONTRACT.md`), migration notes (`MIGRATION.md`), and showcase assets (`assets/`) |
 | `tests/` | Python unit/MCP/adapter/Docker tests (`620 passed`) and Node.js Pi smoke tests |
@@ -243,6 +283,49 @@ TFL_TEST_DOCKER=1 .venv/bin/python -m pytest -q tests/test_qc_docker.py
 .venv/bin/python scripts/smoke_test.py /tmp/tfl-r-smoke
 .venv/bin/python scripts/smoke_sas.py /tmp/tfl-sas-smoke
 ```
+
+<details>
+<summary><b>Windows (CMD / PowerShell)</b></summary>
+
+**Command Prompt (CMD)**
+
+```bat
+:: Full Python test suite
+.venv\Scripts\python.exe -m pytest -q
+
+:: Node.js Pi extension smoke test
+node tests\pi-submit-batch-smoke.mjs
+
+:: Live Docker R + OpenSAS integration tests (requires built sandbox images)
+set TFL_TEST_DOCKER=1
+.venv\Scripts\python.exe -m pytest -q tests\test_qc_docker.py
+set TFL_TEST_DOCKER=
+
+:: Optional end-to-end Docker smoke scripts
+.venv\Scripts\python.exe scripts\smoke_test.py %TEMP%\tfl-r-smoke
+.venv\Scripts\python.exe scripts\smoke_sas.py %TEMP%\tfl-sas-smoke
+```
+
+**PowerShell**
+
+```powershell
+# Full Python test suite
+.\.venv\Scripts\python.exe -m pytest -q
+
+# Node.js Pi extension smoke test
+node tests\pi-submit-batch-smoke.mjs
+
+# Live Docker R + OpenSAS integration tests (requires built sandbox images)
+$env:TFL_TEST_DOCKER = "1"
+.\.venv\Scripts\python.exe -m pytest -q tests\test_qc_docker.py
+Remove-Item Env:TFL_TEST_DOCKER
+
+# Optional end-to-end Docker smoke scripts
+.\.venv\Scripts\python.exe scripts\smoke_test.py "$env:TEMP\tfl-r-smoke"
+.\.venv\Scripts\python.exe scripts\smoke_sas.py "$env:TEMP\tfl-sas-smoke"
+```
+
+</details>
 
 See [VALIDATION.md](VALIDATION.md) for latest test results and [docs/VALIDATION_CONTRACT.md](docs/VALIDATION_CONTRACT.md) for the complete validation, `qc_rules`, character filtering, rounding, and snapshot-cleanup contract.
 
