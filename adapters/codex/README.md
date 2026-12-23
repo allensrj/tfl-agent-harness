@@ -5,11 +5,13 @@
 ## 快速使用
 
 ```bash
-# 1. 首次准备 Python 环境（只需执行一次）
-./scripts/setup.sh
+# 1. 首次准备 Python 环境并拉取预构建沙箱镜像（只需执行一次）
+./scripts/setup.sh --pull-images
+# Windows PowerShell: .\scripts\install.ps1
 
 # 2. 准备研究目录并在 Codex Desktop 打开（或加 --prepare-only 仅生成配置）
 ./start.sh codex /path/to/your-study
+# Windows CMD: start.bat codex C:\path\to\your-study
 ```
 
 ## 做了什么

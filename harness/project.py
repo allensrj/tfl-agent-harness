@@ -16,7 +16,51 @@ from .common import HarnessError, ProjectLock, atomic_json, file_hash, read_json
 
 HARNESS_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_NAME = "tfl-project.json"
+R_IMAGE = "tfl-r-sandbox"
 SAS_IMAGE = "tfl-sas-sandbox:0.9.1"
+DEFAULT_IMAGE_REGISTRY = "ghcr.io/allensrj"
+PREBUILT_SANDBOXES = {
+    "r": {
+        "local_tag": R_IMAGE,
+        "remote_name": "tfl-r-sandbox",
+        "remote_tag": "4.5.2",
+        "context": "sandbox",
+    },
+    "sas": {
+        "local_tag": SAS_IMAGE,
+        "remote_name": "tfl-sas-sandbox",
+        "remote_tag": "0.9.1",
+        "context": "sandbox/sas",
+    },
+}
+
+
+def prebuilt_image_candidates(image: str, registry: str | None = None) -> list[str]:
+    """Return remote prebuilt image references matching a default local sandbox tag."""
+    spec = next(
+        (
+            item
+            for item in PREBUILT_SANDBOXES.values()
+            if image in {item["local_tag"], f"{item['local_tag']}:latest"}
+        ),
+        None,
+    )
+    if spec is None:
+        return []
+    registries: list[str] = []
+    custom = (registry if registry is not None else os.environ.get("TFL_IMAGE_REGISTRY", "")).strip().rstrip("/")
+    for reg in (custom, DEFAULT_IMAGE_REGISTRY):
+        if reg and reg not in registries:
+            registries.append(reg)
+    candidates: list[str] = []
+    for reg in registries:
+        for tag in (spec["remote_tag"], "latest"):
+            ref = f"{reg}/{spec['remote_name']}:{tag}"
+            if ref not in candidates:
+                candidates.append(ref)
+    return candidates
+
+
 LANGUAGE_OUTPUT_LAYOUT = "by_language"
 LEGACY_PATHS = {"data": "data", "tracker": "tracker", "define": "define", "shell": "shell",
                 "pdf": "output/pdf", "r": "output/R", "xpt": "output/xpt", "sas": "output/SAS",
@@ -306,11 +350,16 @@ def doctor(project: Project) -> dict:
             for key in ("image", "sas_image"):
                 img = project.config["execution"].get(key)
                 if img:
-                    try:
-                        insp = subprocess.run([docker_cli, "image", "inspect", img], capture_output=True, timeout=5)
-                        images[img] = insp.returncode == 0
-                    except (OSError, subprocess.TimeoutExpired):
-                        images[img] = False
+                    found = False
+                    for candidate in [img, *prebuilt_image_candidates(img)]:
+                        try:
+                            insp = subprocess.run([docker_cli, "image", "inspect", candidate], capture_output=True, timeout=5)
+                            if insp.returncode == 0:
+                                found = True
+                                break
+                        except (OSError, subprocess.TimeoutExpired):
+                            pass
+                    images[img] = found
     sas_font_ready = False
     sas_font_error = None
     try:

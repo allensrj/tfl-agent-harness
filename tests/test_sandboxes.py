@@ -1,0 +1,184 @@
+"""Tests for prebuilt GHCR sandbox resolution, scripts/sandboxes.py, install.ps1, and Codespaces config."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from harness.common import HarnessError
+from harness.project import (
+    DEFAULT_IMAGE_REGISTRY,
+    HARNESS_ROOT,
+    Project,
+    prebuilt_image_candidates,
+)
+from harness.runner import image_info
+from scripts import sandboxes
+from scripts.create_demo import create_demo
+
+
+def test_publish_sandboxes_workflow_structure():
+    wf_path = HARNESS_ROOT / ".github" / "workflows" / "publish-sandboxes.yml"
+    assert wf_path.is_file()
+    wf = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+    # PyYAML parses the YAML key `on` as boolean True in YAML 1.1
+    triggers = wf.get("on") or wf.get(True)
+    assert "workflow_dispatch" in triggers
+    assert wf["permissions"]["packages"] == "write"
+    job = wf["jobs"]["build-and-publish"]
+    includes = job["strategy"]["matrix"]["include"]
+    by_name = {item["image_name"]: item for item in includes}
+    assert by_name["tfl-r-sandbox"]["version_tag"] == "4.5.2"
+    assert by_name["tfl-r-sandbox"]["context"] == "sandbox"
+    assert by_name["tfl-sas-sandbox"]["version_tag"] == "0.9.1"
+    assert by_name["tfl-sas-sandbox"]["context"] == "sandbox/sas"
+    build_step = next(s for s in job["steps"] if "build-push-action" in s.get("uses", ""))
+    assert build_step["with"]["platforms"] == "linux/amd64,linux/arm64"
+
+
+def test_devcontainer_and_install_ps1_integrity():
+    dc_path = HARNESS_ROOT / ".devcontainer" / "devcontainer.json"
+    post_create = HARNESS_ROOT / ".devcontainer" / "post-create.sh"
+    assert dc_path.is_file() and post_create.is_file()
+    dc = json.loads(dc_path.read_text(encoding="utf-8"))
+    assert any("docker-in-docker" in key for key in dc["features"])
+    assert ".devcontainer/post-create.sh" in dc["postCreateCommand"]
+
+    install_ps1 = HARNESS_ROOT / "scripts" / "install.ps1"
+    assert install_ps1.is_file()
+    ps_text = install_ps1.read_text(encoding="ascii")
+    assert "$Mirror" in ps_text
+    assert "uv sync --frozen" in ps_text
+    assert "sandboxes.py" in ps_text
+
+
+def test_prebuilt_image_candidates(monkeypatch):
+    monkeypatch.delenv("TFL_IMAGE_REGISTRY", raising=False)
+    r_refs = prebuilt_image_candidates("tfl-r-sandbox")
+    assert r_refs == [
+        f"{DEFAULT_IMAGE_REGISTRY}/tfl-r-sandbox:4.5.2",
+        f"{DEFAULT_IMAGE_REGISTRY}/tfl-r-sandbox:latest",
+    ]
+    assert prebuilt_image_candidates("tfl-r-sandbox:latest") == r_refs
+
+    sas_refs = prebuilt_image_candidates("tfl-sas-sandbox:0.9.1")
+    assert sas_refs[0] == f"{DEFAULT_IMAGE_REGISTRY}/tfl-sas-sandbox:0.9.1"
+
+    monkeypatch.setenv("TFL_IMAGE_REGISTRY", "registry.cn-hangzhou.aliyuncs.com/demo/")
+    custom_refs = prebuilt_image_candidates("tfl-r-sandbox")
+    assert custom_refs[0] == "registry.cn-hangzhou.aliyuncs.com/demo/tfl-r-sandbox:4.5.2"
+    assert f"{DEFAULT_IMAGE_REGISTRY}/tfl-r-sandbox:4.5.2" in custom_refs
+
+    assert prebuilt_image_candidates("my-custom-r-image:1.0") == []
+
+
+def test_image_info_falls_back_to_local_prebuilt_ref_without_pull(tmp_path, monkeypatch):
+    root = create_demo(tmp_path / "study")
+    project = Project(root)
+    monkeypatch.delenv("TFL_IMAGE_REGISTRY", raising=False)
+    monkeypatch.setattr("harness.runner.shutil.which", lambda name: "/usr/bin/docker")
+    monkeypatch.setattr("harness.runner._resolve_local_image_id", lambda img: None)
+
+    expected_ref = f"{DEFAULT_IMAGE_REGISTRY}/tfl-r-sandbox:4.5.2"
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[:3] == ["docker", "image", "inspect"] and cmd[3] == expected_ref:
+            payload = json.dumps([{"Id": "sha256:prebuilt123", "RepoDigests": [f"{expected_ref}@sha256:abc"]}])
+            return subprocess.CompletedProcess(cmd, 0, stdout=payload, stderr="")
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="No such image")
+
+    monkeypatch.setattr("harness.runner.subprocess.run", fake_run)
+    info = image_info(project, language="r")
+    assert info["id"] == "sha256:prebuilt123"
+    assert all(cmd[:2] != ["docker", "pull"] for cmd in calls)
+
+
+def test_image_info_missing_message_recommends_pull_and_build(tmp_path, monkeypatch):
+    root = create_demo(tmp_path / "study")
+    project = Project(root)
+    monkeypatch.setattr("harness.runner.shutil.which", lambda name: "/usr/bin/docker")
+    monkeypatch.setattr("harness.runner._resolve_local_image_id", lambda img: None)
+    monkeypatch.setattr(
+        "harness.runner.subprocess.run",
+        lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 1, stdout="", stderr="No such image"),
+    )
+    with pytest.raises(HarnessError) as exc_info:
+        image_info(project, language="sas")
+    assert exc_info.value.code == "SANDBOX_UNAVAILABLE"
+    assert "sandboxes.py pull" in exc_info.value.message
+    assert "docker build" in exc_info.value.message
+
+
+def test_sandboxes_cli_pull_skip_and_tag(monkeypatch):
+    monkeypatch.setattr(sandboxes, "_docker_available", lambda: ("/usr/bin/docker", True))
+    monkeypatch.setattr(sandboxes, "_find_local_sandbox", lambda cli, key: "tfl-r-sandbox" if key == "r" else None)
+
+    executed: list[list[str]] = []
+
+    def fake_run(cmd):
+        executed.append(cmd)
+        return 0
+
+    monkeypatch.setattr(sandboxes, "_run_streaming", fake_run)
+    rc = sandboxes.cmd_pull(SimpleNamespace(only="all", registry="mirror.example.com/org", force=False, fallback_build=False))
+    assert rc == 0
+    assert executed == [
+        ["/usr/bin/docker", "pull", "mirror.example.com/org/tfl-sas-sandbox:0.9.1"],
+        ["/usr/bin/docker", "tag", "mirror.example.com/org/tfl-sas-sandbox:0.9.1", "tfl-sas-sandbox:0.9.1"],
+    ]
+
+
+def test_sandboxes_cli_pull_fallback_build(monkeypatch):
+    monkeypatch.setattr(sandboxes, "_docker_available", lambda: ("/usr/bin/docker", True))
+    monkeypatch.setattr(sandboxes, "_find_local_sandbox", lambda cli, key: None)
+    monkeypatch.setattr(sandboxes, "_run_streaming", lambda cmd: 1)
+    built: list[str] = []
+    monkeypatch.setattr(sandboxes, "_build_one", lambda cli, key: (built.append(key), True)[1])
+
+    rc = sandboxes.cmd_pull(SimpleNamespace(only="r", registry=None, force=False, fallback_build=True))
+    assert rc == 0
+    assert built == ["r"]
+
+
+def test_sandboxes_cli_load_auto_tags(tmp_path, monkeypatch):
+    archive = tmp_path / "sandboxes.tar"
+    archive.write_bytes(b"fake")
+    monkeypatch.setattr(sandboxes, "_docker_available", lambda: ("/usr/bin/docker", True))
+    monkeypatch.setattr(sandboxes, "_inspect_local", lambda cli, ref: False)
+    monkeypatch.setattr(sandboxes, "_find_local_sandbox", lambda cli, key: None)
+
+    stdout = (
+        "Loaded image: ghcr.io/allensrj/tfl-r-sandbox:4.5.2\n"
+        "Loaded image: ghcr.io/allensrj/tfl-sas-sandbox:0.9.1\n"
+    )
+    monkeypatch.setattr(
+        sandboxes.subprocess,
+        "run",
+        lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr=""),
+    )
+    tagged: list[list[str]] = []
+    monkeypatch.setattr(sandboxes, "_run_streaming", lambda cmd: (tagged.append(cmd), 0)[1])
+
+    assert sandboxes.cmd_load(SimpleNamespace(archive=str(archive))) == 0
+    assert ["/usr/bin/docker", "tag", "ghcr.io/allensrj/tfl-r-sandbox:4.5.2", "tfl-r-sandbox"] in tagged
+    assert ["/usr/bin/docker", "tag", "ghcr.io/allensrj/tfl-sas-sandbox:0.9.1", "tfl-sas-sandbox:0.9.1"] in tagged
+
+
+def test_sandboxes_cli_doctor_json(monkeypatch, capsys):
+    monkeypatch.setattr(sandboxes, "_docker_available", lambda: ("/usr/bin/docker", False))
+    rc = sandboxes.cmd_doctor(SimpleNamespace(json=True, strict=False))
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["python_ok"] is True
+    assert data["deps_ok"] is True
+    assert data["ready_for_stages_1_to_3"] is True
+    assert data["ready_for_execution"] is False
+
+    rc_strict = sandboxes.cmd_doctor(SimpleNamespace(json=False, strict=True))
+    assert rc_strict == 1

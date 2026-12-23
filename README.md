@@ -9,6 +9,7 @@
 [![R Sandbox](https://img.shields.io/badge/R_Sandbox-4.5.2-276DC3.svg)](sandbox/Dockerfile)
 [![OpenSAS](https://img.shields.io/badge/OpenSAS-0.9.1-006699.svg)](sandbox/sas/Dockerfile)
 [![CDISC ARS](https://img.shields.io/badge/CDISC_ARS-v1.0-2E7D32.svg)](#how-it-works)
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/allensrj/tfl-agent-harness?quickstart=1)
 
 > [!IMPORTANT]
 > **Regulatory & Intended-Use Disclaimer**: `tfl-agent-harness` is an open-source engineering harness for automated draft TFL programming and structured pre-checks. It is **not** a 21 CFR Part 11 or GxP-validated computerized system. `AUTO_VALIDATED`, `DRAFT_COMPLETE`, and R/SAS agreement verify deterministic structure, formatting, and declared rules only — they do **not** replace independent statistical QC, medical/statistical review, or formal regulatory approval.
@@ -49,78 +50,85 @@ All screenshots below are rendered directly from a completed public **CDISC Pilo
 
 ## Prerequisites & Downloads
 
-Install the required host tools before setting up the repository. **You do not need to install R or commercial SAS locally** — both run inside reproducible Docker containers built in one command.
+Install the required host tools before setting up locally — or skip local setup completely with **[GitHub Codespaces](#one-click-environment-bootstrap)**. **You do not need to install R or commercial SAS locally**, and prebuilt multi-arch Docker sandboxes avoid slow/flaky local builds.
 
 | Component | Required? | Download / Official Guide | Role |
 | :--- | :---: | :--- | :--- |
-| **Python 3.11+** | **Yes** | [python.org/downloads](https://www.python.org/downloads/) | Runs the deterministic Core, MCP server, and CLI |
-| **`uv`** (recommended) | Recommended | [docs.astral.sh/uv](https://docs.astral.sh/uv/getting-started/installation/) | Fast, lockfile-pinned `.venv` setup via `uv.lock` (`setup.sh` / `setup.bat` fall back to `pip` if absent) |
-| **Docker Desktop / Engine** | **Yes** (for execution) | [docs.docker.com/get-docker](https://docs.docker.com/get-docker/) | Runs untrusted R & SAS code in `--network=none` sandboxes (on Windows, use Docker Desktop with the WSL 2 backend) |
-| **R Sandbox Image** (`tfl-r-sandbox`) | For R | Built locally via `docker build -t tfl-r-sandbox sandbox/` | `rocker/r-ver:4.5.2` + pinned P3M CRAN snapshot (`2026-01-26`) |
-| **OpenSAS Sandbox Image** (`tfl-sas-sandbox:0.9.1`) | For SAS | Built locally via `docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/` | Downloads & SHA-256 verifies [`kirha-ai/opensas v0.9.1`](https://github.com/kirha-ai/opensas/releases/tag/v0.9.1) (`amd64`/`arm64`) |
+| **`uv`** (recommended) | Recommended | [docs.astral.sh/uv](https://docs.astral.sh/uv/getting-started/installation/) | Auto-installs **Python 3.11+** and lockfile-pinned `.venv` via `uv.lock` (`install.ps1` installs `uv` automatically; `setup.sh` / `setup.bat` fall back to `pip` if absent) |
+| **Python 3.11+** | Auto via `uv` | [python.org/downloads](https://www.python.org/downloads/) | Runs the deterministic Core, MCP server, and CLI (only install manually if skipping `uv`) |
+| **Docker Desktop / Engine** | Stages 4–5 | [docs.docker.com/get-docker](https://docs.docker.com/get-docker/) | Runs untrusted R & SAS code in `--network=none` sandboxes (Windows: Docker Desktop with WSL 2 backend; **Stages 1–3 work without Docker**) |
+| **R Sandbox Image** (`tfl-r-sandbox`) | For R | Prebuilt: `ghcr.io/allensrj/tfl-r-sandbox:4.5.2` (pulled via `scripts/sandboxes.py pull`) | `rocker/r-ver:4.5.2` + pinned P3M CRAN snapshot (`2026-01-26`), `amd64`/`arm64` |
+| **OpenSAS Sandbox Image** (`tfl-sas-sandbox:0.9.1`) | For SAS | Prebuilt: `ghcr.io/allensrj/tfl-sas-sandbox:0.9.1` (pulled via `scripts/sandboxes.py pull`) | SHA-256 verified [`kirha-ai/opensas v0.9.1`](https://github.com/kirha-ai/opensas/releases/tag/v0.9.1), `amd64`/`arm64` |
 | **Node.js 20+** | Optional | [nodejs.org](https://nodejs.org/) | Only needed for Pi 1.4+ extension & JS smoke tests |
 | **Coding Agent Host** | **Yes** | Any of the [12+ supported hosts](#supported-coding-agents) | Provides LLM reasoning, coding, and iterative repair |
 
 ### One-Click Environment Bootstrap
 
-```bash
-# 1. Install uv (optional but recommended for exact lockfile reproducibility)
-curl -LsSf https://astral.sh/uv/install.sh | sh
+#### Option 1 — Zero-Install Cloud Tryout (GitHub Codespaces)
 
-# 2. Clone the repository & create .venv with all Python packages
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/allensrj/tfl-agent-harness?quickstart=1)
+
+Click the badge to launch a browser environment (60 free hrs/month on personal GitHub accounts) with **Python 3.13, `uv`, Docker-in-Docker, Node.js 22, and both sandboxes pre-configured** via [`.devcontainer/`](.devcontainer/). No WSL 2 or local Docker setup required — the local CDISC ARS review UI works through automatic port forwarding.
+
+#### Option 2 — macOS / Linux (One Command)
+
+```bash
 git clone https://github.com/allensrj/tfl-agent-harness.git
 cd tfl-agent-harness
-./scripts/setup.sh
+./scripts/setup.sh --pull-images            # Add --mirror cn for China PyPI/Python mirrors
+```
 
-# 3. Build the R and OpenSAS Docker sandboxes (requires Docker running)
-docker build -t tfl-r-sandbox sandbox/
-docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/
+*(If `uv` is absent, install it first with `curl -LsSf https://astral.sh/uv/install.sh | sh`, or let `setup.sh` fall back to system Python + `pip`.)*
+
+#### Option 3 — Windows (One-Command PowerShell)
+
+No need to preinstall Python or `uv` — `install.ps1` automatically installs `uv`, downloads Python 3.11+ into `.venv`, pulls the prebuilt R & OpenSAS sandboxes (when Docker Desktop is running), and runs `doctor` diagnostics:
+
+```powershell
+git clone https://github.com/allensrj/tfl-agent-harness.git
+cd tfl-agent-harness
+.\scripts\install.ps1                       # Add -Mirror cn for China PyPI/Python mirrors
 ```
 
 <details>
-<summary><b>Windows (CMD / PowerShell)</b></summary>
+<summary><b>Windows CMD / Git Bash</b></summary>
 
-Ensure **Python 3.11+** (`py -3` or `python` on `PATH`) and **Docker Desktop** (with the WSL 2 backend) are installed and running. Git Bash users can also run `./scripts/setup.sh` and `./start.sh` directly.
-
-**Command Prompt (CMD)**
+**Command Prompt (CMD)** *(uses `uv` if installed, otherwise falls back to `py -3` / `python` + `pip`)*:
 
 ```bat
-:: 1. Clone and create .venv (uses uv if installed, otherwise falls back to pip)
 git clone https://github.com/allensrj/tfl-agent-harness.git
 cd tfl-agent-harness
-scripts\setup.bat
-
-:: 2. Build the R and OpenSAS Docker sandboxes (requires Docker Desktop running)
-docker build -t tfl-r-sandbox sandbox/
-docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/
-
-:: 3. Prepare the example study
+scripts\setup.bat --pull-images
 start.bat opencode examples\demo1 --prepare-only
-
-:: 4. Run tests
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-**PowerShell**
+**Git Bash**: run `./scripts/setup.sh --pull-images` and `./start.sh opencode examples/demo1 --prepare-only`.
 
-```powershell
-# 1. (Optional) Install uv for exact lockfile reproducibility
-powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+</details>
 
-# 2. Clone and create .venv (uses uv if installed, otherwise falls back to pip)
-git clone https://github.com/allensrj/tfl-agent-harness.git
-cd tfl-agent-harness
-.\scripts\setup.bat
+<details>
+<summary><b>Custom Mirror Registry, Offline <code>.tar</code> Bundle, or Local <code>docker build</code></b></summary>
 
-# 3. Build the R and OpenSAS Docker sandboxes (requires Docker Desktop running)
-docker build -t tfl-r-sandbox sandbox/
-docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/
+```bash
+# Use a custom mirror registry (e.g. Aliyun ACR / corporate Harbor)
+./scripts/setup.sh --pull-images --registry <mirror-prefix>
+# Or set TFL_IMAGE_REGISTRY=<mirror-prefix> in your environment
 
-# 4. Prepare the example study
-.\start.bat opencode examples\demo1 --prepare-only
+# Export prebuilt images on a machine with fast network (for air-gapped/offline transfer)
+.venv/bin/python scripts/sandboxes.py save tfl-sandboxes.tar
 
-# 5. Run tests
-.\.venv\Scripts\python.exe -m pytest -q
+# Load offline archive on another machine (auto-tags to tfl-r-sandbox / tfl-sas-sandbox:0.9.1)
+.venv/bin/python scripts/sandboxes.py load tfl-sandboxes.tar
+
+# Fallback: build locally from Dockerfiles (only needed when customizing R/SAS packages)
+.venv/bin/python scripts/sandboxes.py build
+# Equivalent raw commands:
+# docker build -t tfl-r-sandbox sandbox/
+# docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/
+
+# Check environment status at any time (Stages 1-3 vs Stages 4-5)
+.venv/bin/python scripts/sandboxes.py doctor
 ```
 
 </details>
@@ -189,6 +197,9 @@ All Python dependencies are declared in [`pyproject.toml`](pyproject.toml) and p
 Then open `examples/demo1` in your Coding Agent and prompt:
 
 > *"Read `tfl-workflow` skill (or `AGENT_README.md`) and check the current study status."*
+
+> [!TIP]
+> **Stages 1–3 require Python only (no Docker needed).** You can preprocess `examples/demo1`, draft `shell_annotation`, and try the local browser CDISC ARS review UI immediately; Docker is only required when executing R/SAS code in Stages 4–5.
 
 A typical study follows 5 deterministic stages:
 1. **Init & Preprocess** (`tfl_project`, `tfl_preprocess`) — freezes `data/`, `tracker/`, `define/`, `shell/` with SHA-256 hashes and generates `input_quality.html`.
@@ -259,8 +270,9 @@ The in-process zero-dependency MCP server (`harness/mcp_server.py` / `tfl-mcp`) 
 | `R/` & `SAS/` | Auto-preloaded sandbox helper libraries (`R/tfl_io.R`, `SAS/tfl_macros.sas`, `SAS/bootstrap.sas`) |
 | `sandbox/` | Reproducible Dockerfiles for R (`tfl-r-sandbox`) and OpenSAS (`tfl-sas-sandbox:0.9.1`) |
 | `references/` | R and OpenSAS 0.9.1 programming guides and table templates |
+| `.devcontainer/` | GitHub Codespaces / DevContainer configuration (zero-install cloud tryout) |
 | `start.sh` & `start.bat` | Unified cross-platform study launcher (macOS / Linux / Windows CMD, PowerShell, and Git Bash) |
-| `scripts/` | `setup.sh`, `setup.bat`, `create_demo.py`, `manage_snapshots.py`, `extend_attempts.py`, `smoke_*.py` |
+| `scripts/` | `install.ps1`, `sandboxes.py`, `setup.sh`, `setup.bat`, `create_demo.py`, `manage_snapshots.py`, `extend_attempts.py`, `smoke_*.py` |
 | `examples/demo1/` | Public CDISC Pilot 01 starter study |
 | `docs/` | Detailed validation contract (`VALIDATION_CONTRACT.md`), migration notes (`MIGRATION.md`), and showcase assets (`assets/`) |
 | `tests/` | Python unit/MCP/adapter/Docker tests (`620 passed`) and Node.js Pi smoke tests |

@@ -13,7 +13,7 @@ from statistics import median
 from pathlib import Path
 
 from .common import HarnessError, atomic_json, file_hash, read_json
-from .project import HARNESS_ROOT, Project
+from .project import HARNESS_ROOT, Project, prebuilt_image_candidates
 
 _ISO_DATE = r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?"
 _ISO_DATE_RE = re.compile(_ISO_DATE)
@@ -71,11 +71,7 @@ def _resolve_local_image_id(image: str) -> str | None:
     return None
 
 
-def image_info(project: Project, *, language="r") -> dict:
-    if shutil.which("docker") is None:
-        raise HarnessError("SANDBOX_UNAVAILABLE", "没有 docker CLI。请启动 Docker 并构建 sandbox 镜像。")
-    image = project.config["execution"]["sas_image" if language == "sas" else "image"]
-    context = "sandbox/sas" if language == "sas" else "sandbox"
+def _inspect_local_image(image: str) -> tuple[subprocess.CompletedProcess[str] | None, str]:
     try:
         p = subprocess.run(["docker", "image", "inspect", image], capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -87,9 +83,34 @@ def image_info(project: Project, *, language="r") -> dict:
                 p = subprocess.run(["docker", "image", "inspect", resolved_id], capture_output=True, text=True, timeout=20)
             except (OSError, subprocess.TimeoutExpired) as e:
                 raise HarnessError("SANDBOX_UNAVAILABLE", f"Docker 镜像预检失败：{e}") from e
+    return p, image
+
+
+def image_info(project: Project, *, language="r") -> dict:
+    if shutil.which("docker") is None:
+        raise HarnessError("SANDBOX_UNAVAILABLE", "没有 docker CLI。请启动 Docker 并运行 scripts/sandboxes.py pull（或构建 sandbox 镜像）。")
+    image = project.config["execution"]["sas_image" if language == "sas" else "image"]
+    context = "sandbox/sas" if language == "sas" else "sandbox"
+    candidates = prebuilt_image_candidates(image)
+    p, _matched = _inspect_local_image(image)
     if p.returncode:
-        raise HarnessError("SANDBOX_UNAVAILABLE", f"Docker 或镜像 {image} 不可用。请在 harness 目录执行 docker build -t {image} {context}/。",
-                           detail=p.stderr[-500:])
+        for candidate in candidates:
+            cand_p, _ = _inspect_local_image(candidate)
+            if cand_p.returncode == 0:
+                p = cand_p
+                break
+    if p.returncode:
+        if candidates:
+            ref = candidates[0]
+            hint = (
+                f"Docker 或镜像 {image} 不可用。推荐先拉取预构建镜像："
+                f"在 harness 目录执行 python scripts/sandboxes.py pull --only {language}"
+                f"（或 docker pull {ref} && docker tag {ref} {image}）；"
+                f"如需本地构建，可执行 docker build -t {image} {context}/。"
+            )
+        else:
+            hint = f"Docker 或镜像 {image} 不可用。请在 harness 目录执行 docker build -t {image} {context}/。"
+        raise HarnessError("SANDBOX_UNAVAILABLE", hint, detail=p.stderr[-500:])
     info = json.loads(p.stdout)[0]
     result = {"id": info["Id"], "repo_digests": info.get("RepoDigests", [])}
     if language == "r":

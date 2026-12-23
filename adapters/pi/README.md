@@ -5,8 +5,10 @@ Pi 适配器保留在仓库根目录（`.pi/extensions/tfl.ts`、`.pi/support/*.
 ## 快速使用
 
 ```bash
-./scripts/setup.sh
+./scripts/setup.sh --pull-images
+# Windows PowerShell: .\scripts\install.ps1
 ./start.sh pi /path/to/your-study
+# Windows CMD: start.bat pi C:\path\to\your-study
 ```
 
 ## 增强特性（基于统一 Core）

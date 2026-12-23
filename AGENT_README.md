@@ -22,21 +22,20 @@
 Before running any study, verify prerequisites in order from the repository root:
 
 ```bash
-# 1. Check required binaries
-python3 --version          # requires >= 3.11
-uv --version               # recommended (setup.sh falls back to pip if absent)
-docker info --format '{{.ServerVersion}}'
+# macOS / Linux (one command: installs .venv, pulls prebuilt GHCR sandboxes, runs doctor)
+./scripts/setup.sh --pull-images            # add --mirror cn for China PyPI/Python mirrors
 
-# 2. Install Python dependencies into .venv (locked via uv.lock)
-./scripts/setup.sh          # Windows CMD: scripts\setup.bat
+# Windows PowerShell (auto-installs uv + Python 3.11+ + .venv + pulls images + runs doctor)
+.\scripts\install.ps1                       # add -Mirror cn for China mirrors
 
-# 3. Build execution sandbox images (no local R or commercial SAS needed)
-docker build -t tfl-r-sandbox sandbox/
-docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # required for SAS
+# Manual sandbox management & diagnostics (cross-platform)
+.venv/bin/python scripts/sandboxes.py pull  # or --registry <mirror-prefix> / load <archive.tar>
+.venv/bin/python scripts/sandboxes.py doctor
+.venv/bin/python -m pytest -q               # Windows: .venv\Scripts\python.exe -m pytest -q
 
-# 4. Verify installed images and core unit tests
-docker image ls | grep -E "tfl-r-sandbox|tfl-sas-sandbox"
-.venv/bin/python -m pytest -q   # Windows: .venv\Scripts\python.exe -m pytest -q
+# Fallback local image build (only needed when customizing R/SAS packages)
+.venv/bin/python scripts/sandboxes.py build
+# Equivalent: docker build -t tfl-r-sandbox sandbox/ && docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/
 ```
 
 Notes:
@@ -150,4 +149,4 @@ Read `skills/tfl-workflow/SKILL.md` for full clinical SOP details. Always execut
 | `SAS_INVALID_ARGUMENT` / `SAS_DATA_STEP_ERROR` | Engine `NOTE:` error during OpenSAS run | Read the sanitized `causes` / `message` (e.g. `Invalid argument to function INPUT`) and fix types/`strip()` |
 | `TFL_INVALID_COUNT` / `TFL_INVALID_EVENT_COUNT` | Invalid count passed to `%tfl_fmt_npct*` | Check `out=<col>` and `reason=<tag>` (`missing_n`, `negative_or_nonint_n`, `nonint_dn`, `n_exceeds_dn`, etc.) |
 | `ATTEMPT_BUDGET_EXHAUSTED` | Max attempts reached for `(tfl_id, language)` | Stop submitting that pair, report `operator_script`/`operator_args` to human, continue other tables |
-| `SANDBOX_UNAVAILABLE` | Docker daemon or image missing | Ask user to start Docker and run `docker build -t tfl-r-sandbox sandbox/` (or `sandbox/sas/`) |
+| `SANDBOX_UNAVAILABLE` | Docker daemon or image missing | Ask user to start Docker and run `python scripts/sandboxes.py pull` (fallback: `docker build -t tfl-r-sandbox sandbox/` or `sandbox/sas/`) |

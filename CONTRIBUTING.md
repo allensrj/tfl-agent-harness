@@ -5,12 +5,12 @@ Thank you for considering contributing to **tfl-agent-harness**! By submitting a
 ## Development Setup
 
 ```bash
-# 1. Install Python dependencies (Python 3.11+, uv recommended)
-./scripts/setup.sh
+# 1. Install Python dependencies and pull prebuilt sandboxes (uv recommended)
+./scripts/setup.sh --pull-images
 
-# 2. Optional: build execution sandboxes for Docker integration tests
-docker build -t tfl-r-sandbox sandbox/
-docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/
+# 2. Optional: build execution sandboxes locally (when modifying sandbox/ Dockerfiles)
+.venv/bin/python scripts/sandboxes.py build
+# Or: docker build -t tfl-r-sandbox sandbox/ && docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/
 ```
 
 ## Running Tests
@@ -34,7 +34,7 @@ TFL_TEST_DOCKER=1 .venv/bin/python -m pytest -q tests/test_qc_docker.py
 4. **Update Docs & Tests Together**:
    - If you add, remove, or rename an MCP tool in `harness/mcp_server.py`, update the tool tables in **both** `README.md` (`## Unified MCP Toolset`) and `README.zh-CN.md` (`## 统一 MCP 工具集`) — verified automatically by `tests/test_mcp_server.py`.
    - Include focused regression tests for every bug fix or new validation guard.
-5. **Shell Scripts & Formatting**: Validate shell edits with `bash -n start.sh scripts/setup.sh`.
+5. **Shell Scripts & Formatting**: Validate shell edits with `bash -n start.sh scripts/setup.sh .devcontainer/post-create.sh`.
 
 ## Pull Request Checklist
 

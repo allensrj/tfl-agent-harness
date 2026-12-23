@@ -4,6 +4,12 @@ All notable changes to `tfl-agent-harness` are documented in this file.
 
 ## Unreleased (post-`v1.0.0` hardening)
 
+- **Onboarding & Prebuilt Sandboxes**
+  - Added GitHub Actions workflow (`.github/workflows/publish-sandboxes.yml`) to build and publish multi-arch (`linux/amd64`, `linux/arm64`) prebuilt R (`4.5.2`) and OpenSAS (`0.9.1`) sandbox images to GHCR.
+  - Added `harness.project.prebuilt_image_candidates()` and local prebuilt-tag fallback in `image_info()` / `doctor()` (zero network calls inside runtime checks).
+  - Added cross-platform `scripts/sandboxes.py` CLI (`pull`, `build`, `save`, `load`, `doctor`) supporting custom mirror registries (`--registry` / `TFL_IMAGE_REGISTRY`), offline `.tar` bundles, and Stage 1–3 vs 4–5 diagnostics.
+  - Added pure-ASCII Windows one-command installer `scripts/install.ps1` (auto-installs `uv` + Python 3.11+ + `.venv`, supports `-Mirror cn`, pulls prebuilt images, runs `doctor`) and upgraded `scripts/setup.sh` / `scripts/setup.bat` with `--mirror cn`, `--pull-images`, `--build-images`, and `--registry`.
+  - Added `.devcontainer/devcontainer.json` and `.devcontainer/post-create.sh` for zero-install GitHub Codespaces tryouts.
 - **Release & Documentation**
   - Added Apache-2.0 `LICENSE`, `NOTICE`, `SECURITY.md`, `CONTRIBUTING.md`, and GitHub Actions CI (`.github/workflows/ci.yml`).
   - Added bilingual flagship READMEs (`README.md` English + `README.zh-CN.md` Chinese), agent-facing guides (`AGENT_README.md` + `llms.txt`), CDISC Pilot 01 showcase screenshots (`docs/assets/`), and modularized validation docs (`docs/VALIDATION_CONTRACT.md`, `docs/MIGRATION.md`).
