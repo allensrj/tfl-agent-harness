@@ -242,3 +242,51 @@ def test_dsh_desktop_mcp_manager_sync_preserves_js_tags_and_guards_conflicts(tmp
     )
     with pytest.raises(ValueError, match="其他 MCP 服务"):
         prepare_for_agent("dsh", study_a, dsh_desktop_patch=desktop_patch)
+
+
+def test_windows_batch_scripts_and_launcher_compat(tmp_path, monkeypatch):
+    from harness import launcher
+
+    start_bat = HARNESS_ROOT / "start.bat"
+    setup_bat = HARNESS_ROOT / "scripts" / "setup.bat"
+    assert start_bat.is_file()
+    assert setup_bat.is_file()
+
+    start_text = start_bat.read_text(encoding="ascii")
+    setup_text = setup_bat.read_text(encoding="ascii")
+    assert "harness.launcher" in start_text
+    assert ".venv\\Scripts\\python.exe" in start_text
+    assert "uv sync --frozen" in setup_text
+    assert 'install -e ".[dev]"' in setup_text
+
+    # Proxy launcher.os instead of mutating stdlib os.name so pathlib.Path stays PosixPath on macOS/Linux.
+    from types import SimpleNamespace
+
+    fake_os = SimpleNamespace(
+        name="nt",
+        environ={**os.environ, "LOCALAPPDATA": str(tmp_path / "LocalAppData")},
+        defpath=os.defpath,
+    )
+    spaced_study = tmp_path / "My Study"
+    spaced_study.mkdir()
+    study = create_demo(tmp_path / "oc_study")
+    monkeypatch.setattr(launcher, "os", fake_os)
+    monkeypatch.setattr(launcher, "_harness_python", lambda: r"C:\My Harness\.venv\Scripts\python.exe")
+    cmd = launcher._guard_command("claude-code", study=spaced_study)
+    assert cmd.startswith('"C:\\My Harness\\.venv\\Scripts\\python.exe"')
+    assert "'" not in cmd
+    assert str(spaced_study) in cmd
+
+    # OpenCode permission globs must use forward slashes and include LOCALAPPDATA tool-output on Windows
+    local_app = tmp_path / "LocalAppData"
+    info = launcher.prepare_for_agent("opencode", study)
+    oc_cfg = json.loads(Path(info["project_mcp_json"]).read_text(encoding="utf-8"))
+    ext_rules = oc_cfg["permission"]["external_directory"]
+    read_rules = oc_cfg["permission"]["read"]
+    expected_out = (str(local_app / "opencode" / "tool-output").replace("\\", "/")) + "/**"
+    assert ext_rules.get(expected_out) == "allow"
+    assert read_rules.get(expected_out) == "allow"
+    for rule_map in (ext_rules, read_rules):
+        for pat in rule_map:
+            if pat.endswith("/**"):
+                assert "\\" not in pat

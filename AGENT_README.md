@@ -28,7 +28,7 @@ uv --version               # recommended (setup.sh falls back to pip if absent)
 docker info --format '{{.ServerVersion}}'
 
 # 2. Install Python dependencies into .venv (locked via uv.lock)
-./scripts/setup.sh
+./scripts/setup.sh          # Windows CMD: scripts\setup.bat
 
 # 3. Build execution sandbox images (no local R or commercial SAS needed)
 docker build -t tfl-r-sandbox sandbox/
@@ -36,7 +36,7 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/   # required for SAS
 
 # 4. Verify installed images and core unit tests
 docker image ls | grep -E "tfl-r-sandbox|tfl-sas-sandbox"
-.venv/bin/python -m pytest -q
+.venv/bin/python -m pytest -q   # Windows: .venv\Scripts\python.exe -m pytest -q
 ```
 
 Notes:
@@ -52,6 +52,8 @@ Prepare a target study directory containing the 4 read-only input folders (`data
 
 ```bash
 ./start.sh <agent> /absolute/path/to/study --prepare-only
+# Windows CMD:        start.bat <agent> C:\path\to\study --prepare-only
+# Windows PowerShell: .\start.bat <agent> C:\path\to\study --prepare-only
 ```
 
 Supported `<agent>` identifiers:

@@ -78,6 +78,28 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/
 ```
 
 <details>
+<summary><b>Windows（CMD / PowerShell）</b></summary>
+
+```bat
+:: 1. 克隆仓库并创建 .venv（已装 uv 时自动使用，否则回退到 pip）
+git clone https://github.com/allensrj/tfl-agent-harness.git
+cd tfl-agent-harness
+scripts\setup.bat
+
+:: 2. 构建 R 与 OpenSAS 沙箱镜像（需提前启动 Docker Desktop）
+docker build -t tfl-r-sandbox sandbox/
+docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/
+
+:: 3. 准备样例研究（PowerShell 中请改为 .\start.bat ...）
+start.bat opencode examples\demo1 --prepare-only
+
+:: 4. 运行测试
+.venv\Scripts\python.exe -m pytest -q
+```
+
+</details>
+
+<details>
 <summary><b>不使用 <code>uv</code>，直接用原生 <code>pip</code> 安装</b></summary>
 
 当未安装 `uv` 时，`./scripts/setup.sh` 会自动回退到 `pip`；也可以手动执行：
@@ -118,6 +140,8 @@ python3 -m venv .venv
 
 ```bash
 # 为你的 Coding Agent 准备自带的公开样例研究（可将 opencode 替换为 claude-code / codex / pi 等）
+# Windows CMD: start.bat opencode examples\demo1 --prepare-only
+# Windows PowerShell: .\start.bat opencode examples\demo1 --prepare-only
 ./start.sh opencode examples/demo1 --prepare-only
 
 # 运行测试确认环境正常

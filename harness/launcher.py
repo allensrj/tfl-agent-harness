@@ -210,7 +210,7 @@ def _guard_command(host: str, *, study: Path | None = None, auto_study: bool = F
         argv.append("--auto-study")
     elif study is not None:
         argv.extend(["--study", str(study)])
-    return shlex.join(argv)
+    return subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
 
 
 def _mcp_server_entry(
@@ -854,19 +854,25 @@ def prepare_for_agent(
             candidate = str(Path(xdg_data).expanduser() / "opencode" / "tool-output")
             if candidate not in tool_output_dirs:
                 tool_output_dirs.append(candidate)
+        if os.name == "nt":
+            local_app_data = os.environ.get("LOCALAPPDATA")
+            if local_app_data:
+                candidate = str(Path(local_app_data) / "opencode" / "tool-output")
+                if candidate not in tool_output_dirs:
+                    tool_output_dirs.append(candidate)
         ext_dir = perm_section.get("external_directory")
         ext_rules = dict(ext_dir) if isinstance(ext_dir, dict) else {"*": "deny"}
         ext_rules["*"] = "deny"
         for out_dir in tool_output_dirs:
-            ext_rules[out_dir + "/**"] = "allow"
+            ext_rules[out_dir.replace("\\", "/") + "/**"] = "allow"
         perm_section["external_directory"] = ext_rules
         reads = perm_section.get("read", {})
         reads = dict(reads) if isinstance(reads, dict) else {"*": reads}
         for out_dir in tool_output_dirs:
-            reads[out_dir + "/**"] = "allow"
+            reads[out_dir.replace("\\", "/") + "/**"] = "allow"
         for folder in {study / "data", project.paths["data"], project.state}:
             for prefix in [str(folder), *([str(folder.relative_to(study))] if folder.is_relative_to(study) else [])]:
-                reads[prefix + "/**"] = "deny"
+                reads[prefix.replace("\\", "/") + "/**"] = "deny"
         perm_section["read"] = reads
         perm_section["edit"] = {"*": "deny", "work/R/**": "allow", "work/SAS/**": "allow"}
         _atomic_write_text(opencode_json, json.dumps(existing, ensure_ascii=False, indent=2) + "\n")

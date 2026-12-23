@@ -78,6 +78,28 @@ docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/
 ```
 
 <details>
+<summary><b>Windows (CMD / PowerShell)</b></summary>
+
+```bat
+:: 1. Clone and create .venv (uses uv if installed, otherwise falls back to pip)
+git clone https://github.com/allensrj/tfl-agent-harness.git
+cd tfl-agent-harness
+scripts\setup.bat
+
+:: 2. Build the R and OpenSAS Docker sandboxes (requires Docker Desktop running)
+docker build -t tfl-r-sandbox sandbox/
+docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/
+
+:: 3. Prepare the example study (in PowerShell use .\start.bat ...)
+start.bat opencode examples\demo1 --prepare-only
+
+:: 4. Run tests
+.venv\Scripts\python.exe -m pytest -q
+```
+
+</details>
+
+<details>
 <summary><b>Plain <code>pip</code> installation (without <code>uv</code>)</b></summary>
 
 `./scripts/setup.sh` automatically falls back to `pip` when `uv` is not installed. You can also run it directly:
@@ -119,6 +141,8 @@ All Python dependencies are declared in [`pyproject.toml`](pyproject.toml) and p
 ```bash
 # Prepare the included public CDISC Pilot 01 example study for your agent
 # Replace <agent> with opencode, claude-code, codex, pi, cursor, gemini-cli, etc.
+# On Windows CMD: start.bat opencode examples\demo1 --prepare-only
+# On Windows PowerShell: .\start.bat opencode examples\demo1 --prepare-only
 ./start.sh opencode examples/demo1 --prepare-only
 
 # Verify the test suite passes
