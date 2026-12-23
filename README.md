@@ -68,7 +68,7 @@ Install the required host tools before setting up the repository. **You do not n
 curl -LsSf https://astral.sh/uv/install.sh | sh
 
 # 2. Clone the repository & create .venv with all Python packages
-git clone https://github.com/<your-org>/tfl-agent-harness.git
+git clone https://github.com/allensrj/tfl-agent-harness.git
 cd tfl-agent-harness
 ./scripts/setup.sh
 

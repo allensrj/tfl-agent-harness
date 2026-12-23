@@ -68,7 +68,7 @@
 curl -LsSf https://astral.sh/uv/install.sh | sh
 
 # 2. 克隆仓库并一键创建 .venv、安装全部 Python 依赖
-git clone https://github.com/<your-org>/tfl-agent-harness.git
+git clone https://github.com/allensrj/tfl-agent-harness.git
 cd tfl-agent-harness
 ./scripts/setup.sh
 

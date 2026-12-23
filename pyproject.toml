@@ -37,9 +37,9 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/<your-org>/tfl-agent-harness"
-Repository = "https://github.com/<your-org>/tfl-agent-harness"
-Issues = "https://github.com/<your-org>/tfl-agent-harness/issues"
+Homepage = "https://github.com/allensrj/tfl-agent-harness"
+Repository = "https://github.com/allensrj/tfl-agent-harness"
+Issues = "https://github.com/allensrj/tfl-agent-harness/issues"
 
 [project.scripts]
 tfl-harness = "harness.cli:main"
