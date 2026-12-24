@@ -110,7 +110,7 @@ description: 从 ADaM、Tracker、Define-XML 和 TFL Shell 生成经过自动化
 ## 4. 编写程序、沙箱提交与修复循环
 
 - **编程参考**：默认使用 R（`tfl_reference(language="r", tfl_id=...)` 或 `family="common"|"demography"|"safety"|"efficacy"`）；用户要求 SAS 时读取 `tfl_reference(language="sas", tfl_id=...)`。
-- **程序首部注释与铁律舍入（硬性门禁）**：所有 R/SAS 程序开头**必须**包含英文 ASCII Header 注释（`Program Name`、`Author: <Model Name> (tfl-agent-harness)`、`Create Date`、`Program Purpose`，以及详述数据集筛选变量、列分组/分母变量、行变量与定义的 `Implementation Notes`）；统计量呈现**严格遵守**下方「R 与 SAS 程序及展示标准」与任务契约中的 `rounding_rule`（不遵守 Shell 的小数位占位样式）。
+- **程序首部注释与铁律舍入（硬性门禁）**：所有 R/SAS 程序开头**必须**包含英文 ASCII Header 注释（`Program Name`、`Author: <Model Name> (https://github.com/allensrj/tfl-agent-harness)`、`Create Date`、`Program Purpose`，以及详述数据集筛选变量、列分组/分母变量、行变量与定义的 `Implementation Notes`）；统计量呈现**严格遵守**下方「R 与 SAS 程序及展示标准」与任务契约中的 `rounding_rule`（不遵守 Shell 的小数位占位样式）。
 - **草稿路径**：保存至 `work/R/<tfl_id>.R` 或 `work/SAS/<tfl_id>.sas`。
   - **R**：所有表默认通过 `tfl_submit_r(..., report_spec=...)` 渲染 PDF。Runner 自动加载 `R/tfl_io.R`，使用 `tfl_read_adam()` 读取数据并用 `tfl_export_xpt(final_df)` 导出展示表。统一渲染器生成左上角研究 ID、右上角 `Page X of Y`、右下角生成时间戳、表号／标题／人群三行标题，以及 Shell 多层跨列头。
   - **R 表内分节**：Shell 要求另起页续表（如 AESI 分类）时，在 `additional_reports` 为每一节填写 `id`、`xpt`、`title`（继承主节列和脚注）或完整的 `report_spec`。使用 `tfl_export_section_xpt(section_df, filename)` 将各节 XPT 写入主 XPT 同一目录，文件名须与 `xpt` 一致。各节使用相同的列名和类型，Harness 验收后发布一份 PDF 和一份带 `RPTID` 的 XPT。
@@ -146,7 +146,7 @@ description: 从 ADaM、Tracker、Define-XML 和 TFL Shell 生成经过自动化
 
 ### R 与 SAS 程序及展示标准
 
-R/SAS 程序首部使用任务契约 `program_header` 的英文 ASCII 注释，填入实际文件名、生成模型及 `(tfl-agent-harness)`、创建日期、表目的和人群。Implementation Notes 记录输入、筛选及连接键，治疗组、Overall 与分母来源，行变量及统计定义，以及舍入与 PDF/XPT 导出。宿主未提供模型名时填写当前模型名。
+R/SAS 程序首部使用任务契约 `program_header` 的英文 ASCII 注释，填入实际文件名、生成模型及 `(https://github.com/allensrj/tfl-agent-harness)`、创建日期、表目的和人群。Implementation Notes 记录输入、筛选及连接键，治疗组、Overall 与分母来源，行变量及统计定义，以及舍入与 PDF/XPT 导出。宿主未提供模型名时填写当前模型名。
 
 遵守 `character_filter_rule`。先核对 Define、变量取值目录和编程说明，分开记录筛选编码与 Shell 展示标签。对忽略大小写的分类，只在比较时去首尾空格并统一两侧大小写。例如显示 `Completed`，SAS 用 `upcase(strip(DCSREAS)) = 'COMPLETED'`，R 用 `toupper(trimws(as.character(DCSREAS))) %in% "COMPLETED"`。标识符、连接键和区分大小写的编码保持原样。整行全零时核查条件、缺失和分母，不能凭双语一致认定正确。
 

@@ -88,7 +88,7 @@ No Data 仅在材料规定的触发条件成立时显示。条件型提示记入
 - SAS 把展示数据写入 `/work/output/data/final.xpt`。用 `report_spec` 声明标题、脚注及真实 XPT 展示列，页面固定横版。表头 `N = {N}` 通过 `header_n.column` 读取实算分母，可用 `where_column` 与 `where_value` 唯一定位一行。
 - Tracker 每行每种语言只能交付一份 PDF 和一份 XPT。OC、LOCF、参数等使用同一对文件的分节，保留每节的标题、访视、分母及统计口径。R 程序直接写出一对文件；SAS 可用 `additional_reports` 声明表内分节，每节有唯一 ID、XPT 文件名与 LIBREF。SAS 各节共享列名与类型，`RPTID` 由 Harness 写入最终 XPT。Shell 或既有标注出现“独立交付”时，按 Tracker 的文件数量规则发布，若分析范围本身仍不明确则提请研究方核实。
 - 程序只处理当前 TFL。按获批条件拆开总体、层级和访视分析；核实去重键、时间顺序、配对键与相应分母。范围不同的汇总独立取数，分母从符合评价资格的人群先算。确认关键边界、无可评价记录和显示舍入的处理。
-- **程序首部注释与铁律舍入（硬性门禁）**：所有 R/SAS 程序开头**必须**包含英文 ASCII Header 注释（`Program Name`、`Author: <Model Name> (tfl-agent-harness)`、`Create Date`、`Program Purpose`，以及详述数据集筛选变量、列分组/分母变量、行变量与定义的 `Implementation Notes`）；统计量呈现**严格遵守**下方「R 与 SAS 程序及展示标准」与任务契约中的 `rounding_rule`（不遵守 Shell 的小数位占位样式）。
+- **程序首部注释与铁律舍入（硬性门禁）**：所有 R/SAS 程序开头**必须**包含英文 ASCII Header 注释（`Program Name`、`Author: <Model Name> (https://github.com/allensrj/tfl-agent-harness)`、`Create Date`、`Program Purpose`，以及详述数据集筛选变量、列分组/分母变量、行变量与定义的 `Implementation Notes`）；统计量呈现**严格遵守**下方「R 与 SAS 程序及展示标准」与任务契约中的 `rounding_rule`（不遵守 Shell 的小数位占位样式）。
 - 展示 XPT 中可保留供独立验收消费的行键和实算分母（如参数、访视、统计项或 SOC/PT 组合），只有展示列进入 `report_spec.columns`。
 - 不直接读取受试者行到对话、不打印原始数据。任务包只提供元数据和受限分类水平。
 
@@ -142,7 +142,7 @@ Pi `/resume` 恢复对话。也可在同一项目启动新会话，读取 TFL �
 
 ### R 与 SAS 程序及展示标准
 
-R/SAS 程序首部使用任务契约 `program_header` 的英文 ASCII 注释，填入实际文件名、生成模型及 `(tfl-agent-harness)`、创建日期、表目的和人群。Implementation Notes 记录输入、筛选及连接键，治疗组、Overall 与分母来源，行变量及统计定义，以及舍入与 PDF/XPT 导出。宿主未提供模型名时填写当前模型名。
+R/SAS 程序首部使用任务契约 `program_header` 的英文 ASCII 注释，填入实际文件名、生成模型及 `(https://github.com/allensrj/tfl-agent-harness)`、创建日期、表目的和人群。Implementation Notes 记录输入、筛选及连接键，治疗组、Overall 与分母来源，行变量及统计定义，以及舍入与 PDF/XPT 导出。宿主未提供模型名时填写当前模型名。
 
 遵守 `character_filter_rule`。先核对 Define、变量取值目录和编程说明，分开记录筛选编码与 Shell 展示标签。对忽略大小写的分类，只在比较时去首尾空格并统一两侧大小写。例如显示 `Completed`，SAS 用 `upcase(strip(DCSREAS)) = 'COMPLETED'`，R 用 `toupper(trimws(as.character(DCSREAS))) %in% "COMPLETED"`。标识符、连接键和区分大小写的编码保持原样。整行全零时核查条件、缺失和分母，不能凭双语一致认定正确。
 

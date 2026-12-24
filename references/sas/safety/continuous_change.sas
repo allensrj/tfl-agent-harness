@@ -1,6 +1,6 @@
 /*****************************************************************************
 * Program Name    : continuous_change.sas
-* Author          : GPT-6 (tfl-agent-harness)
+* Author          : GPT-6 (https://github.com/allensrj/tfl-agent-harness)
 * Create Date     : 2026-12-16
 * Program Purpose : Generate SYSBP observed and change summaries (Safety Population).
 * ----------------------------------------------------------------------------

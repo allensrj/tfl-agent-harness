@@ -1,6 +1,6 @@
 # ============================================================================
 # Program Name    : ae_soc_pt.R
-# Author          : GPT-6 (tfl-agent-harness)
+# Author          : GPT-6 (https://github.com/allensrj/tfl-agent-harness)
 # Create Date     : 2026-12-16
 # Program Purpose : Generate TEAE incidence by SOC and PT (Safety Set).
 # ----------------------------------------------------------------------------

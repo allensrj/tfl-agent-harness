@@ -1,6 +1,6 @@
 /*****************************************************************************
 * Program Name    : baseline.sas
-* Author          : GPT-6 (tfl-agent-harness)
+* Author          : GPT-6 (https://github.com/allensrj/tfl-agent-harness)
 * Create Date     : 2026-12-16
 * Program Purpose : Generate baseline characteristics (Intent-to-Treat Population).
 * ----------------------------------------------------------------------------

@@ -106,12 +106,12 @@ SAS 宏变量在单引号内不展开。宏内写 `libname out xport "/work/outp
 
 ### 程序首部注释
 
-R/SAS 程序首部使用任务契约 `program_header` 的英文 ASCII 注释，填入实际文件名、生成模型及 `(tfl-agent-harness)`、创建日期、表目的和人群。Implementation Notes 记录输入、筛选及连接键，治疗组、Overall 与分母来源，行变量及统计定义，以及舍入与 PDF/XPT 导出。宿主未提供模型名时填写当前模型名。 示例中的文件名、日期、模型及方法须替换为本表实际值。
+R/SAS 程序首部使用任务契约 `program_header` 的英文 ASCII 注释，填入实际文件名、生成模型及 `(https://github.com/allensrj/tfl-agent-harness)`、创建日期、表目的和人群。Implementation Notes 记录输入、筛选及连接键，治疗组、Overall 与分母来源，行变量及统计定义，以及舍入与 PDF/XPT 导出。宿主未提供模型名时填写当前模型名。 示例中的文件名、日期、模型及方法须替换为本表实际值。
 
 ```sas
 /*****************************************************************************
 * Program Name    : 01_14_1_1.sas
-* Author          : GPT-6 (tfl-agent-harness)
+* Author          : GPT-6 (https://github.com/allensrj/tfl-agent-harness)
 * Create Date     : 2026-12-16
 * Program Purpose : Generate baseline characteristics (Intent-to-Treat Population).
 * ----------------------------------------------------------------------------

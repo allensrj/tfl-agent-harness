@@ -4,6 +4,7 @@ import re
 from datetime import date
 
 _FIELDS = ("Program Name", "Author", "Create Date", "Program Purpose")
+AUTHOR_SOURCE_URL = "https://github.com/allensrj/tfl-agent-harness"
 _NOTES = {
     "Input Datasets & Filtering": "Name ADaM inputs, population and record conditions, and join keys.",
     "Column Grouping & Denominators": "Identify treatment variables, arm levels, Overall derivation and header N source.",
@@ -47,7 +48,7 @@ def program_header_contract(task_id, language, *, title="", population="", host_
     is_r = language.lower() == "r"
     name = f"{task_id}.{'R' if is_r else 'sas'}"
     model = resolve_author_model(host_context)
-    author = f"{model or '<Current Model Name>'} (tfl-agent-harness)"
+    author = f"{model or '<Current Model Name>'} ({AUTHOR_SOURCE_URL})"
     created = date.today().isoformat()
     raw_title = (title or task_id).strip().rstrip(".")
     pop_text = (population or "").strip()
@@ -66,7 +67,7 @@ def program_header_contract(task_id, language, *, title="", population="", host_
             "required_fields": list(_FIELDS), "required_notes": dict(_NOTES), "template": template,
             "instruction": "Start the program with this English ASCII comment. Translate the purpose if needed. "
                            "Fill every note from the approved analysis. When no model is supplied, enter your "
-                           "own active model name followed by (tfl-agent-harness)."}
+                           f"own active model name followed by ({AUTHOR_SOURCE_URL})."}
 
 
 def extract_leading_header_comment(code, language) -> str | None:
@@ -118,11 +119,11 @@ def validate_program_header(code, language, *, task_id=None, expected_model=None
         fail("Program Name must be the task filename with the correct extension.")
     elif task_id is not None and fields["program name"] != f"{task_id}{ext}":
         fail(f"Program Name must match task {task_id}.")
-    author = re.fullmatch(r"(.+?)\s+\(tfl-agent-harness\)", fields.get("author", ""))
+    author = re.fullmatch(rf"(.+?)\s+\({re.escape(AUTHOR_SOURCE_URL)}\)", fields.get("author", ""))
     if not author or not _valid_model(author[1].strip()):
-        fail("Author must identify the active model followed by (tfl-agent-harness).")
+        fail(f"Author must identify the active model followed by ({AUTHOR_SOURCE_URL}).")
     elif expected_model and author[1].strip() != expected_model:
-        fail(f"Model mismatch. Use Author: {expected_model} (tfl-agent-harness).")
+        fail(f"Model mismatch. Use Author: {expected_model} ({AUTHOR_SOURCE_URL}).")
     created = fields.get("create date", "")
     try:
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", created):

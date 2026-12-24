@@ -39,7 +39,7 @@ def test_model_precedence_and_unset_contract(monkeypatch):
         monkeypatch.delenv(key, raising=False)
     assert resolve_author_model() is None
     contract = program_header_contract("age", "sas", title="Age", population="Safety")
-    assert contract["author"] == "<Current Model Name> (tfl-agent-harness)"
+    assert contract["author"] == "<Current Model Name> (https://github.com/allensrj/tfl-agent-harness)"
     assert contract["create_date"] == date.today().isoformat()
     assert "Age" in contract["program_purpose"] and "Safety" in contract["template"]
     for key in reversed(MODELS):
@@ -63,7 +63,9 @@ def test_leading_header(lang):
                         "<Current Model Name>", "Reference Template", ""]:
         assert validate_program_header(code.replace("GPT-6", replacement), lang)
     for old, new in [
-        ("01_14_1_1", "<tfl_id>"), ("01_14_1_1.", "bad/file."), ("tfl-agent-harness", "other"),
+        ("01_14_1_1", "<tfl_id>"), ("01_14_1_1.", "bad/file."),
+        ("https://github.com/allensrj/tfl-agent-harness", "tfl-agent-harness"),
+        ("https://github.com/allensrj/tfl-agent-harness", "other"),
         ("01_14_1_1." + ("R" if lang == "r" else "sas"), "table.txt"),
         ("Generate the age table (Safety Set).", "Age"),
         ("Generate", "Générer"), ("AGE", "年龄"),
@@ -93,7 +95,7 @@ def test_preflight_and_generation_contract(approved, monkeypatch, lang):
     monkeypatch.setenv("TFL_MODEL", "Clinical Model")
     package = dispatch(str(root), "get-task", {"tfl_id": tid, "detail": "full"})
     contract = package[f"{lang}_contract"]
-    assert contract["program_header"]["author"] == "Clinical Model (tfl-agent-harness)"
+    assert contract["program_header"]["author"] == "Clinical Model (https://github.com/allensrj/tfl-agent-harness)"
     assert contract["program_header"]["program_name"] == tid + (".R" if lang == "r" else ".sas")
     assert contract["rounding_rule"] == ROUNDING_RULE_SPEC
     body = "tfl_export_xpt(df)" if lang == "r" else "data work.final; run;"
@@ -282,7 +284,7 @@ def test_pdf_category_range_labels_not_misclassified_as_values(tmp_path):
 def test_header_allows_varied_subheadings_but_blocks_empty_canonical_section():
     varied = """# ============================================================================
 # Program Name    : 01_14_1_1.R
-# Author          : GPT-6.2 (tfl-agent-harness)
+# Author          : GPT-6.2 (https://github.com/allensrj/tfl-agent-harness)
 # Create Date     : 2026-12-16
 # Program Purpose : Generate demographics summary (Safety Set).
 # ----------------------------------------------------------------------------
