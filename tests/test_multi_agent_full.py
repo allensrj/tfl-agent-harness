@@ -1,7 +1,7 @@
 """Comprehensive tests for full-level multi-agent adapters and cross-host guard hooks.
 
-Covers all 12 full-level supported coding agents (+ generic fallback):
-  pi, codex, dsh, opencode, claude-code, kimi, antigravity,
+Covers all 11 full-level supported coding agents (+ generic fallback):
+  pi, codex, dsh, opencode, kimi, antigravity,
   workbuddy, codebuddy, cursor, vscode-copilot, gemini-cli, generic
 """
 from __future__ import annotations
@@ -18,6 +18,7 @@ import pytest
 
 from harness.host_guard import GuardDecision, evaluate_tool_call
 from harness.launcher import (
+    AGENT_ALIASES,
     ALL_CANONICAL_AGENTS,
     DEFAULT_MCP_TIMEOUT_MS,
     KIMI_BLOCK_END,
@@ -103,52 +104,32 @@ def _mcp_handshake_from_entry(entry: dict, *, expect_study: Path) -> dict:
             proc.kill()
 
 
-def test_claude_code_full_adaptation_and_mcp_handshake(tmp_path):
-    study = create_demo(tmp_path / "study_claude")
-    # Pre-populate user custom setting to verify non-destructive merge
-    (study / ".claude").mkdir(parents=True)
-    (study / ".claude" / "settings.json").write_text(
-        json.dumps({
-            "env": {"CUSTOM_FLAG": "keep"},
-            "hooks": {"PreToolUse": [{"matcher": "WebFetch", "hooks": [{"type": "command", "command": "echo user"}]}]},
-        }),
-        encoding="utf-8",
+def test_claude_code_is_rejected_as_unsupported(tmp_path):
+    study = create_demo(tmp_path / "study_unsupported_claude")
+    assert "claude-code" not in ALL_CANONICAL_AGENTS
+    assert "claude" not in AGENT_ALIASES
+    assert "claude-code" not in AGENT_ALIASES
+
+    for alias in ("claude-code", "claude"):
+        with pytest.raises(ValueError, match="不支持的 Agent"):
+            prepare_for_agent(alias, study, open_browser=False)
+
+    res_cfg = subprocess.run(
+        [sys.executable, str(CONFIGURE_MCP), "--agent", "claude-code"],
+        capture_output=True,
+        text=True,
+        check=False,
     )
+    assert res_cfg.returncode != 0
 
-    info = prepare_for_agent("claude-code", study, open_browser=False)
-    assert info["agent"] == "claude-code"
-    assert info["guard"] == "claude-pretooluse-hook+permissions-deny"
-
-    mcp = json.loads((study / ".mcp.json").read_text(encoding="utf-8"))
-    entry = mcp["mcpServers"]["tfl-harness"]
-    assert "--host" in entry["args"] and "claude-code" in entry["args"]
-
-    settings = json.loads((study / ".claude" / "settings.json").read_text(encoding="utf-8"))
-    assert settings["env"]["CUSTOM_FLAG"] == "keep"
-    assert settings["env"]["MCP_TOOL_TIMEOUT"] == str(DEFAULT_MCP_TIMEOUT_MS)
-    assert "mcp__tfl-harness__*" in settings["permissions"]["allow"]
-    assert "Read(./data/**)" in settings["permissions"]["deny"]
-    assert "Write(./output/**)" in settings["permissions"]["deny"]
-    pre_hooks = settings["hooks"]["PreToolUse"]
-    assert len(pre_hooks) == 2  # preserved user hook + managed guard hook
-    assert any("host_guard.py" in h["hooks"][0]["command"] and "--host claude-code" in h["hooks"][0]["command"] for h in pre_hooks)
-
-    local_settings = json.loads((study / ".claude" / "settings.local.json").read_text(encoding="utf-8"))
-    assert local_settings["enableAllProjectMcpServers"] is True
-    assert "tfl-harness" in local_settings["enabledMcpjsonServers"]
-
-    assert (study / ".claude" / "skills" / "tfl-workflow" / "SKILL.md").is_file()
-    assert (study / ".agents" / "skills" / "tfl-workflow" / "SKILL.md").is_file()
-    assert (study / "AGENTS.md").is_file()
-    assert (study / "CLAUDE.md").is_file()
-
-    # Re-running must be idempotent (no duplicate hooks)
-    prepare_for_agent("claude", study, open_browser=False)
-    settings2 = json.loads((study / ".claude" / "settings.json").read_text(encoding="utf-8"))
-    assert len(settings2["hooks"]["PreToolUse"]) == 2
-
-    # Real MCP stdio handshake using generated .mcp.json entry
-    _mcp_handshake_from_entry(entry, expect_study=study)
+    res_guard = subprocess.run(
+        [sys.executable, "-B", str(HOST_GUARD), "--host", "claude-code", "--study", str(study)],
+        input="{}",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_guard.returncode != 0
 
 
 def test_kimi_full_adaptation_config_sync_and_mcp_handshake(tmp_path):
@@ -321,7 +302,7 @@ def test_install_global_isolated_home_for_all_hosts(tmp_path, monkeypatch):
     fake_home.mkdir()
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
 
-    for agent in ("claude-code", "kimi", "antigravity", "workbuddy", "codebuddy", "cursor", "vscode-copilot", "gemini-cli", "opencode"):
+    for agent in ("kimi", "antigravity", "workbuddy", "codebuddy", "cursor", "vscode-copilot", "gemini-cli", "opencode"):
         study = create_demo(tmp_path / f"study_{agent}")
         info = prepare_for_agent(agent, study, open_browser=False, install_global=True, sync_kimi_config=False)
         assert info["global_skill_dir"] is not None
@@ -403,7 +384,7 @@ def test_host_guard_policy_matrix(tmp_path):
         "tracker/tracker.xlsx",
         ".tfl/state.sqlite",
         "output/code/R/01.R",
-        ".claude/settings.json",
+        ".workbuddy/settings.json",
         "AGENTS.md",
         str(sibling / "pwn.R"),
     ):
@@ -431,7 +412,6 @@ def test_host_guard_policy_matrix(tmp_path):
 @pytest.mark.parametrize(
     "host,payload,expect_decision",
     [
-        ("claude-code", {"tool_name": "Read", "tool_input": {"file_path": "data/adsl.xpt"}}, "deny"),
         ("antigravity", {"toolCall": {"name": "read_file", "args": {"Path": "data/adsl.xpt"}}, "hookEventName": "PreToolUse"}, "deny"),
         ("kimi", {"tool_name": "Shell", "tool_input": {"command": "docker run alpine"}}, "deny"),
         ("workbuddy", {"tool_name": "Bash", "tool_input": {"command": "ls .."}}, "deny"),
@@ -458,7 +438,7 @@ def test_host_guard_cli_subprocesses_all_dialects(tmp_path, host, payload, expec
         return
     assert proc.returncode == 0
     out = json.loads(proc.stdout)
-    if host in {"claude-code", "workbuddy", "codebuddy"}:
+    if host in {"workbuddy", "codebuddy"}:
         assert out["hookSpecificOutput"]["permissionDecision"] == expect_decision
     elif host in {"antigravity", "gemini-cli"}:
         assert out["decision"] == expect_decision

@@ -21,7 +21,7 @@
 **No built-in LLM API. Zero vendor lock-in.** Your existing Coding Agent performs clinical reasoning, ambiguity resolution, `shell_annotation` drafting, R/SAS programming, and failure repair. This repository supplies the **deterministic local engine (`harness/`)** that enforces inputs, human approval, sandboxed execution, and automated verification.
 
 ```text
-Any Coding Agent (OpenCode / Claude Code / Codex / Pi / Cursor / Copilot / Gemini / Kimi / ...)
+Any Coding Agent (OpenCode / Codex / Pi / Cursor / Copilot / Gemini / Kimi / ...)
   │  Shared SOP:       skills/tfl-workflow/SKILL.md  (or AGENT_README.md)
   │  Shared Protocol:  In-process stdio MCP Server (15 tools) / JSON CLI
   ▼
@@ -61,7 +61,7 @@ Only a handful of host tools are needed locally:
 | **Git** | **Required** | [git-scm.com/downloads](https://git-scm.com/downloads) (Windows: [Git for Windows](https://git-scm.com/downloads/win)) | Clones the repository |
 | **`uv` or Python 3.11+** | **Required (choose one)** | **`uv`** (recommended): [docs.astral.sh/uv](https://docs.astral.sh/uv/getting-started/installation/)<br>**Python 3.11+**: [python.org/downloads](https://www.python.org/downloads/) | Recommended: `uv` auto-installs Python 3.11+ and lockfile-pinned `.venv` via `uv.lock` (no separate Python install needed). If using Python 3.11+ directly, check **Add python.exe to PATH** on Windows; setup scripts fall back to `venv + pip` automatically |
 | **Docker Desktop / Engine** | Stages 4–5 | [docs.docker.com/get-docker](https://docs.docker.com/get-docker/) | Runs untrusted R & SAS code in `--network=none` sandboxes. **Windows requires Docker Desktop with WSL 2 backend**, showing **Engine running** before pulling images |
-| **Coding Agent Host** | **Required** | Any of the [12+ supported hosts](#supported-coding-agents) | No built-in LLM API; bring your own installed and signed-in host |
+| **Coding Agent Host** | **Required** | Any of the [11+ supported hosts](#supported-coding-agents) | No built-in LLM API; bring your own installed and signed-in host |
 | **Node.js 20+** | Optional | [nodejs.org](https://nodejs.org/) | Only needed for Pi 1.4+ native extension & JS smoke tests |
 
 > [!NOTE]
@@ -230,7 +230,7 @@ All Python dependencies are declared in [`pyproject.toml`](pyproject.toml) and p
 
 ## 5-Minute Quickstart (`examples/demo1/`)
 
-Replace `opencode` below with any supported agent (`claude-code`, `codex`, `pi`, `cursor`, `gemini-cli`, etc.).
+Replace `opencode` below with any supported agent (`codex`, `pi`, `cursor`, `gemini-cli`, etc.).
 
 **macOS / Linux**
 
@@ -277,7 +277,6 @@ All hosts share the exact same launcher options and deterministic Core — use `
 | **Pi 1.4+** | `./start.sh pi <study_dir> [-- --resume]` | Native extension RPC, `tool_call` hook, parallel sub-agent drafting |
 | **Codex Desktop / CLI** | `./start.sh codex <study_dir> [--prepare-only]` | `.codex/config.toml` + Seatbelt filesystem isolation (`work/{R,SAS}` writable only) |
 | **OpenCode** | `./start.sh opencode <study_dir> [--prepare-only]` | `opencode.json` (`timeout: 660000`) + scoped deny/allow permissions (`tool-output/**` allowed) |
-| **Claude Code** | `./start.sh claude-code <study_dir> [--prepare-only]` | `.mcp.json` + `.claude/settings.json` `PreToolUse` hard guard (`harness/host_guard.py`) |
 | **DeepSeek Harness (`dsh`)** | `./start.sh dsh <study_dir> [--dsh-profile web]` | Cordis `--patch` YAML + locked `--study` MCP + managed skill copy |
 | **Kimi Code** | `./start.sh kimi <study_dir> [--prepare-only]` | `.kimi/mcp.json` + managed `PreToolUse` hook |
 | **Antigravity (`agy`)** | `./start.sh antigravity <study_dir> [--prepare-only]` | Native plugin `.agents/plugins/tfl-agent-harness/` + `hooks.json` `PreToolUse` guard |
@@ -324,7 +323,7 @@ The in-process zero-dependency MCP server (`harness/mcp_server.py` / `tfl-mcp`) 
 | :--- | :--- |
 | `harness/` | Core deterministic engine (materials, row drafts, treatment discovery, ARS projection, review UI, runner, guards, MCP server, CLI) |
 | `skills/tfl-workflow/` | Shared host-agnostic clinical SOP (`SKILL.md`, `check_permissions.py`) |
-| `adapters/` & `.pi/` | Thin adapters for 12+ Coding Agent hosts |
+| `adapters/` & `.pi/` | Thin adapters for 11+ Coding Agent hosts |
 | `R/` & `SAS/` | Auto-preloaded sandbox helper libraries (`R/tfl_io.R`, `SAS/tfl_macros.sas`, `SAS/bootstrap.sas`) |
 | `sandbox/` | Reproducible Dockerfiles for R (`tfl-r-sandbox`) and OpenSAS (`tfl-sas-sandbox:0.9.1`) |
 | `references/` | R and OpenSAS 0.9.1 programming guides and table templates |

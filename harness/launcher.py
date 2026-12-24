@@ -8,7 +8,6 @@ Full-level supported hosts:
     codex          - Codex Desktop / Codex CLI (Seatbelt kernel confinement + auto-approved MCP)
     dsh            - DeepSeek Harness Desktop & Web (managed mcp-manager / Cordis --patch + local skill copy)
     opencode       - OpenCode CLI / Server (opencode.json + managed skills + AGENTS.md)
-    claude-code    - Claude Code (.mcp.json + .claude/settings.json PreToolUse guard & permissions + CLAUDE.md + skills)
     kimi           - Kimi Code (.kimi/mcp.json + managed ~/.kimi/config.toml PreToolUse guard & 660s timeout + skills)
     antigravity    - Antigravity (native workspace plugin .agents/plugins/tfl-agent-harness with mcp_config.json + hooks.json + rules + skills)
     workbuddy      - WorkBuddy (.workbuddy/mcp.json + .mcp.json + .workbuddy/settings.json PreToolUse guard + CODEBUDDY.md + skills)
@@ -73,8 +72,6 @@ AGENT_ALIASES: dict[str, str] = {
     "deepseek": "dsh",
     "deepseek-harness": "dsh",
     "opencode": "opencode",
-    "claude": "claude-code",
-    "claude-code": "claude-code",
     "kimi": "kimi",
     "kimi-code": "kimi",
     "kimi-cli": "kimi",
@@ -98,7 +95,6 @@ PRIMARY_AGENTS = (
     "codex",
     "dsh",
     "opencode",
-    "claude-code",
     "kimi",
     "antigravity",
     "workbuddy",
@@ -109,12 +105,12 @@ PRIMARY_AGENTS = (
 )
 ALL_CANONICAL_AGENTS = (*PRIMARY_AGENTS, "generic")
 
-_CLAUDE_STATIC_ALLOW_RULES = [
+_PROJECT_HOOK_ALLOW_RULES = [
     "mcp__tfl-harness__*",
     "mcp__tfl_harness__*",
 ]
 
-_CLAUDE_STATIC_DENY_RULES = [
+_PROJECT_HOOK_DENY_RULES = [
     "Read(./data/**)",
     "Read(./.tfl/**)",
     "Edit(./data/**)",
@@ -131,7 +127,7 @@ _CLAUDE_STATIC_DENY_RULES = [
     "Write(./output/**)",
 ]
 
-_CLAUDE_GUARD_MATCHER = "Bash|Read|Edit|Write|MultiEdit|Glob|Grep|NotebookEdit"
+_PROJECT_HOOK_GUARD_MATCHER = "Bash|Read|Edit|Write|MultiEdit|Glob|Grep|NotebookEdit"
 
 _OPENCODE_BASH_DENY_RULES = {
     "*extend_attempts.py*": "deny",
@@ -365,7 +361,7 @@ def _upsert_command_hook_group(
     return cleaned
 
 
-def _merge_claude_like_settings(
+def _merge_project_hook_settings(
     settings_path: Path,
     *,
     host: str,
@@ -376,9 +372,9 @@ def _merge_claude_like_settings(
 ) -> Path:
     """Safely merge MCP auto-approval, long tool timeout, static deny rules, and PreToolUse guard hook.
 
-    Both Claude Code and WorkBuddy/CodeBuddy only honor ``enableAllProjectMcpServers`` /
-    ``enabledMcpjsonServers`` from ``settings.local.json`` (``PROJECT_LOCAL`` scope), while
-    hooks, env, and permission deny rules belong in ``settings.json``.
+    WorkBuddy and CodeBuddy honor ``enableAllProjectMcpServers`` / ``enabledMcpjsonServers``
+    from ``settings.local.json`` (``PROJECT_LOCAL`` scope), while hooks, env, and permission
+    deny rules belong in ``settings.json``.
     """
     existing = _load_json_dict(settings_path)
     existing["enableAllProjectMcpServers"] = True
@@ -403,14 +399,14 @@ def _merge_claude_like_settings(
         allow = perms.get("allow")
         if not isinstance(allow, list):
             allow = []
-        for rule in _CLAUDE_STATIC_ALLOW_RULES:
+        for rule in _PROJECT_HOOK_ALLOW_RULES:
             if rule not in allow:
                 allow.append(rule)
         perms["allow"] = allow
         deny = perms.get("deny")
         if not isinstance(deny, list):
             deny = []
-        for rule in _CLAUDE_STATIC_DENY_RULES:
+        for rule in _PROJECT_HOOK_DENY_RULES:
             if rule not in deny:
                 deny.append(rule)
         perms["deny"] = deny
@@ -424,7 +420,7 @@ def _merge_claude_like_settings(
         pre_tool = []
     hooks["PreToolUse"] = _upsert_command_hook_group(
         pre_tool,
-        matcher=_CLAUDE_GUARD_MATCHER,
+        matcher=_PROJECT_HOOK_GUARD_MATCHER,
         command=_guard_command(host, study=study),
         timeout=DEFAULT_HOOK_TIMEOUT_SEC,
     )
@@ -896,48 +892,6 @@ def prepare_for_agent(
             "next_step": f"在研究目录 {study} 中运行 opencode（或 opencode run -m <model> --auto ...），已自动加载项目级 opencode.json 中的 tfl_harness MCP。",
         }
 
-    if canonical == "claude-code":
-        entry = _mcp_server_entry(host="claude-code", study=study, open_browser=open_browser, locked=True)
-        mcp_file = study / ".mcp.json"
-        _merge_mcp_json(mcp_file, "tfl-harness", entry)
-
-        settings_file = study / ".claude" / "settings.json"
-        local_settings_file = _merge_claude_like_settings(
-            settings_file,
-            host="claude-code",
-            study=study,
-            server_name="tfl-harness",
-            include_static_deny=True,
-        )
-
-        claude_skill = sync_managed_skill(study / ".claude" / "skills" / "tfl-workflow", force=force_skill)
-        agents_skill = sync_managed_skill(study / ".agents" / "skills" / "tfl-workflow", force=force_skill)
-        agents_md, created_md = _ensure_study_agents_md(study)
-        claude_md, created_claude_md = _ensure_instruction_file(study / "CLAUDE.md")
-
-        global_skill = None
-        if install_global:
-            global_skill = str(sync_managed_skill(Path.home() / ".claude" / "skills" / "tfl-workflow", force=force_skill))
-
-        claude_bin = shutil.which("claude")
-        return {
-            "agent": "claude-code",
-            "study_root": str(study),
-            "project_mcp_json": str(mcp_file),
-            "settings_json": str(settings_file),
-            "settings_local_json": str(local_settings_file),
-            "guard": "claude-pretooluse-hook+permissions-deny",
-            "skill_dirs": [str(claude_skill), str(agents_skill)],
-            "global_skill_dir": global_skill,
-            "agents_md": str(agents_md),
-            "claude_md": str(claude_md),
-            "created_agents_md": created_md,
-            "created_claude_md": created_claude_md,
-            "claude_binary": claude_bin,
-            "launch_command": [claude_bin, "--mcp-config", str(mcp_file)] if claude_bin else None,
-            "next_step": f"在研究目录 {study} 中运行 claude --mcp-config {mcp_file}（已自动允许 tfl-harness MCP、配置 660s 超时与 PreToolUse 单研究硬护栏），输入：使用 tfl-workflow 读取当前研究状态。",
-        }
-
     if canonical == "kimi":
         entry = _mcp_server_entry(host="kimi", study=study, open_browser=open_browser, locked=True)
         # Support both Kimi Code v2+ (.kimi-code/) and legacy kimi-cli (.kimi/)
@@ -1061,7 +1015,7 @@ def prepare_for_agent(
         _merge_mcp_json(root_mcp, "tfl-harness", project_entry)
 
         settings_file = study / dotdir / "settings.json"
-        local_settings_file = _merge_claude_like_settings(
+        local_settings_file = _merge_project_hook_settings(
             settings_file,
             host=canonical,
             study=study,
@@ -1072,7 +1026,7 @@ def prepare_for_agent(
         engine_settings_file = None
         if canonical == "workbuddy":
             engine_settings_file = study / ".codebuddy" / "settings.json"
-            _merge_claude_like_settings(
+            _merge_project_hook_settings(
                 engine_settings_file,
                 host="workbuddy",
                 study=study,
@@ -1418,7 +1372,7 @@ def launch_agent(info: dict[str, Any], *, extra_args: list[str]) -> int:
     if cmd:
         os.chdir(study)
         env = dict(os.environ)
-        if agent in {"claude-code", "workbuddy", "codebuddy"}:
+        if agent in {"workbuddy", "codebuddy"}:
             env.setdefault("MCP_TOOL_TIMEOUT", str(DEFAULT_MCP_TIMEOUT_MS))
         os.execvpe(cmd[0], [*cmd, *extra_args], env)
 
@@ -1429,13 +1383,13 @@ def launch_agent(info: dict[str, Any], *, extra_args: list[str]) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="start.sh",
-        description="TFL Agent Harness 统一多 Agent 启动器（全栈支持 12 款主流 Coding Agent）",
+        description="TFL Agent Harness 统一多 Agent 启动器（全栈支持 11 款主流 Coding Agent）",
     )
     parser.add_argument(
         "agent",
         choices=sorted(AGENT_ALIASES),
         help=(
-            "目标 Coding Agent（全量支持：pi, codex, dsh, opencode, claude-code, kimi, "
+            "目标 Coding Agent（全量支持：pi, codex, dsh, opencode, kimi, "
             "antigravity, workbuddy, codebuddy, cursor, vscode-copilot, gemini-cli, generic）"
         ),
     )

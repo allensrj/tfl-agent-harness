@@ -1,6 +1,6 @@
 # AGENT_README — Operating Guide for Coding Agents
 
-> Point any Coding Agent (OpenCode, Claude Code, Codex, Pi, Cursor, VS Code Copilot, Gemini CLI, Kimi Code, Antigravity, DeepSeek Harness, WorkBuddy, CodeBuddy) at this file when you want it to **install, configure, or drive `tfl-agent-harness`**.
+> Point any Coding Agent (OpenCode, Codex, Pi, Cursor, VS Code Copilot, Gemini CLI, Kimi Code, Antigravity, DeepSeek Harness, WorkBuddy, CodeBuddy) at this file when you want it to **install, configure, or drive `tfl-agent-harness`**.
 > Also see: [llms.txt](llms.txt) | [README.md](README.md) | [README.zh-CN.md](README.zh-CN.md) | [skills/tfl-workflow/SKILL.md](skills/tfl-workflow/SKILL.md)
 
 ---
@@ -55,7 +55,7 @@ Prepare a target study directory containing the 4 read-only input folders (`data
 ```
 
 Supported `<agent>` identifiers:
-`pi`, `codex`, `dsh`, `opencode`, `claude-code`, `kimi`, `antigravity`, `workbuddy`, `codebuddy`, `cursor`, `vscode-copilot`, `gemini-cli`, `generic`.
+`pi`, `codex`, `dsh`, `opencode`, `kimi`, `antigravity`, `workbuddy`, `codebuddy`, `cursor`, `vscode-copilot`, `gemini-cli`, `generic`.
 
 Optional useful flags:
 - `--no-open-browser`: Do not auto-open host Chrome when starting the local review UI (review server still launches detached and writes `.tfl/review_server.json`).

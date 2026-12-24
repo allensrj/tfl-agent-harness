@@ -204,7 +204,6 @@ echo   ^(Fallback local build: %VENV_PY% scripts\sandboxes.py build^)
 echo.
 echo Unified launcher ^(Windows CMD^):
 echo   start.bat opencode    examples\demo1 --prepare-only
-echo   start.bat claude-code examples\demo1 --prepare-only
 echo   start.bat codex       examples\demo1 --prepare-only
 echo   start.bat pi          examples\demo1
 echo   start.bat dsh         examples\demo1 --prepare-only

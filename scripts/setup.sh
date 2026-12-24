@@ -156,9 +156,8 @@ if [[ -z "$IMAGE_ACTION" ]]; then
   echo "  # Fallback local build: $VENV_PY scripts/sandboxes.py build"
 fi
 echo ""
-echo "Unified launcher (one Core, 12+ Coding Agent hosts):"
+echo "Unified launcher (one Core, 11+ Coding Agent hosts):"
 echo "  ./start.sh opencode    examples/demo1 --prepare-only"
-echo "  ./start.sh claude-code examples/demo1 --prepare-only"
 echo "  ./start.sh codex       examples/demo1 --prepare-only"
 echo "  ./start.sh pi          examples/demo1"
 echo "  ./start.sh dsh         examples/demo1 --prepare-only"

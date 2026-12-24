@@ -2,7 +2,7 @@
 
 Works with any MCP-compatible coding agent host:
 - Codex Desktop / Codex CLI (locked single-study mode via ``--study <dir>``)
-- Claude Code, Antigravity, Kimi Code, Cursor, DeepSeek CLI (multi-study or locked mode)
+- Antigravity, Kimi Code, Cursor, DeepSeek CLI (multi-study or locked mode)
 
 Calls ``harness.cli.handle`` directly in-process (zero Python subprocess cold-start)
 and hosts the localhost CDISC ARS review server in a managed background thread.
@@ -411,15 +411,15 @@ def _looks_like_prepared_study(directory: Path) -> bool:
 def _resolve_locked_study_spec(raw: str | None) -> tuple[str | None, str | None]:
     """Resolve ``--study`` into ``(locked_path, unresolved_placeholder)``.
 
-    Supports host workspace placeholders such as ``${CODEBUDDY_PROJECT_DIR}`` and
-    ``${CLAUDE_PROJECT_DIR}`` so global MCP configs keep an invariant trust-approval
-    hash across studies while preserving strict single-study confinement.
+    Supports host workspace placeholders such as ``${CODEBUDDY_PROJECT_DIR}`` so global
+    MCP configs keep an invariant trust-approval hash across studies while preserving
+    strict single-study confinement.
     """
     if raw is None:
         return None, None
     text = raw.strip()
     if not text:
-        for env_key in ("CODEBUDDY_PROJECT_DIR", "CLAUDE_PROJECT_DIR", "TFL_PROJECT_ROOT"):
+        for env_key in ("CODEBUDDY_PROJECT_DIR", "TFL_PROJECT_ROOT"):
             val = os.environ.get(env_key, "").strip()
             if val and not _STUDY_PLACEHOLDER_RE.match(val):
                 return str(Path(val).expanduser().resolve()), None
@@ -432,8 +432,8 @@ def _resolve_locked_study_spec(raw: str | None) -> tuple[str | None, str | None]
         return str(Path(text).expanduser().resolve()), None
     var_name = match.group(1)
     candidates = [var_name]
-    if var_name in {"CODEBUDDY_PROJECT_DIR", "CLAUDE_PROJECT_DIR"}:
-        for alias in ("CODEBUDDY_PROJECT_DIR", "CLAUDE_PROJECT_DIR", "TFL_PROJECT_ROOT"):
+    if var_name == "CODEBUDDY_PROJECT_DIR":
+        for alias in ("CODEBUDDY_PROJECT_DIR", "TFL_PROJECT_ROOT"):
             if alias not in candidates:
                 candidates.append(alias)
     for cand in candidates:
@@ -521,8 +521,6 @@ class TflMcpServer:
             "codex": "CODEX_THREAD_ID",
             "codex-cli": "CODEX_THREAD_ID",
             "codex-desktop": "CODEX_THREAD_ID",
-            "claude": "CLAUDE_CODE_SESSION_ID",
-            "claude-code": "CLAUDE_CODE_SESSION_ID",
             "kimi": "KIMI_SESSION_ID",
             "gemini-cli": "GEMINI_SESSION_ID",
             "antigravity": "ANTIGRAVITY_CONVERSATION_ID",

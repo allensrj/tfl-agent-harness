@@ -4,7 +4,6 @@ Enforces the same single-study confinement and read-only raw-data boundaries as
 the native Pi extension and Codex Seatbelt profile across MCP-compatible coding
 agents that support lifecycle hooks:
 
-- Claude Code (`.claude/settings.json` -> `hooks.PreToolUse`)
 - Antigravity (`.agents/plugins/tfl-agent-harness/hooks.json` -> `PreToolUse`)
 - Kimi Code (`~/.kimi/config.toml` -> `[[hooks]] event = "PreToolUse"`)
 - WorkBuddy (`.workbuddy/settings.json` -> `hooks.PreToolUse`)
@@ -664,7 +663,7 @@ def format_hook_response(host: str, decision: GuardDecision) -> tuple[int, str, 
         # Exit code 2 + stderr reason is the native block contract in both Kimi Code v2.x and legacy kimi-cli v1.x.
         return 2, "", decision.reason + "\n"
 
-    # claude-code, workbuddy, codebuddy (all support hookSpecificOutput.permissionDecision)
+    # workbuddy, codebuddy (both support hookSpecificOutput.permissionDecision)
     if decision.allowed:
         return 0, "", ""
     out = {
@@ -684,7 +683,6 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         choices=(
             "generic", "dsh", "opencode",
-            "claude-code",
             "antigravity",
             "kimi",
             "workbuddy",

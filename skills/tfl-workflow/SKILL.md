@@ -1,6 +1,6 @@
 ---
 name: tfl-workflow
-description: 从 ADaM、Tracker、Define-XML 和 TFL Shell 生成经过自动化验收的 R 或 SAS 程序、PDF 和展示 XPT。适用于任何接入 TFL Agent Harness 的 Coding Agent（Pi、Codex、DeepSeek Harness、WorkBuddy、Claude Code、Antigravity 等）。
+description: 从 ADaM、Tracker、Define-XML 和 TFL Shell 生成经过自动化验收的 R 或 SAS 程序、PDF 和展示 XPT。适用于任何接入 TFL Agent Harness 的 Coding Agent（Pi、Codex、DeepSeek Harness、WorkBuddy、Antigravity 等）。
 ---
 
 # TFL Workflow（通用临床试验 TFL 生成工作流）

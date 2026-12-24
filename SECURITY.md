@@ -8,7 +8,7 @@
 2. **Read-Only Inputs & SHA-256 Snapshot Freeze**: Study source materials (`data/`, `tracker/`, `define/`, `shell/`) are treated as read-only inputs. Preprocessing freezes read-only snapshots verified by SHA-256 hashes.
 3. **Single-Study Directory Lock & Host Guards**:
    - The MCP server supports `--study <dir>` lock mode, rejecting requests targeting any foreign `project_root`.
-   - Host adapters configure `PreToolUse` / `BeforeTool` guards (`harness/host_guard.py`), Seatbelt filesystem policies (Codex), or permission rules (OpenCode, Claude Code, Kimi, Cursor, VS Code Copilot, Gemini CLI, WorkBuddy, CodeBuddy, Antigravity) to restrict writes to `work/R/` and `work/SAS/` and deny direct reads of `data/` and `.tfl/`.
+   - Host adapters configure `PreToolUse` / `BeforeTool` guards (`harness/host_guard.py`), Seatbelt filesystem policies (Codex), or permission rules (OpenCode, Kimi, Cursor, VS Code Copilot, Gemini CLI, WorkBuddy, CodeBuddy, Antigravity) to restrict writes to `work/R/` and `work/SAS/` and deny direct reads of `data/` and `.tfl/`.
    - `--isolate-host` wraps CLI hosts in OS-level sandboxing (`sandbox-exec` on macOS, `bubblewrap` on Linux).
 4. **Network-Isolated Execution Sandboxes**:
    - All generated R and SAS programs run inside ephemeral Docker containers with `--network=none`, read-only root filesystems, non-root users (`uid=1000`), memory/CPU/PID limits, log size caps (16 MiB), and no host credentials or environment variables passed in.

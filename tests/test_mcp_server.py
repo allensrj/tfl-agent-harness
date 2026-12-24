@@ -248,7 +248,7 @@ def test_mcp_multi_study_mode_and_content_length_framing(tmp_path):
     study_a = create_demo(tmp_path / "study_a")
     study_b = create_demo(tmp_path / "study_b")
 
-    client = _McpClient(["--host", "claude-code"], framed=True)
+    client = _McpClient(["--host", "opencode"], framed=True)
     try:
         init = client.request("initialize", {"protocolVersion": "2024-11-05"})
         assert init["result"]["protocolVersion"] == "2024-11-05"
@@ -520,7 +520,7 @@ def test_mcp_workbuddy_study_placeholder_probe_env_and_cwd_confinement(tmp_path)
     probe = _McpClient(
         ["--host", "workbuddy", "--study", "${CODEBUDDY_PROJECT_DIR}"],
         cwd=empty_dir,
-        extra_env={"CODEBUDDY_PROJECT_DIR": "", "CLAUDE_PROJECT_DIR": "", "TFL_PROJECT_ROOT": ""},
+        extra_env={"CODEBUDDY_PROJECT_DIR": "", "TFL_PROJECT_ROOT": ""},
     )
     try:
         init = probe.request("initialize", {"protocolVersion": "2025-03-26"})
@@ -561,7 +561,7 @@ def test_mcp_workbuddy_study_placeholder_probe_env_and_cwd_confinement(tmp_path)
     cwd_client = _McpClient(
         ["--host", "workbuddy", "--study", "${CODEBUDDY_PROJECT_DIR}"],
         cwd=study_a,
-        extra_env={"CODEBUDDY_PROJECT_DIR": "", "CLAUDE_PROJECT_DIR": "", "TFL_PROJECT_ROOT": ""},
+        extra_env={"CODEBUDDY_PROJECT_DIR": "", "TFL_PROJECT_ROOT": ""},
     )
     try:
         cwd_client.request("initialize", {"protocolVersion": "2025-03-26"})

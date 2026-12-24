@@ -119,7 +119,7 @@ def test_universal_mcp_configure_script_for_all_agents(tmp_path):
     out_json = tmp_path / "mcp.json"
     skills_dir = tmp_path / "skills"
 
-    for agent in ("claude-code", "antigravity", "kimi", "cursor", "deepseek", "generic"):
+    for agent in ("codebuddy", "antigravity", "kimi", "cursor", "deepseek", "generic"):
         res = subprocess.run(
             [sys.executable, str(CONFIGURE_MCP), "--agent", agent, "--write-json", str(out_json)],
             capture_output=True, text=True, check=True,
@@ -272,7 +272,7 @@ def test_windows_batch_scripts_and_launcher_compat(tmp_path, monkeypatch):
     study = create_demo(tmp_path / "oc_study")
     monkeypatch.setattr(launcher, "os", fake_os)
     monkeypatch.setattr(launcher, "_harness_python", lambda: r"C:\My Harness\.venv\Scripts\python.exe")
-    cmd = launcher._guard_command("claude-code", study=spaced_study)
+    cmd = launcher._guard_command("codebuddy", study=spaced_study)
     assert cmd.startswith('"C:\\My Harness\\.venv\\Scripts\\python.exe"')
     assert "'" not in cmd
     assert str(spaced_study) in cmd

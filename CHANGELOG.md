@@ -4,6 +4,8 @@ All notable changes to `tfl-agent-harness` are documented in this file.
 
 ## Unreleased (post-`v1.0.0` hardening)
 
+- **Supported Host Matrix**
+  - Removed `claude-code` (`claude`) from the supported Coding Agent hosts across `harness/launcher.py`, `harness/host_guard.py`, `harness/mcp_server.py`, `adapters/universal-mcp/configure_mcp.py`, setup scripts, documentation, and tests (now 11 primary hosts + `generic`).
 - **Onboarding & Prebuilt Sandboxes**
   - Added GitHub Actions workflow (`.github/workflows/publish-sandboxes.yml`) to build and publish multi-arch (`linux/amd64`, `linux/arm64`) prebuilt R (`4.5.2`) and OpenSAS (`0.9.1`) sandbox images to GHCR.
   - Added `harness.project.prebuilt_image_candidates()` and local prebuilt-tag fallback in `image_info()` / `doctor()` (zero network calls inside runtime checks).
@@ -30,6 +32,6 @@ All notable changes to `tfl-agent-harness` are documented in this file.
 ## `v1.0.0` (2026-12-06)
 
 - Unified multi-agent clinical TFL Core (`harness/`) with in-process zero-dependency stdio MCP Server (`harness/mcp_server.py`, 15 tools) and unified `./start.sh <agent> <study_dir>` launcher.
-- Full-level support for 12+ Coding Agent hosts: Pi 1.4+, Codex Desktop/CLI, DeepSeek Harness (`dsh`), OpenCode, Claude Code, Kimi Code, Antigravity, WorkBuddy, CodeBuddy, Cursor, VS Code Copilot, Gemini CLI, and Generic MCP.
+- Full-level support for 11+ Coding Agent hosts: Pi 1.4+, Codex Desktop/CLI, DeepSeek Harness (`dsh`), OpenCode, Kimi Code, Antigravity, WorkBuddy, CodeBuddy, Cursor, VS Code Copilot, Gemini CLI, and Generic MCP.
 - CDISC ARS v1.0 metadata projection, local browser Annotated Shell review UI with offline HTML archives, stable `row_id` incremental row drafts (`update_rows`), multi-candidate treatment variable discovery, and task-focused context views (`detail="annotation"|"repair"`).
 - Isolated `--network=none` Docker execution sandboxes for R (`tfl-r-sandbox`, `rocker/r-ver:4.5.2`) and OpenSAS (`tfl-sas-sandbox:0.9.1`), preloaded helper libraries (`R/tfl_io.R`, `SAS/tfl_macros.sas`), deterministic landscape PDF rendering, input quality auditing, SHA-256 snapshot freezing, dual-language comparison, and bookmarked PDF bundling (`tfl_finalize`).

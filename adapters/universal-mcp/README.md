@@ -4,7 +4,6 @@
 
 ```bash
 # 已实机验证 / 重点修复宿主
-./start.sh claude-code /path/to/study --prepare-only
 ./start.sh kimi /path/to/study --prepare-only
 ./start.sh antigravity /path/to/study --prepare-only
 ./start.sh workbuddy /path/to/study --prepare-only
@@ -18,11 +17,10 @@
 
 ## 跨宿主硬护栏（`harness/host_guard.py`）
 
-除 Pi（原生 `tool_call`）和 Codex（Seatbelt `tfl-study` 内核沙箱）外，以下 8 类宿主全部通过各自的原生 Hook 协议接入统一护栏 `harness/host_guard.py`：
+除 Pi（原生 `tool_call`）和 Codex（Seatbelt `tfl-study` 内核沙箱）外，以下 7 类宿主全部通过各自的原生 Hook 协议接入统一护栏 `harness/host_guard.py`：
 
 | 宿主 | Hook 配置文件 | 事件与协议 |
 |---|---|---|
-| `claude-code` | `.claude/settings.json` | `PreToolUse`（`hookSpecificOutput.permissionDecision`）+ 静态 `permissions.deny` |
 | `antigravity` | `.agents/plugins/tfl-agent-harness/hooks.json` | `PreToolUse`（protojson `decision: deny`） |
 | `kimi` | `~/.kimi/config.toml`（受管 `[[hooks]]`） | `PreToolUse`（`--auto-study` 仅在 TFL 研究目录激活） |
 | `workbuddy` / `codebuddy` | `.workbuddy/settings.json` / `.codebuddy/settings.json` | `PreToolUse`（`hookSpecificOutput.permissionDecision`）+ `settings.local.json` 免审批 |
@@ -41,7 +39,6 @@
 如需仅导出单个宿主的 MCP 配置片段或安装 Skill 软链：
 
 ```bash
-.venv/bin/python adapters/universal-mcp/configure_mcp.py --agent claude-code
 .venv/bin/python adapters/universal-mcp/configure_mcp.py --agent antigravity
 .venv/bin/python adapters/universal-mcp/configure_mcp.py --agent kimi
 .venv/bin/python adapters/universal-mcp/configure_mcp.py --agent workbuddy

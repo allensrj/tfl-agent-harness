@@ -24,4 +24,4 @@
 - [adapters/pi/README.md](adapters/pi/README.md): Pi 1.4+ native extension adapter.
 - [adapters/dsh/README.md](adapters/dsh/README.md): DeepSeek Harness (`dsh`) adapter.
 - [adapters/workbuddy/README.md](adapters/workbuddy/README.md): WorkBuddy & CodeBuddy adapters.
-- [adapters/universal-mcp/README.md](adapters/universal-mcp/README.md): OpenCode, Claude Code, Kimi Code, Antigravity, Cursor, VS Code Copilot, Gemini CLI, and Generic MCP.
+- [adapters/universal-mcp/README.md](adapters/universal-mcp/README.md): OpenCode, Kimi Code, Antigravity, Cursor, VS Code Copilot, Gemini CLI, and Generic MCP.

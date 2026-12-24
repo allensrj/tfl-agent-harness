@@ -1,7 +1,7 @@
 """Generate standard MCP config snippets and optional skill symlinks for any coding agent.
 
 Supported hosts:
-  claude-code | antigravity | cursor | kimi | deepseek | codex-cli |
+  antigravity | cursor | kimi | deepseek | codex-cli |
   workbuddy | codebuddy | opencode | vscode-copilot | gemini-cli | generic
 """
 from __future__ import annotations
@@ -10,19 +10,12 @@ import argparse
 import json
 import os
 from pathlib import Path
-import shlex
 import sys
 
 HARNESS_ROOT = Path(__file__).resolve().parents[2]
 CANONICAL_SKILL = HARNESS_ROOT / "skills" / "tfl-workflow"
 
 AGENT_TARGETS = {
-    "claude-code": {
-        "format": "json",
-        "top_key": "mcpServers",
-        "config_hint": "项目 .mcp.json（推荐运行 ./start.sh claude-code <study> 同时生成 .claude/settings.json 硬护栏与 CLAUDE.md）",
-        "default_skill_dir": "~/.claude/skills",
-    },
     "antigravity": {
         "format": "json",
         "top_key": "mcpServers",
@@ -206,9 +199,6 @@ def main(argv: list[str] | None = None) -> int:
     print(f"# 目标宿主: {args.agent}")
     print(f"# 建议位置: {meta['config_hint']}")
     print(f"# 通用 Skill 路径: {CANONICAL_SKILL}")
-    if args.agent == "claude-code":
-        cli_cmd = ["claude", "mcp", "add", "tfl-harness", "-e", f"PYTHONPATH={HARNESS_ROOT}", "--", entry["command"], *entry["args"]]
-        print(f"# 快速命令: {' '.join(shlex.quote(c) for c in cli_cmd)}")
     print()
     print(render_config(args.agent, entry), end="")
 

@@ -21,7 +21,7 @@
 **不内置 LLM API，不绑定任何模型厂商。** 临床理解、歧义澄清、`shell_annotation` 起草、R/SAS 编程与失败修复均由你当前使用的 **Coding Agent 宿主**完成；本仓库的 **Python 核心（`harness/`）** 提供确定性输入冻结、CDISC ARS 审阅闸门、无网 Docker 沙箱与自动化双语验收。
 
 ```text
-任意 Coding Agent（OpenCode / Claude Code / Codex / Pi / Cursor / Copilot / Gemini / Kimi / ...）
+任意 Coding Agent（OpenCode / Codex / Pi / Cursor / Copilot / Gemini / Kimi / ...）
   │  统一 SOP:       skills/tfl-workflow/SKILL.md  （Agent 入门见 AGENT_README.md）
   │  统一协议:       进程内零依赖 stdio MCP Server（15 工具） / JSON CLI
   ▼
@@ -61,7 +61,7 @@
 | **Git** | **必需** | [git-scm.com/downloads](https://git-scm.com/downloads)（Windows：[Git for Windows](https://git-scm.com/downloads/win)） | 用于克隆仓库 |
 | **`uv` 或 Python 3.11+** | **必需，二选一** | **`uv`**（推荐）：[docs.astral.sh/uv](https://docs.astral.sh/uv/getting-started/installation/)<br>**Python 3.11+**：[python.org/downloads](https://www.python.org/downloads/) | 推荐装 `uv`：会自动下载 Python 3.11+ 并按 `uv.lock` 创建 `.venv`（无需另装 Python）。改用 Python 3.11+ 时，Windows 安装请勾选 **Add python.exe to PATH**，脚本会自动回退到 `venv + pip` |
 | **Docker Desktop / Engine** | 阶段 4–5 必需 | [docs.docker.com/get-docker](https://docs.docker.com/get-docker/) | 用于在 `--network=none` 只读沙箱中运行 R / OpenSAS。**Windows 请使用 Docker Desktop（WSL 2 后端）**，拉取镜像前请先启动并等待状态变为 **Engine running** |
-| **Coding Agent 宿主** | **必需** | 任选下方 [12+ 款支持宿主](#支持的-coding-agent-宿主) | 本仓库不内置 LLM API；需自备宿主并登录你的模型账号 |
+| **Coding Agent 宿主** | **必需** | 任选下方 [11+ 款支持宿主](#支持的-coding-agent-宿主) | 本仓库不内置 LLM API；需自备宿主并登录你的模型账号 |
 | **Node.js 20+** | 可选 | [nodejs.org](https://nodejs.org/) | 仅 Pi 1.4+ 原生扩展与 JS 冒烟测试需要 |
 
 > [!NOTE]
@@ -230,7 +230,7 @@ py -3 -m venv .venv
 
 ## 5 分钟快速上手（`examples/demo1/`）
 
-可将下方命令中的 `opencode` 替换为 `claude-code`、`codex`、`pi`、`cursor`、`gemini-cli` 等任意支持的宿主。
+可将下方命令中的 `opencode` 替换为 `codex`、`pi`、`cursor`、`gemini-cli` 等任意支持的宿主。
 
 **macOS / Linux**
 
@@ -277,7 +277,6 @@ start.bat opencode examples\demo1 --prepare-only
 | **Pi 1.4+** | `./start.sh pi <研究目录> [-- --resume]` | 原生扩展 RPC、`tool_call` 拦截、子 Agent 并行草稿 |
 | **Codex Desktop / CLI** | `./start.sh codex <研究目录> [--prepare-only]` | `.codex/config.toml` + Seatbelt 文件隔离（仅 `work/{R,SAS}` 可写） |
 | **OpenCode** | `./start.sh opencode <研究目录> [--prepare-only]` | `opencode.json`（`timeout: 660000`）+ 细粒度读写权限（放行 `tool-output/**`） |
-| **Claude Code** | `./start.sh claude-code <研究目录> [--prepare-only]` | `.mcp.json` + `.claude/settings.json` `PreToolUse` 硬护栏（`harness/host_guard.py`） |
 | **DeepSeek Harness (`dsh`)** | `./start.sh dsh <研究目录> [--dsh-profile web]` | Cordis `--patch` YAML + 锁定 `--study` MCP + 本地受管 Skill |
 | **Kimi Code** | `./start.sh kimi <研究目录> [--prepare-only]` | `.kimi/mcp.json` + 受管 `PreToolUse` Hook |
 | **Antigravity (`agy`)** | `./start.sh antigravity <研究目录> [--prepare-only]` | 原生插件 `.agents/plugins/tfl-agent-harness/` + `hooks.json` `PreToolUse` 硬护栏 |
@@ -324,7 +323,7 @@ start.bat opencode examples\demo1 --prepare-only
 | :--- | :--- |
 | `harness/` | 统一核心领域引擎（材料解析、行草稿、治疗变量发现、ARS 投影、审阅页、沙箱执行、护栏、MCP 服务、CLI） |
 | `skills/tfl-workflow/` | 宿主无关通用临床工作流 SOP（`SKILL.md`、`check_permissions.py`） |
-| `adapters/` & `.pi/` | 12+ 款 Coding Agent 宿主的薄适配器 |
+| `adapters/` & `.pi/` | 11+ 款 Coding Agent 宿主的薄适配器 |
 | `R/` & `SAS/` | 自动预加载的沙箱辅助库（`R/tfl_io.R`、`SAS/tfl_macros.sas`、`SAS/bootstrap.sas`） |
 | `sandbox/` | 可复现 R（`tfl-r-sandbox`）与 OpenSAS（`tfl-sas-sandbox:0.9.1`）Dockerfile |
 | `references/` | R 与 OpenSAS 0.9.1 编程规范与表型模板 |
