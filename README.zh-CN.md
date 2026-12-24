@@ -52,7 +52,7 @@
 
 开始前先确认本地只需准备下表中的宿主工具：
 
-- **无需在本地安装 R 或购买商业 SAS**：R 4.5.2 与 OpenSAS 0.9.1 运行在预构建 Docker 沙箱中，执行一键配环境脚本时会自动拉取。
+- **无需在本地安装 R 或购买商业 SAS**：R 4.5.2 与 [OpenSAS](https://github.com/kirha-ai/opensas) 0.9.1 运行在预构建 Docker 沙箱中，执行一键配环境脚本时会自动拉取。
 - **阶段 1–3 仅需 Python（无需 Docker）**：只有阶段 4–5（执行 R/SAS 代码与双语对比）才需要启动 Docker。
 - **想零安装直接试玩？** 可跳过本地配置，直接跳转 **[GitHub Codespaces](#方式-3云端零安装试玩github-codespaces)**。
 
