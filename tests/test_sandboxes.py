@@ -1,4 +1,4 @@
-"""Tests for prebuilt GHCR sandbox resolution, scripts/sandboxes.py, install.ps1, and Codespaces config."""
+"""Tests for prebuilt GHCR sandbox resolution, scripts/sandboxes.py, setup scripts, and Codespaces config."""
 from __future__ import annotations
 
 import json
@@ -40,7 +40,7 @@ def test_publish_sandboxes_workflow_structure():
     assert build_step["with"]["platforms"] == "linux/amd64,linux/arm64"
 
 
-def test_devcontainer_and_install_ps1_integrity():
+def test_devcontainer_and_setup_scripts_integrity():
     dc_path = HARNESS_ROOT / ".devcontainer" / "devcontainer.json"
     post_create = HARNESS_ROOT / ".devcontainer" / "post-create.sh"
     assert dc_path.is_file() and post_create.is_file()
@@ -48,12 +48,55 @@ def test_devcontainer_and_install_ps1_integrity():
     assert any("docker-in-docker" in key for key in dc["features"])
     assert ".devcontainer/post-create.sh" in dc["postCreateCommand"]
 
-    install_ps1 = HARNESS_ROOT / "scripts" / "install.ps1"
-    assert install_ps1.is_file()
-    ps_text = install_ps1.read_text(encoding="ascii")
-    assert "$Mirror" in ps_text
-    assert "uv sync --frozen" in ps_text
-    assert "sandboxes.py" in ps_text
+    assert not (HARNESS_ROOT / "scripts" / "install.ps1").exists()
+
+    setup_bat = HARNESS_ROOT / "scripts" / "setup.bat"
+    assert setup_bat.is_file()
+    raw_bat = setup_bat.read_bytes()
+    assert b"\r\n" in raw_bat
+    assert b"\n" not in raw_bat.replace(b"\r\n", b"")
+    bat_text = raw_bat.decode("ascii")
+    for token in (
+        "PYTHONUTF8=1",
+        "--help",
+        "--mirror",
+        "--pull-images",
+        "--build-images",
+        "--registry",
+        "--only",
+        "--fallback-build",
+        "uv sync --frozen",
+        "sandboxes.py",
+    ):
+        assert token in bat_text
+    assert "install.ps1" not in bat_text.lower()
+    assert "powershell" not in bat_text.lower()
+    for line in bat_text.splitlines():
+        if line.lstrip().lower().startswith("if "):
+            assert "%errorlevel%" not in line.lower(), f"Avoid %ERRORLEVEL% in IF line: {line}"
+
+    setup_sh = HARNESS_ROOT / "scripts" / "setup.sh"
+    assert setup_sh.is_file()
+    sh_text = setup_sh.read_text(encoding="utf-8")
+    for token in ("--mirror", "--pull-images", "sandboxes.py", "uv sync --frozen"):
+        assert token in sh_text
+
+
+def test_docs_use_cmd_only_without_powershell():
+    rel_paths = (
+        "README.md",
+        "README.zh-CN.md",
+        "AGENT_README.md",
+        "llms.txt",
+        "adapters/codex/README.md",
+        "adapters/pi/README.md",
+        "scripts/sandboxes.py",
+        "scripts/setup.bat",
+    )
+    for rel in rel_paths:
+        text = (HARNESS_ROOT / rel).read_text(encoding="utf-8").lower()
+        assert "install.ps1" not in text, f"Unexpected install.ps1 reference in {rel}"
+        assert "powershell" not in text, f"Unexpected PowerShell reference in {rel}"
 
 
 def test_prebuilt_image_candidates(monkeypatch):

@@ -108,7 +108,7 @@ export function callBackend(operation: string, projectRoot: string, payload: unk
       if (killTimer) clearTimeout(killTimer);
       signal?.removeEventListener("abort", abort);
     };
-    child.on("error", (error) => { cleanup(); reject(new Error(`无法启动 TFL 后端：${error.message}。请运行 scripts/setup.sh。`)); });
+    child.on("error", (error) => { cleanup(); reject(new Error(`无法启动 TFL 后端：${error.message}。请运行 scripts/setup.sh（Windows CMD 请运行 scripts\\setup.bat）。`)); });
     child.on("close", () => {
       cleanup();
       if (oversized) return resolvePromise({ ok: false, error: { code: "RESPONSE_TOO_LARGE",

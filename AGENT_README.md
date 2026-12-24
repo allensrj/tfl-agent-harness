@@ -25,13 +25,13 @@ Before running any study, verify prerequisites in order from the repository root
 # macOS / Linux (one command: installs .venv, pulls prebuilt GHCR sandboxes, runs doctor)
 ./scripts/setup.sh --pull-images            # add --mirror cn for China PyPI/Python mirrors
 
-# Windows PowerShell (auto-installs uv + Python 3.11+ + .venv + pulls images + runs doctor)
-.\scripts\install.ps1                       # add -Mirror cn for China mirrors
+# Windows CMD (uses uv if installed, otherwise falls back to Python 3.11+ + pip)
+scripts\setup.bat --pull-images             # add --mirror cn for China PyPI/Python mirrors
 
 # Manual sandbox management & diagnostics (cross-platform)
-.venv/bin/python scripts/sandboxes.py pull  # or --registry <mirror-prefix> / load <archive.tar>
+.venv/bin/python scripts/sandboxes.py pull  # Windows CMD: .venv\Scripts\python.exe scripts\sandboxes.py pull
 .venv/bin/python scripts/sandboxes.py doctor
-.venv/bin/python -m pytest -q               # Windows: .venv\Scripts\python.exe -m pytest -q
+.venv/bin/python -m pytest -q               # Windows CMD: .venv\Scripts\python.exe -m pytest -q
 
 # Fallback local image build (only needed when customizing R/SAS packages)
 .venv/bin/python scripts/sandboxes.py build
@@ -51,8 +51,7 @@ Prepare a target study directory containing the 4 read-only input folders (`data
 
 ```bash
 ./start.sh <agent> /absolute/path/to/study --prepare-only
-# Windows CMD:        start.bat <agent> C:\path\to\study --prepare-only
-# Windows PowerShell: .\start.bat <agent> C:\path\to\study --prepare-only
+# Windows CMD: start.bat <agent> C:\path\to\study --prepare-only
 ```
 
 Supported `<agent>` identifiers:

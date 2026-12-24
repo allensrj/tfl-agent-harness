@@ -6,7 +6,7 @@ Pi 适配器保留在仓库根目录（`.pi/extensions/tfl.ts`、`.pi/support/*.
 
 ```bash
 ./scripts/setup.sh --pull-images
-# Windows PowerShell: .\scripts\install.ps1
+# Windows CMD: scripts\setup.bat --pull-images
 ./start.sh pi /path/to/your-study
 # Windows CMD: start.bat pi C:\path\to\your-study
 ```

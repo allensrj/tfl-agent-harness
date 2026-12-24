@@ -2,7 +2,7 @@
 """Cross-platform sandbox image manager and environment doctor for tfl-agent-harness.
 
 Uses stdlib only (and reuses harness.project constants when importable) with ASCII
-status markers so Windows CMD/PowerShell GBK terminals render cleanly.
+status markers so Windows CMD GBK terminals render cleanly.
 """
 from __future__ import annotations
 
@@ -85,6 +85,12 @@ def _selected_keys(only: str) -> list[str]:
     return ["r", "sas"] if only == "all" else [only]
 
 
+def _sandboxes_cmd_prefix() -> str:
+    if os.name == "nt":
+        return r".venv\Scripts\python.exe scripts\sandboxes.py"
+    return ".venv/bin/python scripts/sandboxes.py"
+
+
 def _docker_available() -> tuple[str | None, bool]:
     docker_cli = shutil.which("docker")
     if not docker_cli:
@@ -104,7 +110,7 @@ def _print_docker_missing_help(docker_cli: str | None) -> None:
     if os.name == "nt":
         print("  Windows fix:")
         print("    1. Install/start Docker Desktop: https://docs.docker.com/get-docker/")
-        print("    2. Ensure WSL 2 is enabled (run in admin PowerShell if prompted):")
+        print("    2. Ensure WSL 2 is enabled (run in Administrator CMD if prompted):")
         print("         wsl --install")
         print("         wsl --update")
         print("    3. Wait until Docker Desktop reports 'Engine running', then re-run:")
@@ -195,10 +201,11 @@ def cmd_pull(args: argparse.Namespace) -> int:
             if _build_one(docker_cli, key):
                 continue
         print(f"[FAIL] Could not pull prebuilt image for {local_tag}.")
+        cmd_prefix = _sandboxes_cmd_prefix()
         print("  Options:")
-        print(f"    1. Use a mirror registry: python scripts/sandboxes.py pull --only {key} --registry <mirror-prefix>")
-        print("    2. Load an offline archive: python scripts/sandboxes.py load <archive.tar.gz>")
-        print(f"    3. Build locally: python scripts/sandboxes.py build --only {key}")
+        print(f"    1. Use a mirror registry: {cmd_prefix} pull --only {key} --registry <mirror-prefix>")
+        print(f"    2. Load an offline archive: {cmd_prefix} load <archive.tar>")
+        print(f"    3. Build locally: {cmd_prefix} build --only {key}")
         failed.append(key)
     return 1 if failed else 0
 
@@ -338,7 +345,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             print(f"[OK] Python packages ready ({len(info['dependencies'])}/{len(info['dependencies'])})")
         else:
             print(f"[MISSING] Python packages missing: {', '.join(missing_deps)}")
-            print("  Fix: scripts\\setup.bat (Windows) or ./scripts/setup.sh (macOS/Linux)")
+            print("  Fix: scripts\\setup.bat (Windows CMD) or ./scripts/setup.sh (macOS/Linux)")
         if info["sas_report_font_ready"]:
             print("[OK] ReportLab PDF font ready")
         else:
@@ -354,7 +361,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 print(f"[OK] Sandbox {key.upper()}: {item['local_tag']} ({item['matched_ref']})")
             else:
                 print(f"[MISSING] Sandbox {key.upper()}: {item['local_tag']}")
-                print(f"  Fix: python scripts/sandboxes.py pull --only {key}")
+                print(f"  Fix: {_sandboxes_cmd_prefix()} pull --only {key}")
                 print(f"  Alt: docker build -t {item['local_tag']} {PREBUILT_SANDBOXES[key]['context']}/")
         print("")
         if info["ready_for_execution"]:

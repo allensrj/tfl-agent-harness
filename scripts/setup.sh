@@ -9,11 +9,20 @@ FALLBACK_BUILD=""
 REGISTRY=""
 ONLY="all"
 SKIP_DOCTOR="0"
+IMAGE_EXIT="0"
+
+require_value() {
+  if [[ $# -lt 2 || -z "${2:-}" ]]; then
+    echo "Error: Option $1 requires a value." >&2
+    exit 1
+  fi
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --mirror)
-      MIRROR="${2:-}"
+      require_value "$1" "${2:-}"
+      MIRROR="$2"
       shift 2
       ;;
     --pull-images)
@@ -29,11 +38,13 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --registry)
-      REGISTRY="${2:-}"
+      require_value "$1" "${2:-}"
+      REGISTRY="$2"
       shift 2
       ;;
     --only)
-      ONLY="${2:-all}"
+      require_value "$1" "${2:-}"
+      ONLY="$2"
       shift 2
       ;;
     --skip-doctor)
@@ -58,17 +69,29 @@ if [[ "$MIRROR" == "cn" ]]; then
   export PIP_INDEX_URL="https://pypi.tuna.tsinghua.edu.cn/simple"
 fi
 
+if ! command -v uv >/dev/null 2>&1; then
+  for dir in "$HOME/.local/bin" "$HOME/.cargo/bin"; do
+    if [[ -x "$dir/uv" ]]; then
+      export PATH="$dir:$PATH"
+    fi
+  done
+fi
+
 if command -v uv >/dev/null 2>&1; then
   echo "Using uv to install locked Python dependencies into .venv..."
   uv sync --frozen
 else
   echo "uv not found; falling back to venv + pip (uv is recommended: https://docs.astral.sh/uv/getting-started/installation/)."
-  if command -v python3 >/dev/null 2>&1; then
-    SYS_PYTHON="python3"
-  elif command -v python >/dev/null 2>&1; then
-    SYS_PYTHON="python"
-  else
-    echo "Error: python3/python (>=3.11) is required." >&2
+  SYS_PYTHON=""
+  for candidate in python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1; then
+      SYS_PYTHON="$candidate"
+      break
+    fi
+  done
+  if [[ -z "$SYS_PYTHON" ]]; then
+    echo "Error: Python 3.11+ was not found on PATH." >&2
+    echo "Install uv (curl -LsSf https://astral.sh/uv/install.sh | sh) or Python 3.11+, then re-run ./scripts/setup.sh." >&2
     exit 1
   fi
   "$SYS_PYTHON" -m venv .venv
@@ -101,13 +124,24 @@ if [[ "$IMAGE_ACTION" == "pull" ]]; then
   if [[ -n "$FALLBACK_BUILD" ]]; then
     PULL_ARGS+=("$FALLBACK_BUILD")
   fi
-  "$VENV_PY" "${PULL_ARGS[@]}"
+  if ! "$VENV_PY" "${PULL_ARGS[@]}"; then
+    IMAGE_EXIT="1"
+  fi
 elif [[ "$IMAGE_ACTION" == "build" ]]; then
-  "$VENV_PY" scripts/sandboxes.py build --only "$ONLY"
+  if ! "$VENV_PY" scripts/sandboxes.py build --only "$ONLY"; then
+    IMAGE_EXIT="1"
+  fi
 fi
 
 echo ""
-echo "Python dependencies are ready in .venv."
+if [[ "$IMAGE_EXIT" != "0" ]]; then
+  echo "[WARN] Python dependencies are ready in .venv (Stages 1-3 work now),"
+  echo "       but sandbox image setup did not complete."
+  echo "       Start Docker and retry:"
+  echo "         $VENV_PY scripts/sandboxes.py pull"
+else
+  echo "Python dependencies are ready in .venv."
+fi
 if [[ "$SKIP_DOCTOR" != "1" ]]; then
   echo ""
   echo "=== Environment Doctor ==="
@@ -129,3 +163,4 @@ echo "  ./start.sh codex       examples/demo1 --prepare-only"
 echo "  ./start.sh pi          examples/demo1"
 echo "  ./start.sh dsh         examples/demo1 --prepare-only"
 echo "  ./start.sh workbuddy   examples/demo1 --prepare-only"
+exit "$IMAGE_EXIT"

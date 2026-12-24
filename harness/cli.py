@@ -63,7 +63,7 @@ def handle(request):
     except (KeyError, ValueError, TypeError, FileNotFoundError) as e:
         return {"ok": False, "error": {"code": "INVALID_REQUEST", "message": str(e)}}
     except ImportError as e:
-        return {"ok": False, "error": {"code": "DEPENDENCY_MISSING", "message": str(e), "next_action": "请运行 scripts/setup.sh。"}}
+        return {"ok": False, "error": {"code": "DEPENDENCY_MISSING", "message": str(e), "next_action": "请运行 scripts/setup.sh（Windows CMD 请运行 scripts\\setup.bat）。"}}
     except Exception as e:
         return {"ok": False, "error": {"code": "INTERNAL_ERROR", "message": f"{type(e).__name__}: {e}"}}
 

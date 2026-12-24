@@ -7,6 +7,7 @@ Thank you for considering contributing to **tfl-agent-harness**! By submitting a
 ```bash
 # 1. Install Python dependencies and pull prebuilt sandboxes (uv recommended)
 ./scripts/setup.sh --pull-images
+# Windows CMD: scripts\setup.bat --pull-images
 
 # 2. Optional: build execution sandboxes locally (when modifying sandbox/ Dockerfiles)
 .venv/bin/python scripts/sandboxes.py build

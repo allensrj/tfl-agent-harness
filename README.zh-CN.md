@@ -26,10 +26,10 @@
   │  统一协议:       进程内零依赖 stdio MCP Server（15 工具） / JSON CLI
   ▼
 确定性 TFL 核心（harness/）
-  ├── 输入与快照:    ADaM + Define-XML 2.0/2.1 + Tracker + Shell DOCX/PNG（SHA-256 冻结）
-  ├── 标注与审阅:    稳定 row_id + CDISC ARS v1.0 + 本机浏览器审阅页 + 离线 HTML 存档
-  ├── 隔离沙箱执行:  --network=none Docker 沙箱（R 4.5.2 & OpenSAS 0.9.1，非 root，只读根文件系统）
-  └── 验收与对账:    静态护栏 + 版式/统计/qc_rules 核验 + R vs SAS 可视化对比 PDF
+  ├── 输入与快照 (阶段 1):          ADaM + Define-XML 2.0/2.1 + Tracker + Shell DOCX/PNG（SHA-256 冻结）
+  ├── 标注与审阅 (阶段 2–3，仅 Python): 稳定 row_id + CDISC ARS v1.0 + 本机浏览器审阅页 + 离线 HTML 存档
+  ├── 隔离沙箱执行 (阶段 4，需 Docker): --network=none 沙箱（R 4.5.2 & OpenSAS 0.9.1，非 root，只读根文件系统）
+  └── 验收与对账 (阶段 5):            静态护栏 + 版式/统计/qc_rules 核验 + R vs SAS 可视化对比 PDF
 ```
 
 ---
@@ -48,72 +48,105 @@
 
 ---
 
-## 前置条件与一键下载
+## 前置条件
 
-开始前可按下方安装本地工具，也可以跳过本地配置直接点 **[GitHub Codespaces](#一键环境准备)** 零安装云端试玩。**本机无需单独安装 R 或购买商业 SAS 授权**，默认直接拉取多架构预构建 Docker 沙箱，避免本地 `docker build` 因网络/依赖包超时失败。
+开始前先确认本地只需准备下表中的宿主工具：
 
-| 组件 | 是否必需 | 官方下载 / 文档链接 | 用途说明 |
+- **无需在本地安装 R 或购买商业 SAS**：R 4.5.2 与 OpenSAS 0.9.1 运行在预构建 Docker 沙箱中，执行一键配环境脚本时会自动拉取。
+- **阶段 1–3 仅需 Python（无需 Docker）**：只有阶段 4–5（执行 R/SAS 代码与双语对比）才需要启动 Docker。
+- **想零安装直接试玩？** 可跳过本地配置，直接跳转 **[GitHub Codespaces](#方式-3云端零安装试玩github-codespaces)**。
+
+| 工具 | 是否必需 | 下载 / 官方指引 | 说明 |
 | :--- | :---: | :--- | :--- |
-| **`uv`**（推荐） | 推荐 | [docs.astral.sh/uv](https://docs.astral.sh/uv/getting-started/installation/) | 自动托管下载 **Python 3.11+** 并按 `uv.lock` 锁定安装 `.venv`（`install.ps1` 会自动装 `uv`；未装时 `setup.sh` / `setup.bat` 回退至 `pip`） |
-| **Python 3.11+** | 由 `uv` 自动托管 | [python.org/downloads](https://www.python.org/downloads/) | 运行确定性核心引擎、MCP 服务与 CLI（仅不用 `uv` 时需手动安装） |
-| **Docker Desktop / Engine** | 阶段 4–5 必需 | [docs.docker.com/get-docker](https://docs.docker.com/get-docker/) | 在 `--network=none` 只读沙箱中安全运行 R/SAS 代码（Windows 请启用 WSL 2 后端；**阶段 1–3 无需 Docker**） |
-| **R 沙箱镜像**（`tfl-r-sandbox`） | 跑 R 必需 | 预构建：`ghcr.io/allensrj/tfl-r-sandbox:4.5.2`（`scripts/sandboxes.py pull`） | `rocker/r-ver:4.5.2` + 固定 P3M CRAN 快照（`2026-01-26`），`amd64`/`arm64` |
-| **OpenSAS 沙箱镜像**（`tfl-sas-sandbox:0.9.1`） | 跑 SAS 必需 | 预构建：`ghcr.io/allensrj/tfl-sas-sandbox:0.9.1`（`scripts/sandboxes.py pull`） | SHA-256 校验 [`kirha-ai/opensas v0.9.1`](https://github.com/kirha-ai/opensas/releases/tag/v0.9.1)，`amd64`/`arm64` |
+| **Git** | **必需** | [git-scm.com/downloads](https://git-scm.com/downloads)（Windows：[Git for Windows](https://git-scm.com/downloads/win)） | 用于克隆仓库 |
+| **`uv` 或 Python 3.11+** | **必需，二选一** | **`uv`**（推荐）：[docs.astral.sh/uv](https://docs.astral.sh/uv/getting-started/installation/)<br>**Python 3.11+**：[python.org/downloads](https://www.python.org/downloads/) | 推荐装 `uv`：会自动下载 Python 3.11+ 并按 `uv.lock` 创建 `.venv`（无需另装 Python）。改用 Python 3.11+ 时，Windows 安装请勾选 **Add python.exe to PATH**，脚本会自动回退到 `venv + pip` |
+| **Docker Desktop / Engine** | 阶段 4–5 必需 | [docs.docker.com/get-docker](https://docs.docker.com/get-docker/) | 用于在 `--network=none` 只读沙箱中运行 R / OpenSAS。**Windows 请使用 Docker Desktop（WSL 2 后端）**，拉取镜像前请先启动并等待状态变为 **Engine running** |
+| **Coding Agent 宿主** | **必需** | 任选下方 [12+ 款支持宿主](#支持的-coding-agent-宿主) | 本仓库不内置 LLM API；需自备宿主并登录你的模型账号 |
 | **Node.js 20+** | 可选 | [nodejs.org](https://nodejs.org/) | 仅 Pi 1.4+ 原生扩展与 JS 冒烟测试需要 |
-| **Coding Agent 宿主** | **必需** | 任选下方 [12+ 款支持宿主](#支持的-coding-agent-宿主) | 承担临床推理、标注起草、编程与失败修复 |
 
-### 一键环境准备
+> [!NOTE]
+> **沙箱镜像无需手动下载**：R 沙箱（`tfl-r-sandbox`，拉取自 `ghcr.io/allensrj/tfl-r-sandbox:4.5.2`）和 OpenSAS 沙箱（`tfl-sas-sandbox:0.9.1`，拉取自 `ghcr.io/allensrj/tfl-sas-sandbox:0.9.1`）均为多架构预构建镜像（`amd64`/`arm64`），在下方「一键配环境」中加 `--pull-images` 即可自动拉取并打标签。
 
-#### 方式 1：零安装云端试玩（GitHub Codespaces）
+---
+
+## 一键配环境
+
+一键脚本会自动完成 3 件事：
+1. 创建 `.venv` 并安装锁定版本的 Python 依赖（优先 `uv sync --frozen`，无 `uv` 时自动回退到 `venv + pip`）；
+2. 传入 `--pull-images` 时，自动拉取并标记预构建 R 4.5.2 与 OpenSAS 0.9.1 Docker 沙箱镜像；
+3. 自动运行 `scripts/sandboxes.py doctor`，分别报告 **阶段 1–3** 与 **阶段 4–5** 的就绪状态。
+
+### 方式 1：macOS / Linux
+
+*可选：如未安装 `uv`，先执行 `curl -LsSf https://astral.sh/uv/install.sh | sh` 安装（跳过也可以，脚本会自动回退到系统 `python3` + `pip`）。*
+
+```bash
+git clone https://github.com/allensrj/tfl-agent-harness.git
+cd tfl-agent-harness
+
+# 完整配置（推荐）：创建 .venv + 拉取预构建 R/OpenSAS 沙箱镜像 + doctor 诊断
+./scripts/setup.sh --pull-images
+
+# 国内网络：自动使用清华 PyPI 与 npmmirror Python 镜像
+./scripts/setup.sh --mirror cn --pull-images
+
+# 暂不装 Docker：仅配 Python 环境（可先跑通阶段 1–3）
+./scripts/setup.sh
+```
+
+后续随时可单独拉取镜像或检查环境：
+
+```bash
+.venv/bin/python scripts/sandboxes.py pull
+.venv/bin/python scripts/sandboxes.py doctor
+```
+
+### 方式 2：Windows（命令提示符 CMD）
+
+1. **打开命令提示符（CMD）**：按 `Win + R`，输入 `cmd`，回车。
+2. **准备 `uv` 或 Python 3.11+（二选一）**：
+   - **推荐（`uv`）**：在 CMD 中执行 `winget install --id=astral-sh.uv -e`，安装完成后**关闭并重新打开 CMD**（无需另装 Python）。
+   - **备选（Python 3.11+）**：确保 `py -3` 或 `python` 已在 `PATH` 中且版本 ≥ 3.11（`setup.bat` 会自动回退到 `venv + pip`）。
+3. **如需执行阶段 4–5（R/SAS 运行与双语对比）**：先启动 **Docker Desktop**，等待左下角/状态栏显示 **Engine running**。若提示缺少 WSL 2，请在**管理员 CMD** 中运行 `wsl --install` 并重启电脑，再打开 Docker Desktop。
+
+```bat
+git clone https://github.com/allensrj/tfl-agent-harness.git
+cd tfl-agent-harness
+
+:: 完整配置（推荐）：创建 .venv + 拉取预构建 R/OpenSAS 沙箱镜像 + doctor 诊断
+scripts\setup.bat --pull-images
+
+:: 国内网络：自动使用清华 PyPI 与 npmmirror Python 镜像
+scripts\setup.bat --mirror cn --pull-images
+
+:: 暂不装 Docker：仅配 Python 环境（可先跑通阶段 1–3）
+scripts\setup.bat
+```
+
+后续随时可在 CMD 中单独拉取镜像或检查环境：
+
+```bat
+.venv\Scripts\python.exe scripts\sandboxes.py pull
+.venv\Scripts\python.exe scripts\sandboxes.py doctor
+```
+
+### 方式 3：云端零安装试玩（GitHub Codespaces）
 
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/allensrj/tfl-agent-harness?quickstart=1)
 
 点击徽章即可在浏览器中直接启动环境（GitHub 个人账号每月免费 60 小时），通过 [`.devcontainer/`](.devcontainer/) 自动备齐 **Python 3.13、`uv`、Docker-in-Docker、Node.js 22 及双语沙箱镜像**。无需折腾本地 WSL 2 或 Docker，本机 CDISC ARS 审阅页也可通过自动端口转发直接打开。
 
-#### 方式 2：macOS / Linux 一键准备
+<details>
+<summary><b>进阶镜像选项（自定义镜像源 / 拉取失败兜底构建 / 离线 <code>.tar</code> 导入 / 本地 <code>docker build</code>）</b></summary>
+
+**macOS / Linux**
 
 ```bash
-git clone https://github.com/allensrj/tfl-agent-harness.git
-cd tfl-agent-harness
-./scripts/setup.sh --pull-images            # 国内网络可加 --mirror cn 自动走清华/npmmirror 源
-```
-
-*（如未安装 `uv`，可先运行 `curl -LsSf https://astral.sh/uv/install.sh | sh` 安装，或直接由 `setup.sh` 回退至系统 Python + `pip`。）*
-
-#### 方式 3：Windows PowerShell 一条命令
-
-**无需提前手动安装 Python 或 `uv`**——`install.ps1` 会自动安装 `uv`、托管下载 Python 3.11+ 并创建 `.venv`、在 Docker Desktop 运行时自动拉取预构建 R/OpenSAS 镜像，最后运行 `doctor` 诊断：
-
-```powershell
-git clone https://github.com/allensrj/tfl-agent-harness.git
-cd tfl-agent-harness
-.\scripts\install.ps1                       # 国内网络可加 -Mirror cn 自动走清华/npmmirror 源
-```
-
-<details>
-<summary><b>Windows CMD / Git Bash</b></summary>
-
-**命令提示符（CMD）** *（已装 `uv` 时自动使用，否则回退到 `py -3` / `python` + `pip`）*：
-
-```bat
-git clone https://github.com/allensrj/tfl-agent-harness.git
-cd tfl-agent-harness
-scripts\setup.bat --pull-images
-start.bat opencode examples\demo1 --prepare-only
-.venv\Scripts\python.exe -m pytest -q
-```
-
-**Git Bash**：可直接执行 `./scripts/setup.sh --pull-images` 与 `./start.sh opencode examples/demo1 --prepare-only`。
-
-</details>
-
-<details>
-<summary><b>自定义镜像源、离线 <code>.tar</code> 导入或本地 <code>docker build</code></b></summary>
-
-```bash
-# 指定自定义镜像仓库前缀（如阿里云 ACR / 企业私有 Harbor）
+# 指定自定义镜像仓库前缀（如阿里云 ACR / 企业私有 Harbor，也可设置环境变量 TFL_IMAGE_REGISTRY）
 ./scripts/setup.sh --pull-images --registry <mirror-prefix>
-# 或设置环境变量 TFL_IMAGE_REGISTRY=<mirror-prefix>
+
+# 拉取失败时自动回退到本地 docker build
+./scripts/setup.sh --pull-images --fallback-build
 
 # 在网络良好的机器导出离线镜像包（便于网盘/内网分发）
 .venv/bin/python scripts/sandboxes.py save tfl-sandboxes.tar
@@ -126,17 +159,29 @@ start.bat opencode examples\demo1 --prepare-only
 # 等价原始命令：
 # docker build -t tfl-r-sandbox sandbox/
 # docker build -t tfl-sas-sandbox:0.9.1 sandbox/sas/
+```
 
-# 随时执行环境诊断（分别报告阶段 1-3 与阶段 4-5 就绪状态）
-.venv/bin/python scripts/sandboxes.py doctor
+**Windows（CMD）**
+
+```bat
+:: 指定自定义镜像仓库前缀（也可 set TFL_IMAGE_REGISTRY=<mirror-prefix>）
+scripts\setup.bat --pull-images --registry <mirror-prefix>
+
+:: 拉取失败时自动回退到本地 docker build
+scripts\setup.bat --pull-images --fallback-build
+
+:: 导出 / 导入离线镜像包
+.venv\Scripts\python.exe scripts\sandboxes.py save tfl-sandboxes.tar
+.venv\Scripts\python.exe scripts\sandboxes.py load tfl-sandboxes.tar
+
+:: 兜底：从 Dockerfile 本地构建
+.venv\Scripts\python.exe scripts\sandboxes.py build
 ```
 
 </details>
 
 <details>
-<summary><b>不使用 <code>uv</code>，直接用原生 <code>pip</code> 安装</b></summary>
-
-当未安装 `uv` 时，`./scripts/setup.sh`（以及 Windows 下的 `scripts\setup.bat`）会自动回退到 `pip`；也可以手动执行：
+<summary><b>不使用一键脚本，手动原生 <code>pip</code> 安装</b></summary>
 
 **macOS / Linux**
 
@@ -146,7 +191,7 @@ python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 ```
 
-**Windows（CMD / PowerShell）**
+**Windows（CMD）**
 
 ```bat
 py -3 -m venv .venv
@@ -156,9 +201,10 @@ py -3 -m venv .venv
 
 </details>
 
-### `.venv` 内置 Python 包清单
+<details>
+<summary><b>查看已安装依赖清单（<code>.venv</code> Python 包与沙箱依赖）</b></summary>
 
-所有 Python 依赖均已在 [`pyproject.toml`](pyproject.toml) 声明并在 [`uv.lock`](uv.lock) 锁定（执行 `./scripts/setup.sh` 或 Windows 下的 `scripts\setup.bat` 即可一次装齐，无需逐个安装）：
+所有 Python 依赖均已在 [`pyproject.toml`](pyproject.toml) 声明并在 [`uv.lock`](uv.lock) 锁定（执行 `./scripts/setup.sh` 或 Windows CMD 下的 `scripts\setup.bat` 即可一次装齐，无需逐个安装）：
 
 | 包名 | 版本约束 | 用途说明 |
 | :--- | :--- | :--- |
@@ -173,24 +219,37 @@ py -3 -m venv .venv
 | `pyyaml` | `>=6,<7` | 读取编程模板目录与适配器 YAML 配置 |
 | `pytest` *(开发)* | `>=8,<10` | Python 单元、MCP、适配器与 Docker 集成测试 |
 
-### 沙箱容器预装依赖
+**沙箱容器预装依赖**：
 
 - **R 沙箱（`sandbox/Dockerfile`，`rocker/r-ver:4.5.2`，P3M 快照 `2026-01-26`）**：`reporter`、`haven`、`dplyr`、`tidyr`、`tibble`、`stringr`、`purrr`、`forcats`、`lubridate`、`survival`、`emmeans`、`broom`、`ggplot2`，运行期自动预加载 `R/tfl_io.R`。
 - **OpenSAS 沙箱（`sandbox/sas/Dockerfile`，`v0.9.1`）**：构建时自动下载并 SHA-256 校验官方二进制（`amd64`/`arm64`），运行期自动预加载 `SAS/tfl_macros.sas`（`%tfl_fmt_*`、`%tfl_stats`、`%tfl_freq`、`%tfl_final`、`%tfl_export`）。
+
+</details>
 
 ---
 
 ## 5 分钟快速上手（`examples/demo1/`）
 
+可将下方命令中的 `opencode` 替换为 `claude-code`、`codex`、`pi`、`cursor`、`gemini-cli` 等任意支持的宿主。
+
+**macOS / Linux**
+
 ```bash
-# 为你的 Coding Agent 准备自带的公开样例研究（可将 opencode 替换为 claude-code / codex / pi 等）
-# Windows CMD: start.bat opencode examples\demo1 --prepare-only
-# Windows PowerShell: .\start.bat opencode examples\demo1 --prepare-only
+# 为你的 Coding Agent 准备自带的公开样例研究
 ./start.sh opencode examples/demo1 --prepare-only
 
 # 运行测试确认环境正常
-# Windows (CMD / PowerShell): .venv\Scripts\python.exe -m pytest -q
 .venv/bin/python -m pytest -q
+```
+
+**Windows（CMD）**
+
+```bat
+:: 为你的 Coding Agent 准备自带的公开样例研究
+start.bat opencode examples\demo1 --prepare-only
+
+:: 运行测试确认环境正常
+.venv\Scripts\python.exe -m pytest -q
 ```
 
 随后在你的 Coding Agent 中打开 `examples/demo1`，直接发送：
@@ -211,7 +270,7 @@ py -3 -m venv .venv
 
 ## 支持的 Coding Agent 宿主
 
-所有宿主共用完全一致的启动参数与确定性核心——macOS/Linux/Git Bash 使用 `./start.sh <agent> <研究目录> [选项]`，Windows CMD 使用 `start.bat <agent> <研究目录> [选项]`，Windows PowerShell 使用 `.\start.bat <agent> <研究目录> [选项]`：
+所有宿主共用完全一致的启动参数与确定性核心——macOS/Linux 使用 `./start.sh <agent> <研究目录> [选项]`，Windows（CMD）使用 `start.bat <agent> <研究目录> [选项]`：
 
 | Coding Agent | 统一启动命令 | MCP 配置与硬护栏亮点 |
 | :--- | :--- | :--- |
@@ -229,7 +288,7 @@ py -3 -m venv .venv
 | **Gemini CLI** | `./start.sh gemini-cli <研究目录> [--prepare-only]` | `.gemini/settings.json` + `BeforeTool` 硬护栏 + `GEMINI.md` |
 | **Generic MCP** | `./start.sh generic <研究目录> [--prepare-only]` | `.mcp.json`（锁定 `--study` stdio）+ `.agents/skills/` + `AGENTS.md` |
 
-> **Windows 说明**：将上表中的 `./start.sh` 替换为 `start.bat`（CMD）或 `.\start.bat`（PowerShell），或在 Git Bash 中直接使用 `./start.sh`。`--isolate-host` 依赖 macOS `sandbox-exec` 或 Linux `bubblewrap`，Windows 上不可用；在 Windows 上仍由 MCP `--study` 锁定、宿主 `PreToolUse` 硬护栏与 `--network=none` Docker 沙箱提供隔离保障。
+> **Windows 说明**：在 Windows 命令提示符（CMD）中，将上表中的 `./start.sh` 替换为 `start.bat` 即可。`--isolate-host` 依赖 macOS `sandbox-exec` 或 Linux `bubblewrap`，Windows 上不可用；在 Windows 上仍由 MCP `--study` 锁定、宿主 `PreToolUse` 硬护栏与 `--network=none` Docker 沙箱提供隔离保障。
 
 详细说明：[Pi](adapters/pi/README.md) · [Codex](adapters/codex/README.md) · [DSH](adapters/dsh/README.md) · [WorkBuddy & CodeBuddy](adapters/workbuddy/README.md) · [通用 MCP](adapters/universal-mcp/README.md)
 
@@ -270,8 +329,8 @@ py -3 -m venv .venv
 | `sandbox/` | 可复现 R（`tfl-r-sandbox`）与 OpenSAS（`tfl-sas-sandbox:0.9.1`）Dockerfile |
 | `references/` | R 与 OpenSAS 0.9.1 编程规范与表型模板 |
 | `.devcontainer/` | GitHub Codespaces / DevContainer 配置（零安装云端试玩） |
-| `start.sh` & `start.bat` | 跨平台统一研究启动器（macOS / Linux / Windows CMD、PowerShell、Git Bash） |
-| `scripts/` | `install.ps1`、`sandboxes.py`、`setup.sh`、`setup.bat`、`create_demo.py`、`manage_snapshots.py`、`extend_attempts.py`、`smoke_*.py` |
+| `start.sh` & `start.bat` | 跨平台统一研究启动器（macOS / Linux / Windows CMD） |
+| `scripts/` | `setup.sh`、`setup.bat`、`sandboxes.py`、`create_demo.py`、`manage_snapshots.py`、`extend_attempts.py`、`smoke_*.py` |
 | `examples/demo1/` | 公开 CDISC Pilot 01 样例研究 |
 | `docs/` | 详细验收契约（`VALIDATION_CONTRACT.md`）、迁移说明（`MIGRATION.md`）与展示截图（`assets/`） |
 | `tests/` | Python 单元/MCP/适配器/Docker 测试（`620 passed`）与 Node.js Pi 冒烟测试 |
@@ -296,9 +355,7 @@ TFL_TEST_DOCKER=1 .venv/bin/python -m pytest -q tests/test_qc_docker.py
 ```
 
 <details>
-<summary><b>Windows（CMD / PowerShell）</b></summary>
-
-**命令提示符（CMD）**
+<summary><b>Windows（CMD）</b></summary>
 
 ```bat
 :: 完整 Python 测试集
@@ -307,7 +364,7 @@ TFL_TEST_DOCKER=1 .venv/bin/python -m pytest -q tests/test_qc_docker.py
 :: Node.js Pi 扩展冒烟测试
 node tests\pi-submit-batch-smoke.mjs
 
-:: 真实 Docker R + OpenSAS 集成测试（需先构建镜像）
+:: 真实 Docker R + OpenSAS 集成测试（需先拉取或构建镜像）
 set TFL_TEST_DOCKER=1
 .venv\Scripts\python.exe -m pytest -q tests\test_qc_docker.py
 set TFL_TEST_DOCKER=
@@ -315,25 +372,6 @@ set TFL_TEST_DOCKER=
 :: 可选 Docker 端到端冒烟脚本
 .venv\Scripts\python.exe scripts\smoke_test.py %TEMP%\tfl-r-smoke
 .venv\Scripts\python.exe scripts\smoke_sas.py %TEMP%\tfl-sas-smoke
-```
-
-**PowerShell**
-
-```powershell
-# 完整 Python 测试集
-.\.venv\Scripts\python.exe -m pytest -q
-
-# Node.js Pi 扩展冒烟测试
-node tests\pi-submit-batch-smoke.mjs
-
-# 真实 Docker R + OpenSAS 集成测试（需先构建镜像）
-$env:TFL_TEST_DOCKER = "1"
-.\.venv\Scripts\python.exe -m pytest -q tests\test_qc_docker.py
-Remove-Item Env:TFL_TEST_DOCKER
-
-# 可选 Docker 端到端冒烟脚本
-.\.venv\Scripts\python.exe scripts\smoke_test.py "$env:TEMP\tfl-r-smoke"
-.\.venv\Scripts\python.exe scripts\smoke_sas.py "$env:TEMP\tfl-sas-smoke"
 ```
 
 </details>

@@ -6,7 +6,7 @@
 
 - [AGENT_README.md](AGENT_README.md): Step-by-step operating manual for Coding Agents (environment bootstrap, study binding, 5-stage workflow, all 15 MCP tools, safety rules, error recovery matrix).
 - [skills/tfl-workflow/SKILL.md](skills/tfl-workflow/SKILL.md): Host-agnostic clinical TFL workflow SOP loaded into supported Coding Agents.
-- [README.md](README.md): English overview, GitHub Codespaces zero-install tryout, prebuilt GHCR sandboxes, one-command setup (`scripts/install.ps1`, `scripts/setup.sh --pull-images`, `scripts/sandboxes.py`), visual showcase, and supported hosts.
+- [README.md](README.md): English overview, GitHub Codespaces zero-install tryout, prebuilt GHCR sandboxes, one-command setup (`scripts/setup.sh --pull-images`, `scripts/setup.bat --pull-images`, `scripts/sandboxes.py`), visual showcase, and supported hosts.
 - [README.zh-CN.md](README.zh-CN.md): Chinese mirror of the main README.
 - [.devcontainer/devcontainer.json](.devcontainer/devcontainer.json): Zero-install GitHub Codespaces / DevContainer configuration.
 
