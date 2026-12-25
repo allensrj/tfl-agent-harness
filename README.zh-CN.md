@@ -400,3 +400,11 @@ set TFL_TEST_DOCKER=
 ## 开源协议与第三方致谢
 
 本项目采用 **Apache License, Version 2.0** 开源，详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)（含 CDISC Pilot 01 公开数据、`define2-1-0.xsl`、`rocker/r-ver` 及 OpenSAS `v0.9.1` 第三方声明）。
+
+---
+
+## 关注公众号
+
+欢迎关注我的公众号「**药企SP程序员Allen**」：
+
+<img src="docs/assets/wechat-official-account.png" alt="微信公众号：药企SP程序员Allen" width="480">

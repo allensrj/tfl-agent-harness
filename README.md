@@ -400,3 +400,11 @@ See [VALIDATION.md](VALIDATION.md) for latest test results and [docs/VALIDATION_
 ## License & Third-Party Notices
 
 Licensed under the **Apache License, Version 2.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE) for copyright and third-party attributions (including CDISC Pilot 01 sample data, `define2-1-0.xsl`, `rocker/r-ver`, and OpenSAS `v0.9.1`).
+
+---
+
+## WeChat Official Account
+
+Welcome to follow my WeChat Official Account **「药企SP程序员Allen」** (欢迎关注我的公众号「药企SP程序员Allen」):
+
+<img src="docs/assets/wechat-official-account.png" alt="WeChat Official Account: 药企SP程序员Allen" width="480">
