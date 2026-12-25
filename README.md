@@ -46,6 +46,17 @@ All screenshots below are rendered directly from a completed public **CDISC Pilo
 | :---: | :---: |
 | ![Dual-language R vs SAS comparison table of contents](docs/assets/compare-summary-sample.png) | ![Table 14.1.2 R vs SAS comparison showing 0 differences](docs/assets/compare-table-sample.png) |
 
+### Full Case Archive (GitHub Releases)
+
+Download the cleaned end-to-end showcase archive from GitHub Releases: **[`cases-20261222.zip`](https://github.com/allensrj/tfl-agent-harness/releases/download/cases-20261222/cases-20261222.zip)** (`122.18 MiB`, 854 files · [Release page](https://github.com/allensrj/tfl-agent-harness/releases/tag/cases-20261222) · SHA-256: `857cb58794286bff3f14948166e7b7c39a1c332557889c819a9c4ed95eb6c40c`). Each case retains `data/`, `define/`, `shell/`, `tracker/`, and `output/` (R/SAS code, rendered PDFs, XPTs, offline annotated shell HTML archives, and dual-language comparison PDFs):
+
+| Case Directory | Study | R vs SAS Compare Summary |
+| :--- | :--- | :--- |
+| `project-cdiscpilot01-20261222-oc-r1-deepseek-v4.1-flash-1214-high` | `CDISCPILOT01` (21 tables) | `21/21` matched |
+| `project-cdiscpilot01-20261222-oc-r1-qwen4-35b-a3b-high` | `CDISCPILOT01` (21 tables) | `16/21` matched (`4` different, `1` incomplete) |
+| `project-Rpilot07-kn189-20261222-oc-r1-deepseek-v4.1-flash-1214-high` | `KN189 Synthetic` (26 tables) | `26/26` matched |
+| `project-Rpilot07-kn189-20261222-oc-r1-qwen4-35b-a3b-high` | `KN189 Synthetic` (26 tables) | `20/26` matched (`5` different, `1` incomplete) |
+
 ---
 
 ## Prerequisites

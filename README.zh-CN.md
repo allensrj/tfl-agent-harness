@@ -46,6 +46,17 @@
 | :---: | :---: |
 | ![R vs SAS 双语对比汇总目录页](docs/assets/compare-summary-sample.png) | ![Table 14.1.2 R vs SAS 对比 0 差异](docs/assets/compare-table-sample.png) |
 
+### 完整实跑案例归档（GitHub Releases）
+
+可通过 GitHub Releases 下载完整端到端实跑产物归档：**[`cases-20261222.zip`](https://github.com/allensrj/tfl-agent-harness/releases/download/cases-20261222/cases-20261222.zip)**（`122.18 MiB`，854 个文件 · [Release 页面](https://github.com/allensrj/tfl-agent-harness/releases/tag/cases-20261222) · SHA-256：`857cb58794286bff3f14948166e7b7c39a1c332557889c819a9c4ed95eb6c40c`）。每个案例均保留 `data/`、`define/`、`shell/`、`tracker/`、`output/`（含 R/SAS 代码、PDF 审阅稿、XPT、离线批注表壳 HTML 存档与双语对比 PDF）：
+
+| 案例目录 | 研究数据集 | R vs SAS 双语对比摘要 |
+| :--- | :--- | :--- |
+| `project-cdiscpilot01-20261222-oc-r1-deepseek-v4.1-flash-1214-high` | `CDISCPILOT01`（21 张表） | `21/21` 全匹配 |
+| `project-cdiscpilot01-20261222-oc-r1-qwen4-35b-a3b-high` | `CDISCPILOT01`（21 张表） | `16/21` 匹配（`4` 差异、`1` 未完成） |
+| `project-Rpilot07-kn189-20261222-oc-r1-deepseek-v4.1-flash-1214-high` | `KN189 Synthetic`（26 张表） | `26/26` 全匹配 |
+| `project-Rpilot07-kn189-20261222-oc-r1-qwen4-35b-a3b-high` | `KN189 Synthetic`（26 张表） | `20/26` 匹配（`5` 差异、`1` 未完成） |
+
 ---
 
 ## 前置条件
