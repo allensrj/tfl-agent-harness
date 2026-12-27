@@ -149,7 +149,7 @@ SHELL_TOOLS = frozenset({
 
 _DIRECT_BYPASS_RE = re.compile(
     r"(?:"
-    r"\b(?:docker|podman|opensas|Rscript)\b"
+    r"\b(?:docker|podman|kiri|opensas|Rscript)\b"
     r"|harness\.(?:cli|service|mcp_server|review|runner|host_guard)\b"
     r"|harness/(?:cli|service|mcp_server|review|runner|host_guard)\.py\b"
     r"|\btfl-agent-harness\b"

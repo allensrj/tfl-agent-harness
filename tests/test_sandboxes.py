@@ -14,9 +14,13 @@ from harness.project import (
     DEFAULT_IMAGE_REGISTRY,
     HARNESS_ROOT,
     Project,
+    docker_command,
+    initialize,
     prebuilt_image_candidates,
+    resolve_docker_context,
 )
-from harness.runner import image_info
+from harness.host_guard import evaluate_tool_call
+from harness.runner import image_info, sandbox_command
 from scripts import sandboxes
 from scripts.create_demo import create_demo
 
@@ -63,6 +67,7 @@ def test_devcontainer_and_setup_scripts_integrity():
         "--pull-images",
         "--build-images",
         "--registry",
+        "--docker-context",
         "--only",
         "--fallback-build",
         "uv sync --frozen",
@@ -78,7 +83,7 @@ def test_devcontainer_and_setup_scripts_integrity():
     setup_sh = HARNESS_ROOT / "scripts" / "setup.sh"
     assert setup_sh.is_file()
     sh_text = setup_sh.read_text(encoding="utf-8")
-    for token in ("--mirror", "--pull-images", "sandboxes.py", "uv sync --frozen"):
+    for token in ("--mirror", "--pull-images", "--docker-context", "sandboxes.py", "uv sync --frozen"):
         assert token in sh_text
 
 
@@ -225,3 +230,101 @@ def test_sandboxes_cli_doctor_json(monkeypatch, capsys):
 
     rc_strict = sandboxes.cmd_doctor(SimpleNamespace(json=False, strict=True))
     assert rc_strict == 1
+
+
+def test_resolve_docker_context_and_command(monkeypatch):
+    monkeypatch.delenv("TFL_DOCKER_CONTEXT", raising=False)
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
+    assert resolve_docker_context() is None
+    assert docker_command() == ["docker"]
+
+    monkeypatch.setenv("DOCKER_CONTEXT", "kiri")
+    assert resolve_docker_context() == "kiri"
+    assert docker_command() == ["docker", "--context", "kiri"]
+
+    monkeypatch.setenv("TFL_DOCKER_CONTEXT", "desktop-linux")
+    assert resolve_docker_context() == "desktop-linux"
+    assert resolve_docker_context("kiri") == "kiri"
+    assert resolve_docker_context("") is None
+    assert docker_command("docker", docker_context="kiri") == ["docker", "--context", "kiri"]
+
+    for bad in ("--host=unix:///tmp/x", "kiri;rm", "-bad", "a b"):
+        with pytest.raises(HarnessError) as exc_info:
+            resolve_docker_context(bad)
+        assert exc_info.value.code == "CONFIG_INVALID"
+
+
+def test_runner_uses_env_docker_context(tmp_path, monkeypatch):
+    root = create_demo(tmp_path / "study")
+    with pytest.raises(HarnessError) as exc_info:
+        initialize(str(root), execution={"docker_context": "kiri"})
+    assert exc_info.value.code == "CONFIG_INVALID"
+
+    project = Project(root)
+    monkeypatch.setenv("TFL_DOCKER_CONTEXT", "kiri")
+    monkeypatch.setattr("harness.runner.shutil.which", lambda name: "/usr/bin/docker")
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(cmd)
+        payload = json.dumps([{"Id": "sha256:kiri123", "RepoDigests": []}])
+        return subprocess.CompletedProcess(cmd, 0, stdout=payload, stderr="")
+
+    monkeypatch.setattr("harness.runner.subprocess.run", fake_run)
+    info = image_info(project, language="r")
+    assert info["id"] == "sha256:kiri123"
+    assert seen[0][:4] == ["docker", "--context", "kiri", "image"]
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    cmd, _name = sandbox_command(
+        project,
+        run_dir,
+        info,
+        root / "data",
+        tmp_path / "spec.json",
+        language="r",
+    )
+    assert cmd[:4] == ["docker", "--context", "kiri", "run"]
+
+
+def test_sandboxes_cli_context_flag(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sandboxes, "_docker_available", lambda context=None: ("/usr/bin/docker", True))
+    monkeypatch.setattr(sandboxes, "_find_local_sandbox", lambda cli, key, context=None: None)
+    monkeypatch.setattr(sandboxes, "_inspect_local", lambda cli, ref, context=None: False)
+    executed: list[list[str]] = []
+    monkeypatch.setattr(sandboxes, "_run_streaming", lambda cmd: (executed.append(cmd), 0)[1])
+
+    assert sandboxes.cmd_pull(
+        SimpleNamespace(only="r", registry=None, context="kiri", force=False, fallback_build=False)
+    ) == 0
+    assert executed[0][:4] == ["/usr/bin/docker", "--context", "kiri", "pull"]
+    assert executed[1][:4] == ["/usr/bin/docker", "--context", "kiri", "tag"]
+
+    archive = tmp_path / "s.tar"
+    archive.write_bytes(b"fake")
+    load_cmds: list[list[str]] = []
+
+    def fake_load_run(cmd, **kwargs):
+        load_cmds.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="Loaded image: tfl-r-sandbox:latest\n", stderr="")
+
+    monkeypatch.setattr(sandboxes.subprocess, "run", fake_load_run)
+    assert sandboxes.cmd_load(SimpleNamespace(archive=str(archive), context="kiri")) == 0
+    assert load_cmds[0][:4] == ["/usr/bin/docker", "--context", "kiri", "load"]
+
+    monkeypatch.setattr(sandboxes, "_docker_runtime_info", lambda cli, context=None: (context, "Kiri 28.0.0"))
+    capsys.readouterr()
+    assert sandboxes.cmd_doctor(SimpleNamespace(context="kiri", json=True, strict=False)) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["docker_context"] == "kiri"
+    assert data["docker_runtime"] == "Kiri 28.0.0"
+
+    assert sandboxes.cmd_doctor(SimpleNamespace(context="bad;ctx", json=False, strict=False)) == 1
+
+
+def test_host_guard_blocks_direct_kiri_cli(tmp_path):
+    study = create_demo(tmp_path / "study")
+    decision = evaluate_tool_call(study, "bash", {"command": "kiri run --rm alpine echo hi"})
+    assert decision.allowed is False
+    assert decision.reason

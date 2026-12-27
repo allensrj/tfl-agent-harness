@@ -13,7 +13,7 @@ from statistics import median
 from pathlib import Path
 
 from .common import HarnessError, atomic_json, file_hash, read_json
-from .project import HARNESS_ROOT, Project, prebuilt_image_candidates
+from .project import HARNESS_ROOT, Project, docker_command, prebuilt_image_candidates, resolve_docker_context
 
 _ISO_DATE = r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?"
 _ISO_DATE_RE = re.compile(_ISO_DATE)
@@ -50,12 +50,13 @@ def _redact_diagnostic(value: str) -> str:
     return _SUBJECT_ID_RE.sub(_replace, value)[:800]
 
 
-def _resolve_local_image_id(image: str) -> str | None:
+def _resolve_local_image_id(image: str, *, docker_context: str | None = None) -> str | None:
     """Fallback lookup via `docker image ls` for Docker Desktop daemons where `image inspect <tag>` flakes."""
     want = image if ":" in image else f"{image}:latest"
+    docker_cmd = docker_command("docker", docker_context=docker_context)
     try:
         ls = subprocess.run(
-            ["docker", "image", "ls", "--no-trunc", "--format", "{{.Repository}}:{{.Tag}}\t{{.ID}}"],
+            [*docker_cmd, "image", "ls", "--no-trunc", "--format", "{{.Repository}}:{{.Tag}}\t{{.ID}}"],
             capture_output=True,
             text=True,
             timeout=20,
@@ -72,15 +73,21 @@ def _resolve_local_image_id(image: str) -> str | None:
 
 
 def _inspect_local_image(image: str) -> tuple[subprocess.CompletedProcess[str] | None, str]:
+    docker_ctx = resolve_docker_context()
+    docker_cmd = docker_command("docker", docker_context=docker_ctx)
     try:
-        p = subprocess.run(["docker", "image", "inspect", image], capture_output=True, text=True, timeout=20)
+        p = subprocess.run([*docker_cmd, "image", "inspect", image], capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise HarnessError("SANDBOX_UNAVAILABLE", f"Docker 镜像预检失败：{e}") from e
     if p.returncode:
-        resolved_id = _resolve_local_image_id(image)
+        resolved_id = (
+            _resolve_local_image_id(image, docker_context=docker_ctx)
+            if docker_ctx
+            else _resolve_local_image_id(image)
+        )
         if resolved_id:
             try:
-                p = subprocess.run(["docker", "image", "inspect", resolved_id], capture_output=True, text=True, timeout=20)
+                p = subprocess.run([*docker_cmd, "image", "inspect", resolved_id], capture_output=True, text=True, timeout=20)
             except (OSError, subprocess.TimeoutExpired) as e:
                 raise HarnessError("SANDBOX_UNAVAILABLE", f"Docker 镜像预检失败：{e}") from e
     return p, image
@@ -90,6 +97,7 @@ def image_info(project: Project, *, language="r") -> dict:
     if shutil.which("docker") is None:
         raise HarnessError("SANDBOX_UNAVAILABLE", "没有 docker CLI。请启动 Docker 并运行 scripts/sandboxes.py pull（或构建 sandbox 镜像）。")
     image = project.config["execution"]["sas_image" if language == "sas" else "image"]
+    docker_ctx = resolve_docker_context()
     context = "sandbox/sas" if language == "sas" else "sandbox"
     candidates = prebuilt_image_candidates(image)
     p, _matched = _inspect_local_image(image)
@@ -102,9 +110,10 @@ def image_info(project: Project, *, language="r") -> dict:
     if p.returncode:
         if candidates:
             ref = candidates[0]
+            ctx_flag = f" --context {docker_ctx}" if docker_ctx else ""
             hint = (
                 f"Docker 或镜像 {image} 不可用。推荐先拉取预构建镜像："
-                f"在 harness 目录执行 python scripts/sandboxes.py pull --only {language}"
+                f"在 harness 目录执行 python scripts/sandboxes.py pull --only {language}{ctx_flag}"
                 f"（或 docker pull {ref} && docker tag {ref} {image}）；"
                 f"如需本地构建，可执行 docker build -t {image} {context}/。"
             )
@@ -135,7 +144,8 @@ def sandbox_command(project: Project, directory: Path, environment: dict, data_d
     pids_limit = str(cfg.get("pids_limit", 256))
     workdir = "/work" if language == "sas" else "/work/output"
     # execute() inspects OOMKilled before removing the container in its finally block.
-    cmd = ["docker", "run", "--name", name, "--network", "none", "--read-only",
+    docker_cmd = docker_command("docker")
+    cmd = [*docker_cmd, "run", "--name", name, "--network", "none", "--read-only",
            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", f"{uid}:{gid}",
            "--memory", str(cfg["memory"]), "--cpus", str(cfg["cpus"]), "--pids-limit", pids_limit,
            "--tmpfs", f"/tmp:rw,noexec,nosuid,nodev,size={tmpfs_size}", "--workdir", workdir]
@@ -281,7 +291,12 @@ def sas_note_diagnostics(log, program=""):
 
 def execute(project: Project, directory: Path, environment: dict, data_dir: Path, spec_path: Path, *, language: str) -> dict:
     cmd, name = sandbox_command(project, directory, environment, data_dir, spec_path, language=language)
-    atomic_json(directory / "execution.json", {"container_name": name, "image_id": environment["id"]})
+    docker_ctx = resolve_docker_context()
+    docker_cmd = docker_command("docker", docker_context=docker_ctx)
+    exec_record = {"container_name": name, "image_id": environment["id"]}
+    if docker_ctx:
+        exec_record["docker_context"] = docker_ctx
+    atomic_json(directory / "execution.json", exec_record)
     deadline = time.monotonic() + int(project.config["execution"]["timeout_seconds"])
     oom = None
     process = None
@@ -303,7 +318,7 @@ def execute(project: Project, directory: Path, environment: dict, data_dir: Path
             returncode = process.wait(timeout=10)
             if returncode == 137:
                 try:
-                    check = subprocess.run(["docker", "inspect", "--format", "{{.State.OOMKilled}}", name],
+                    check = subprocess.run([*docker_cmd, "inspect", "--format", "{{.State.OOMKilled}}", name],
                                            capture_output=True, text=True, timeout=5)
                     if not check.returncode:
                         oom = {"true": True, "false": False}.get(check.stdout.strip())
@@ -317,7 +332,7 @@ def execute(project: Project, directory: Path, environment: dict, data_dir: Path
             except (OSError, subprocess.TimeoutExpired):
                 pass
         try:
-            removal = subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=15)
+            removal = subprocess.run([*docker_cmd, "rm", "-f", name], capture_output=True, timeout=15)
             cleanup_failed = removal.returncode != 0
         except (OSError, subprocess.TimeoutExpired):
             cleanup_failed = True
@@ -391,13 +406,15 @@ def reap_interrupted(directory: Path):
     path = directory / "execution.json"
     if not path.is_file():
         return
-    name = read_json(path).get("container_name", "")
+    rec = read_json(path)
+    name = rec.get("container_name", "")
     if not re.fullmatch(r"pi-tfl-[0-9a-f]{12}", name):
         raise HarnessError("RECOVERY_INVALID", "中断执行的容器名称不符合 harness 契约。")
+    docker_cmd = docker_command("docker", docker_context=rec.get("docker_context"))
     try:
-        check = subprocess.run(["docker", "container", "inspect", name], capture_output=True, text=True, timeout=15)
+        check = subprocess.run([*docker_cmd, "container", "inspect", name], capture_output=True, text=True, timeout=15)
         if check.returncode == 0:
-            result = subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=15)
+            result = subprocess.run([*docker_cmd, "rm", "-f", name], capture_output=True, timeout=15)
             if result.returncode:
                 raise HarnessError("RECOVERY_CLEANUP_FAILED", "旧执行容器未能回收，请先检查 Docker。")
         elif not re.search(r"No such (?:object|container)", check.stderr, re.I):

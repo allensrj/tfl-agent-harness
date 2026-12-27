@@ -19,6 +19,7 @@ CONFIG_NAME = "tfl-project.json"
 R_IMAGE = "tfl-r-sandbox"
 SAS_IMAGE = "tfl-sas-sandbox:0.9.1"
 DEFAULT_IMAGE_REGISTRY = "ghcr.io/allensrj"
+DOCKER_CONTEXT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 PREBUILT_SANDBOXES = {
     "r": {
         "local_tag": R_IMAGE,
@@ -59,6 +60,27 @@ def prebuilt_image_candidates(image: str, registry: str | None = None) -> list[s
             if ref not in candidates:
                 candidates.append(ref)
     return candidates
+
+
+def resolve_docker_context(docker_context: str | None = None) -> str | None:
+    """Resolve and validate an optional Docker CLI context name (e.g. 'kiri')."""
+    if docker_context is not None:
+        if not isinstance(docker_context, str):
+            raise HarnessError("CONFIG_INVALID", "docker_context 必须是字符串。")
+        raw = docker_context.strip()
+    else:
+        raw = (os.environ.get("TFL_DOCKER_CONTEXT") or os.environ.get("DOCKER_CONTEXT") or "").strip()
+    if not raw:
+        return None
+    if not DOCKER_CONTEXT_RE.fullmatch(raw):
+        raise HarnessError("CONFIG_INVALID", "docker_context 必须是有效的 Docker Context 名称，如 kiri 或 desktop-linux。")
+    return raw
+
+
+def docker_command(docker_cli: str = "docker", *, docker_context: str | None = None) -> list[str]:
+    """Return the Docker CLI invocation prefix, optionally pinned to a context."""
+    ctx = resolve_docker_context(docker_context)
+    return [docker_cli, "--context", ctx] if ctx else [docker_cli]
 
 
 LANGUAGE_OUTPUT_LAYOUT = "by_language"
@@ -339,13 +361,29 @@ def doctor(project: Project) -> dict:
     }
     docker_cli = shutil.which("docker")
     docker_running = False
+    docker_runtime: str | None = None
+    active_context = resolve_docker_context()
     images: dict[str, bool] = {}
     if docker_cli:
+        docker_cmd = docker_command(docker_cli)
         try:
-            info = subprocess.run([docker_cli, "info"], capture_output=True, text=True, timeout=5)
+            info = subprocess.run(
+                [*docker_cmd, "info", "--format", "{{.OperatingSystem}}|{{.ServerVersion}}"],
+                capture_output=True, text=True, timeout=5,
+            )
             docker_running = info.returncode == 0
+            if docker_running and "|" in info.stdout:
+                os_name, ver = info.stdout.strip().split("|", 1)
+                docker_runtime = f"{os_name.strip()} {ver.strip()}".strip() or None
         except (OSError, subprocess.TimeoutExpired):
             docker_running = False
+        if docker_running and active_context is None:
+            try:
+                ctx_proc = subprocess.run([docker_cli, "context", "show"], capture_output=True, text=True, timeout=5)
+                if ctx_proc.returncode == 0 and ctx_proc.stdout.strip():
+                    active_context = ctx_proc.stdout.strip()
+            except (OSError, subprocess.TimeoutExpired):
+                pass
         if docker_running:
             for key in ("image", "sas_image"):
                 img = project.config["execution"].get(key)
@@ -353,7 +391,7 @@ def doctor(project: Project) -> dict:
                     found = False
                     for candidate in [img, *prebuilt_image_candidates(img)]:
                         try:
-                            insp = subprocess.run([docker_cli, "image", "inspect", candidate], capture_output=True, timeout=5)
+                            insp = subprocess.run([*docker_cmd, "image", "inspect", candidate], capture_output=True, timeout=5)
                             if insp.returncode == 0:
                                 found = True
                                 break
@@ -373,6 +411,8 @@ def doctor(project: Project) -> dict:
         "dependencies": modules,
         "docker_cli": docker_cli,
         "docker_running": docker_running,
+        "docker_context": active_context,
+        "docker_runtime": docker_runtime,
         "sandbox_images": images,
         "sas_report_font_ready": sas_font_ready,
         **({"sas_report_font_error": sas_font_error} if sas_font_error else {}),

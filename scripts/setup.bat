@@ -9,6 +9,8 @@ set "MIRROR="
 set "IMAGE_ACTION="
 set "FALLBACK_BUILD="
 set "REGISTRY="
+set "DOCKER_CTX="
+set "CTX_ARG="
 set "ONLY=all"
 set "SKIP_DOCTOR="
 set "IMAGE_EXIT=0"
@@ -25,6 +27,7 @@ if /i "%~1"=="--pull-images" goto opt_pull_images
 if /i "%~1"=="--build-images" goto opt_build_images
 if /i "%~1"=="--fallback-build" goto opt_fallback_build
 if /i "%~1"=="--registry" goto opt_registry
+if /i "%~1"=="--docker-context" goto opt_docker_context
 if /i "%~1"=="--only" goto opt_only
 if /i "%~1"=="--skip-doctor" goto opt_skip_doctor
 echo Unknown option: %~1 1>&2
@@ -59,6 +62,13 @@ shift
 shift
 goto parse_args
 
+:opt_docker_context
+if "%~2"=="" goto missing_value
+set "DOCKER_CTX=%~2"
+shift
+shift
+goto parse_args
+
 :opt_only
 if "%~2"=="" goto missing_value
 set "ONLY=%~2"
@@ -77,7 +87,7 @@ popd
 exit /b 1
 
 :show_help
-echo Usage: scripts\setup.bat [--mirror cn] [--pull-images^|--build-images] [--fallback-build] [--registry PREFIX] [--only all^|r^|sas] [--skip-doctor]
+echo Usage: scripts\setup.bat [--mirror cn] [--pull-images^|--build-images] [--fallback-build] [--registry PREFIX] [--docker-context NAME] [--only all^|r^|sas] [--skip-doctor]
 echo.
 echo Options:
 echo   --mirror cn       Use China mirrors for PyPI and uv-managed Python downloads
@@ -85,13 +95,14 @@ echo   --pull-images     Pull prebuilt R and OpenSAS Docker sandbox images
 echo   --build-images    Build R and OpenSAS Docker sandbox images locally
 echo   --fallback-build  Build locally if pulling prebuilt images fails
 echo   --registry PREFIX Override Docker registry prefix for prebuilt images
+echo   --docker-context NAME Docker CLI context name ^(e.g. kiri, desktop-linux^)
 echo   --only all^|r^|sas  Select which sandbox image^(s^) to pull or build
 echo   --skip-doctor     Skip environment diagnostics at the end
 popd
 exit /b 0
 
 :show_help_err
-echo Usage: scripts\setup.bat [--mirror cn] [--pull-images^|--build-images] [--fallback-build] [--registry PREFIX] [--only all^|r^|sas] [--skip-doctor] 1>&2
+echo Usage: scripts\setup.bat [--mirror cn] [--pull-images^|--build-images] [--fallback-build] [--registry PREFIX] [--docker-context NAME] [--only all^|r^|sas] [--skip-doctor] 1>&2
 popd
 exit /b 1
 
@@ -155,23 +166,24 @@ if not exist "%VENV_PY%" (
     echo Error: Expected virtual environment Python at %VENV_PY% 1>&2
     goto fail_exit
 )
+if defined DOCKER_CTX set CTX_ARG=--context "%DOCKER_CTX%"
 if /i "%IMAGE_ACTION%"=="pull" goto do_pull
 if /i "%IMAGE_ACTION%"=="build" goto do_build
 goto after_images
 
 :do_pull
 if defined REGISTRY goto do_pull_registry
-"%VENV_PY%" scripts\sandboxes.py pull --only "%ONLY%" %FALLBACK_BUILD%
+"%VENV_PY%" scripts\sandboxes.py pull --only "%ONLY%" %CTX_ARG% %FALLBACK_BUILD%
 if errorlevel 1 set "IMAGE_EXIT=1"
 goto after_images
 
 :do_pull_registry
-"%VENV_PY%" scripts\sandboxes.py pull --only "%ONLY%" --registry "%REGISTRY%" %FALLBACK_BUILD%
+"%VENV_PY%" scripts\sandboxes.py pull --only "%ONLY%" --registry "%REGISTRY%" %CTX_ARG% %FALLBACK_BUILD%
 if errorlevel 1 set "IMAGE_EXIT=1"
 goto after_images
 
 :do_build
-"%VENV_PY%" scripts\sandboxes.py build --only "%ONLY%"
+"%VENV_PY%" scripts\sandboxes.py build --only "%ONLY%" %CTX_ARG%
 if errorlevel 1 set "IMAGE_EXIT=1"
 goto after_images
 
@@ -191,7 +203,7 @@ echo          %VENV_PY% scripts\sandboxes.py pull
 if defined SKIP_DOCTOR goto show_next
 echo.
 echo === Environment Doctor ===
-"%VENV_PY%" scripts\sandboxes.py doctor
+"%VENV_PY%" scripts\sandboxes.py doctor %CTX_ARG%
 
 :show_next
 if defined IMAGE_ACTION goto show_launcher

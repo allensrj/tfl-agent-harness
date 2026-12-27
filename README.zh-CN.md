@@ -71,7 +71,7 @@
 | :--- | :---: | :--- | :--- |
 | **Git** | **必需** | [git-scm.com/downloads](https://git-scm.com/downloads)（Windows：[Git for Windows](https://git-scm.com/downloads/win)） | 用于克隆仓库 |
 | **`uv` 或 Python 3.11+** | **必需，二选一** | **`uv`**（推荐）：[docs.astral.sh/uv](https://docs.astral.sh/uv/getting-started/installation/)<br>**Python 3.11+**：[python.org/downloads](https://www.python.org/downloads/) | 推荐装 `uv`：会自动下载 Python 3.11+ 并按 `uv.lock` 创建 `.venv`（无需另装 Python）。改用 Python 3.11+ 时，Windows 安装请勾选 **Add python.exe to PATH**，脚本会自动回退到 `venv + pip` |
-| **Docker Desktop / Engine** | 阶段 4–5 必需 | [docs.docker.com/get-docker](https://docs.docker.com/get-docker/) | 用于在 `--network=none` 只读沙箱中运行 R / OpenSAS。**Windows 请使用 Docker Desktop（WSL 2 后端）**，拉取镜像前请先启动并等待状态变为 **Engine running** |
+| **Docker Desktop / Engine** | 阶段 4–5 必需 | [docs.docker.com/get-docker](https://docs.docker.com/get-docker/) | 用于在 `--network=none` 只读沙箱中运行 R / OpenSAS。**Windows 请使用 Docker Desktop（WSL 2 后端）**，拉取镜像前请先启动并等待状态变为 **Engine running**；其他兼容 Docker Engine API 的轻量运行时（如 OrbStack、Colima、Kiri）也可通过 `docker context` 或 `--docker-context` 使用 |
 | **Coding Agent 宿主** | **必需** | 任选下方 [11+ 款支持宿主](#支持的-coding-agent-宿主) | 本仓库不内置 LLM API；需自备宿主并登录你的模型账号 |
 | **Node.js 20+** | 可选 | [nodejs.org](https://nodejs.org/) | 仅 Pi 1.4+ 原生扩展与 JS 冒烟测试需要 |
 
@@ -153,6 +153,10 @@ scripts\setup.bat
 **macOS / Linux**
 
 ```bash
+# 指定 Docker context（如 orbstack / colima / kiri），不影响全局默认上下文
+./scripts/setup.sh --docker-context <context> --pull-images
+DOCKER_CONTEXT=<context> ./start.sh opencode examples/demo1 --prepare-only
+
 # 指定自定义镜像仓库前缀（如阿里云 ACR / 企业私有 Harbor，也可设置环境变量 TFL_IMAGE_REGISTRY）
 ./scripts/setup.sh --pull-images --registry <mirror-prefix>
 
@@ -175,6 +179,9 @@ scripts\setup.bat
 **Windows（CMD）**
 
 ```bat
+:: 指定 Docker context（如 kiri），不影响全局默认上下文
+scripts\setup.bat --docker-context <context> --pull-images
+
 :: 指定自定义镜像仓库前缀（也可 set TFL_IMAGE_REGISTRY=<mirror-prefix>）
 scripts\setup.bat --pull-images --registry <mirror-prefix>
 

@@ -119,6 +119,9 @@ def build_mcp_entry(
         "PYTHONPATH": str(HARNESS_ROOT),
         "PATH": os.environ.get("PATH", os.defpath),
     }
+    for env_key in ("DOCKER_CONTEXT", "TFL_DOCKER_CONTEXT"):
+        if val := os.environ.get(env_key):
+            env[env_key] = val
     if tfl_model := os.environ.get("TFL_MODEL"):
         env["TFL_MODEL"] = tfl_model
     entry: dict = {

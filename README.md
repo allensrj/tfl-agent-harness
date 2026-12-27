@@ -71,7 +71,7 @@ Only a handful of host tools are needed locally:
 | :--- | :---: | :--- | :--- |
 | **Git** | **Required** | [git-scm.com/downloads](https://git-scm.com/downloads) (Windows: [Git for Windows](https://git-scm.com/downloads/win)) | Clones the repository |
 | **`uv` or Python 3.11+** | **Required (choose one)** | **`uv`** (recommended): [docs.astral.sh/uv](https://docs.astral.sh/uv/getting-started/installation/)<br>**Python 3.11+**: [python.org/downloads](https://www.python.org/downloads/) | Recommended: `uv` auto-installs Python 3.11+ and lockfile-pinned `.venv` via `uv.lock` (no separate Python install needed). If using Python 3.11+ directly, check **Add python.exe to PATH** on Windows; setup scripts fall back to `venv + pip` automatically |
-| **Docker Desktop / Engine** | Stages 4–5 | [docs.docker.com/get-docker](https://docs.docker.com/get-docker/) | Runs untrusted R & SAS code in `--network=none` sandboxes. **Windows requires Docker Desktop with WSL 2 backend**, showing **Engine running** before pulling images |
+| **Docker Desktop / Engine** | Stages 4–5 | [docs.docker.com/get-docker](https://docs.docker.com/get-docker/) | Runs untrusted R & SAS code in `--network=none` sandboxes. **Windows requires Docker Desktop with WSL 2 backend**, showing **Engine running** before pulling images. Any Docker Engine API-compatible runtime (e.g., OrbStack, Colima, or Kiri) also works via `docker context` / `--docker-context` |
 | **Coding Agent Host** | **Required** | Any of the [11+ supported hosts](#supported-coding-agents) | No built-in LLM API; bring your own installed and signed-in host |
 | **Node.js 20+** | Optional | [nodejs.org](https://nodejs.org/) | Only needed for Pi 1.4+ native extension & JS smoke tests |
 
@@ -153,6 +153,10 @@ Click the badge to launch a browser environment (60 free hrs/month on personal G
 **macOS / Linux**
 
 ```bash
+# Use a specific Docker context (e.g. orbstack / colima / kiri) without changing your global default
+./scripts/setup.sh --docker-context <context> --pull-images
+DOCKER_CONTEXT=<context> ./start.sh opencode examples/demo1 --prepare-only
+
 # Use a custom mirror registry (e.g. Aliyun ACR / corporate Harbor; or set TFL_IMAGE_REGISTRY)
 ./scripts/setup.sh --pull-images --registry <mirror-prefix>
 
@@ -175,6 +179,9 @@ Click the badge to launch a browser environment (60 free hrs/month on personal G
 **Windows (CMD)**
 
 ```bat
+:: Use a specific Docker context (e.g. kiri) without changing your global default
+scripts\setup.bat --docker-context <context> --pull-images
+
 :: Use a custom mirror registry (or set TFL_IMAGE_REGISTRY=<mirror-prefix>)
 scripts\setup.bat --pull-images --registry <mirror-prefix>
 

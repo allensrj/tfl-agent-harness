@@ -7,6 +7,7 @@ MIRROR=""
 IMAGE_ACTION=""
 FALLBACK_BUILD=""
 REGISTRY=""
+DOCKER_CONTEXT_OPT=""
 ONLY="all"
 SKIP_DOCTOR="0"
 IMAGE_EXIT="0"
@@ -42,6 +43,11 @@ while [[ $# -gt 0 ]]; do
       REGISTRY="$2"
       shift 2
       ;;
+    --docker-context)
+      require_value "$1" "${2:-}"
+      DOCKER_CONTEXT_OPT="$2"
+      shift 2
+      ;;
     --only)
       require_value "$1" "${2:-}"
       ONLY="$2"
@@ -52,7 +58,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      echo "Usage: ./scripts/setup.sh [--mirror cn] [--pull-images|--build-images] [--fallback-build] [--registry PREFIX] [--only all|r|sas] [--skip-doctor]"
+      echo "Usage: ./scripts/setup.sh [--mirror cn] [--pull-images|--build-images] [--fallback-build] [--registry PREFIX] [--docker-context NAME] [--only all|r|sas] [--skip-doctor]"
       exit 0
       ;;
     *)
@@ -121,6 +127,9 @@ if [[ "$IMAGE_ACTION" == "pull" ]]; then
   if [[ -n "$REGISTRY" ]]; then
     PULL_ARGS+=(--registry "$REGISTRY")
   fi
+  if [[ -n "$DOCKER_CONTEXT_OPT" ]]; then
+    PULL_ARGS+=(--context "$DOCKER_CONTEXT_OPT")
+  fi
   if [[ -n "$FALLBACK_BUILD" ]]; then
     PULL_ARGS+=("$FALLBACK_BUILD")
   fi
@@ -128,7 +137,11 @@ if [[ "$IMAGE_ACTION" == "pull" ]]; then
     IMAGE_EXIT="1"
   fi
 elif [[ "$IMAGE_ACTION" == "build" ]]; then
-  if ! "$VENV_PY" scripts/sandboxes.py build --only "$ONLY"; then
+  BUILD_ARGS=(scripts/sandboxes.py build --only "$ONLY")
+  if [[ -n "$DOCKER_CONTEXT_OPT" ]]; then
+    BUILD_ARGS+=(--context "$DOCKER_CONTEXT_OPT")
+  fi
+  if ! "$VENV_PY" "${BUILD_ARGS[@]}"; then
     IMAGE_EXIT="1"
   fi
 fi
@@ -145,7 +158,11 @@ fi
 if [[ "$SKIP_DOCTOR" != "1" ]]; then
   echo ""
   echo "=== Environment Doctor ==="
-  "$VENV_PY" scripts/sandboxes.py doctor || true
+  DOC_ARGS=(scripts/sandboxes.py doctor)
+  if [[ -n "$DOCKER_CONTEXT_OPT" ]]; then
+    DOC_ARGS+=(--context "$DOCKER_CONTEXT_OPT")
+  fi
+  "$VENV_PY" "${DOC_ARGS[@]}" || true
 fi
 
 if [[ -z "$IMAGE_ACTION" ]]; then

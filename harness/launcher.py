@@ -231,6 +231,9 @@ def _mcp_server_entry(
     }
     if tfl_model := os.environ.get("TFL_MODEL"):
         env["TFL_MODEL"] = tfl_model
+    for env_key in ("DOCKER_CONTEXT", "TFL_DOCKER_CONTEXT"):
+        if val := os.environ.get(env_key):
+            env[env_key] = val
     entry: dict[str, Any] = {
         "command": _harness_python(),
         "args": args,
