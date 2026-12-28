@@ -12,6 +12,7 @@ from typing import Annotated, Literal
 import pyreadstat
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
+from ..common import read_xport
 from ..specs import PDF_ORIENTATION
 from .sas_data_steps import data_step_errors
 from .program_header import validate_program_header
@@ -1862,7 +1863,7 @@ def render_report(
 
     if not xpt.is_file() or xpt.is_symlink() or xpt.stat().st_size > 256 * 1024 * 1024:
         raise ValueError("缺少合法的本次输出 XPT，或文件超限")
-    data, meta = pyreadstat.read_xport(str(xpt), output_format="dict", disable_datetime_conversion=True)
+    data, meta = read_xport(str(xpt), output_format="dict", disable_datetime_conversion=True)
     spec = align_spec_columns(data, spec)
     names = [col.name for col in spec.columns]
     if len(names) != len(set(names)):

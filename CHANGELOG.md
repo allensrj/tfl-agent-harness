@@ -4,6 +4,10 @@ All notable changes to `tfl-agent-harness` are documented in this file.
 
 ## Unreleased (post-`v1.0.0` hardening)
 
+- **Windows OpenSAS XPT Compatibility (`#1`, reported by `@bbg512`)**
+  - Added centralized `harness.common.read_xport()` wrapper that recovers from Windows UCRT `OSError: [Errno 22] Invalid argument` caused by pre-1970 XPT v5 header timestamps (e.g. OpenSAS 0.9.1 writing `01JAN60:00:00:00`) by normalizing timestamps in a closed temporary copy without altering the original file.
+  - Switched all `read_xport` call sites across `harness/` and `scripts/` to `harness.common.read_xport()`.
+  - Classified unexpected non-`ValidationIssue` `OSError`s in `harness.diagnostics.output_issue()` as `OUTPUT_IO_ERROR` with `repair_target="environment"` so agents are not misled into rewriting code.
 - **Supported Host Matrix**
   - Removed `claude-code` (`claude`) from the supported Coding Agent hosts across `harness/launcher.py`, `harness/host_guard.py`, `harness/mcp_server.py`, `adapters/universal-mcp/configure_mcp.py`, setup scripts, documentation, and tests (now 11 primary hosts + `generic`).
 - **Onboarding & Prebuilt Sandboxes**

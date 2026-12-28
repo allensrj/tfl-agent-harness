@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 import pyreadstat
 
-from .common import HarnessError, atomic_json, file_hash, read_json, safe_id
+from .common import HarnessError, atomic_json, file_hash, read_json, read_xport, safe_id
 from .publication import begin_file_change, comparison_paths, finalization_path, recover_file_change, unchanged
 from .reused.comparison_plan import table_plan
 from .reused.sas_reports import ReportSpec, _report_headers, align_spec_columns, report_set
@@ -18,7 +18,7 @@ def _detailed_sections(task, report, expectations):
     artifact = report["artifacts"]["xpt"]
     if not unchanged(artifact):
         raise HarnessError("ARTIFACT_CHANGED", f"{task['id']} 展示 XPT 已改变，无法生成对比 PDF。")
-    data, _ = pyreadstat.read_xport(artifact["path"], output_format="dict", disable_datetime_conversion=True)
+    data, _ = read_xport(artifact["path"], output_format="dict", disable_datetime_conversion=True)
     shell = task["payload"]["shell"]
     display = (task.get("spec") or {}).get("display") or {}
     width = int(shell["table"].get("column_count") or len(data))

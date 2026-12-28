@@ -2,7 +2,7 @@
 
 from hashlib import sha256
 
-from .common import HarnessError, atomic_json
+from .common import HarnessError, atomic_json, read_xport
 from .diagnostics import output_issue
 from .reused.shell_parser import output_kind
 from .reused.character_filters import character_filter_issues
@@ -111,7 +111,7 @@ def consolidate_sections(render_dir, sections):
     schema = None
     columns = None
     for name, _, source in sections:
-        data, meta = pyreadstat.read_xport(str(source), disable_datetime_conversion=True)
+        data, meta = read_xport(str(source), disable_datetime_conversion=True)
         types = {key.upper(): value for key, value in meta.readstat_variable_types.items()}
         if "RPTID" in types or len(types) != len(data.columns):
             raise ValueError("分节 XPT 的 RPTID 为保留列，且列名必须唯一。")
@@ -125,7 +125,7 @@ def consolidate_sections(render_dir, sections):
         frames.append(data[["RPTID", *columns]])
     expected = pd.concat(frames, ignore_index=True)
     pyreadstat.write_xport(expected, str(xpt), table_name="FINAL", file_format_version=5)
-    actual, _ = pyreadstat.read_xport(str(xpt), disable_datetime_conversion=True)
+    actual, _ = read_xport(str(xpt), disable_datetime_conversion=True)
     if not actual.equals(expected):
         raise ValueError("合并 XPT 回读与原分节不一致，请核对行列、顺序、数据类型及字符截断。")
 

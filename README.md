@@ -404,6 +404,14 @@ See [VALIDATION.md](VALIDATION.md) for latest test results and [docs/VALIDATION_
 
 ---
 
+## Contributors
+
+Thanks to everyone helping improve `tfl-agent-harness` through bug reports, diagnostics, and contributions:
+
+- **[@bbg512](https://github.com/bbg512)** — Reported and provided structured R/SAS control diagnostics for the Windows OpenSAS XPT validation failure (`[Errno 22] Invalid argument`, [#1](https://github.com/allensrj/tfl-agent-harness/issues/1)).
+
+---
+
 ## License & Third-Party Notices
 
 Licensed under the **Apache License, Version 2.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE) for copyright and third-party attributions (including CDISC Pilot 01 sample data, `define2-1-0.xsl`, `rocker/r-ver`, and OpenSAS `v0.9.1`).

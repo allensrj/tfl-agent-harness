@@ -12,7 +12,7 @@ from bisect import bisect_right
 from statistics import median
 from pathlib import Path
 
-from .common import HarnessError, atomic_json, file_hash, read_json
+from .common import HarnessError, atomic_json, file_hash, read_json, read_xport
 from .project import HARNESS_ROOT, Project, docker_command, prebuilt_image_candidates, resolve_docker_context
 
 _ISO_DATE = r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?"
@@ -701,7 +701,7 @@ def check_outputs(directory: Path, task: dict, spec: dict, *, acceptance=None) -
             issues.append({"check": "PDF_EMPTY", "severity": "error", "message": "PDF 没有页面。"})
         if not any((p.extract_text() or "").strip() for p in reader.pages):
             issues.append({"check": "PDF_UNREADABLE", "severity": "error", "message": "无法提取 PDF 内容，首版不能验收。"})
-        data, _meta = pyreadstat.read_xport(str(expected["xpt"]), output_format="dict", disable_datetime_conversion=True)
+        data, _meta = read_xport(str(expected["xpt"]), output_format="dict", disable_datetime_conversion=True)
         statistics["section_ids"].append("primary")
         rows = len(next(iter(data.values()))) if data else 0
         width = shell.get("table", {}).get("column_count") or len(data)

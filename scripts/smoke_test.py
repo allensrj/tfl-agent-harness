@@ -8,13 +8,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.create_demo import create_demo, demo_program
-from harness.common import read_json
+from harness.common import read_json, read_xport
 from harness.project import HARNESS_ROOT
 from harness.service import dispatch
 
 
 def run(directory):
-    import pyreadstat
     root = create_demo(directory)
     dispatch(str(root), "preprocess", {})
     spec = read_json(root / "demo-shell_annotation.json")
@@ -26,7 +25,7 @@ def run(directory):
     code = (HARNESS_ROOT / "references/r/demography/baseline.R").read_text().replace("baseline.R", "01_14_1_1.R", 1)
     passed = dispatch(str(root), "submit", {**confirmed, "code": code})
     assert passed["status"] == "AUTO_VALIDATED", passed
-    data, _ = pyreadstat.read_xport(passed["artifacts"]["xpt"]["path"], output_format="dict")
+    data, _ = read_xport(passed["artifacts"]["xpt"]["path"], output_format="dict")
     assert data["GROUP1"] == ["4", "55.0 (12.9)", "55.0", "40, 70"], data
     assert data["GROUP2"] == ["4", "45.0 (12.9)", "45.0", "30, 60"], data
     bundle = dispatch(str(root), "merge", {})

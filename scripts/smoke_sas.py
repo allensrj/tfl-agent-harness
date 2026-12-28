@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from harness.common import HarnessError, atomic_json, file_hash, read_json
+from harness.common import HarnessError, atomic_json, file_hash, read_json, read_xport
 from harness.service import dispatch
 from scripts.create_demo import create_demo, demo_program
 
@@ -60,7 +60,7 @@ def run(directory):
 
     root = create_demo(directory)
     data_path = root / "data/adsl.xpt"
-    data, _ = pyreadstat.read_xport(data_path)
+    data, _ = read_xport(data_path)
     pyreadstat.write_xport(data, data_path, table_name="PILOT", file_format_version=5)
     tfl_id = "01_14_1_1"
 
@@ -106,7 +106,7 @@ def run(directory):
         assert page.mediabox.width > page.mediabox.height
         text = " ".join(page.extract_text().split())
         assert "55.0 (12.9)" in text and "45.0 (12.9)" in text, text
-    table, _ = pyreadstat.read_xport(passed["artifacts"]["xpt"]["path"])
+    table, _ = read_xport(passed["artifacts"]["xpt"]["path"])
     assert table["RPTID"].tolist() == ["primary"] * 4 + ["copy"] * 4
     bundle = call("merge", language="sas")
     assert [entry["report_id"] for entry in bundle["entries"]] == ["primary"]

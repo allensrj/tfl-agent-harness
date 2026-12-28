@@ -178,7 +178,8 @@ def analysis_catalog(data, *, codelist_vars: set[str] | dict[str, set[str]] | No
 
 def dataset_reader(path):
     import pyreadstat
-    return pyreadstat.read_sas7bdat if path.suffix.lower() == ".sas7bdat" else pyreadstat.read_xport
+    from .common import read_xport
+    return pyreadstat.read_sas7bdat if path.suffix.lower() == ".sas7bdat" else read_xport
 
 
 def dataset_schema(path: Path, source_sha256: str, *, definition=None, codelist_vars: set[str] | dict[str, set[str]] | None = None) -> dict:

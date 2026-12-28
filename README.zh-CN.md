@@ -404,6 +404,14 @@ set TFL_TEST_DOCKER=
 
 ---
 
+## 贡献者名单
+
+感谢所有通过提交 Issue、排障诊断与代码改进共同打磨 `tfl-agent-harness` 的同行与贡献者：
+
+- **[@bbg512](https://github.com/bbg512)** — 反馈并提供了高质量的 R/SAS 对照排障清单，帮助精准定位并修复了 Windows 宿主机下 OpenSAS 产出 XPT 在校验阶段触发 `[Errno 22] Invalid argument` 的跨平台缺陷（[#1](https://github.com/allensrj/tfl-agent-harness/issues/1)）。
+
+---
+
 ## 开源协议与第三方致谢
 
 本项目采用 **Apache License, Version 2.0** 开源，详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)（含 CDISC Pilot 01 公开数据、`define2-1-0.xsl`、`rocker/r-ver` 及 OpenSAS `v0.9.1` 第三方声明）。

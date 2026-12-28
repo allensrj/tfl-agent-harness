@@ -1,10 +1,12 @@
 """Small, host-independent protocol and file primitives."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
 import re
+import shutil
 import tempfile
 import time
 from datetime import datetime, timezone
@@ -57,6 +59,77 @@ def atomic_text(path: Path, value: str) -> None:
         os.replace(name, path)
     finally:
         Path(name).unlink(missing_ok=True)
+
+
+_XPT_LIB_HEADER = b"HEADER RECORD*******LIBRARY HEADER RECORD!!!!!!!"
+_XPT_MEMBER_HEADER = b"HEADER RECORD*******MEMBER  HEADER RECORD!!!!!!!"
+_XPT_DSCRPTR_HEADER = b"HEADER RECORD*******DSCRPTR HEADER RECORD!!!!!!!"
+# 1970-01-02 UTC is strictly positive in every timezone (UTC-12 to UTC+14),
+# avoiding Windows UCRT EINVAL when pyreadstat calls datetime.fromtimestamp().
+_XPT_SAFE_TIMESTAMP = b"02JAN70:00:00:00"
+
+
+def _copy_with_safe_xpt_timestamps(src: Path, dst: Path) -> bool:
+    with src.open("rb") as handle:
+        if handle.read(len(_XPT_LIB_HEADER)) != _XPT_LIB_HEADER:
+            return False
+    shutil.copyfile(src, dst)
+    with dst.open("r+b") as f:
+        size = f.seek(0, os.SEEK_END)
+        if size < 240:
+            return False
+        f.seek(144)
+        f.write(_XPT_SAFE_TIMESTAMP)
+        f.seek(160)
+        f.write(_XPT_SAFE_TIMESTAMP)
+        chunk_records = 1024
+        chunk_size = 80 * chunk_records
+        pos = 240
+        while pos < size:
+            f.seek(pos)
+            buf = f.read(chunk_size + 160)
+            if len(buf) < 160:
+                break
+            limit = min(chunk_size, len(buf) - 160)
+            for rel in range(0, limit + 1, 80):
+                if (
+                    buf[rel:rel + len(_XPT_MEMBER_HEADER)] == _XPT_MEMBER_HEADER
+                    and buf[rel + 80:rel + 80 + len(_XPT_DSCRPTR_HEADER)] == _XPT_DSCRPTR_HEADER
+                ):
+                    abs_off = pos + rel
+                    if abs_off + 256 <= size:
+                        saved = f.tell()
+                        f.seek(abs_off + 224)
+                        f.write(_XPT_SAFE_TIMESTAMP)
+                        f.seek(abs_off + 240)
+                        f.write(_XPT_SAFE_TIMESTAMP)
+                        f.seek(saved)
+            pos += chunk_size
+        f.flush()
+    return True
+
+
+def read_xport(path: str | Path, **kwargs: Any):
+    """Read SAS XPORT v5 safely on Windows when headers carry pre-1970 timestamps (e.g. OpenSAS 01JAN60)."""
+    import pyreadstat
+
+    try:
+        return pyreadstat.read_xport(str(path), **kwargs)
+    except OSError as exc:
+        if exc.errno != errno.EINVAL:
+            raise
+        src = Path(path)
+        if not src.is_file():
+            raise
+        fd, tmp_name = tempfile.mkstemp(prefix="tfl-xpt-", suffix=".xpt")
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        try:
+            if not _copy_with_safe_xpt_timestamps(src, tmp_path):
+                raise
+            return pyreadstat.read_xport(str(tmp_path), **kwargs)
+        finally:
+            tmp_path.unlink(missing_ok=True)
 
 
 def safe_id(value: str) -> str:
